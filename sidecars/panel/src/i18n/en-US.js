@@ -618,7 +618,7 @@ export const I18N_MESSAGES_EN_US = Object.freeze({
   'hostPerf.autoRefreshOff': 'Manual',
   'hostPerf.autoRefreshAria': 'Toggle 15s auto-refresh while tab is visible',
   'hostPerf.btnQuickRelease': 'Safe Release',
-  'hostPerf.btnHandoffSession': 'Handoff New Session',
+  'hostPerf.btnHandoffSession': 'Handoff Session',
   'hostPerf.btnCopyCompact': 'Cloud /compact',
   'hostPerf.btnNewSession': 'New Session',
   'hostPerf.copiedCompact': 'Copied /compact (trims cloud prompt tokens only; does NOT free local DOM or .db — use Handoff New Session for local lag).',

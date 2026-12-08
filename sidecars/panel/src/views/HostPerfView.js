@@ -151,7 +151,7 @@ function fmtTimeShort(iso) {
   if (!iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return String(iso);
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
 function copyTextToClipboard(text, toastMessage = null) {
@@ -372,10 +372,28 @@ export const HostPerfView = defineComponent({
         try {
           if (typeof window !== 'undefined' && typeof btnEl.getBoundingClientRect === 'function') {
             const btnRect = btnEl.getBoundingClientRect();
-            const vw = window.innerWidth || 460;
-            const vh = window.innerHeight || 860;
-            const alignRight = btnRect.left > vw * 0.45;
-            const isAbove = btnRect.bottom + 210 > vh && btnRect.top > 200;
+            const hostEl = typeof btnEl.closest === 'function' ? btnEl.closest('.app-shell') : null;
+            const hostRect =
+              hostEl && typeof hostEl.getBoundingClientRect === 'function'
+                ? hostEl.getBoundingClientRect()
+                : {
+                    left: 0,
+                    top: 0,
+                    right: window.innerWidth || 460,
+                    bottom: window.innerHeight || 860,
+                    width: window.innerWidth || 460,
+                    height: window.innerHeight || 860,
+                  };
+            const containerW = hostRect.width > 0 ? hostRect.width : window.innerWidth || 460;
+            const popW = Math.max(220, Math.min(308, Math.floor(containerW - 28)));
+            patchStyleVar(popoverEl, '--hp-pop-w', `${popW}px`);
+            const relLeft = btnRect.left - hostRect.left;
+            const spaceRight = hostRect.right - btnRect.left;
+            const spaceLeft = btnRect.right - hostRect.left;
+            const alignRight =
+              (relLeft > containerW * 0.45 && spaceLeft >= popW) ||
+              (spaceRight < popW + 8 && spaceLeft >= spaceRight);
+            const isAbove = btnRect.bottom + 210 > hostRect.bottom && btnRect.top - hostRect.top > 190;
             patchClasses(popoverEl, { 'align-right': alignRight, 'is-above': isAbove });
           }
         } catch {
@@ -728,10 +746,14 @@ export const HostPerfView = defineComponent({
       },
     });
 
+    const workersHeadingEl = h('span', {
+      className: 'host-perf-field-label',
+      text: t('hostPerf.info.workers.title'),
+    });
     const workersBodyEl = h('div', { className: 'host-perf-maint-body' });
     const maintWorkersPane = h('div', { className: 'host-perf-maint-pane' }, [
       h('div', { className: 'host-perf-workers-head' }, [
-        h('span', { className: 'host-perf-field-label', text: t('hostPerf.info.workers.title') }),
+        workersHeadingEl,
         workersInfoBadge.el,
       ]),
       workersBodyEl,
@@ -2001,6 +2023,7 @@ export const HostPerfView = defineComponent({
       patchText(quickNewSessionBtn, t('hostPerf.btnHandoffSession'));
       patchText(findingsTitleEl, t('hostPerf.findingsTitle'));
       patchText(maintTitleEl, t('hostPerf.maintTitle'));
+      patchText(workersHeadingEl, t('hostPerf.info.workers.title'));
       patchText(fixPreviewBtn, t('hostPerf.btnFixPreview'));
       patchText(cacheCheckBtn, t('hostPerf.btnCacheCheck'));
       patchText(locksPurgeBtn, t('hostPerf.btnLocksPurge'));
@@ -2460,7 +2483,10 @@ export const HostPerfView = defineComponent({
     const onVisibilityChange = () => {
       void syncAutoRefreshLifecycle();
     };
-    const onDocClickCloseInfo = () => {
+    const onDocClickCloseInfo = (e) => {
+      if (!openInfoBadge) return;
+      const path = typeof e?.composedPath === 'function' ? e.composedPath() : null;
+      if (Array.isArray(path) && path.includes(openInfoBadge.el)) return;
       closeAllInfoBadges();
     };
     const onDocKeydownCloseInfo = (e) => {

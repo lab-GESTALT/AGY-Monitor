@@ -21,10 +21,22 @@
   padding-bottom: 2px;
 }
 
+.host-perf-summary-panel .panel-header {
+  flex-wrap: wrap;
+  row-gap: 6px;
+  column-gap: 8px;
+}
+
+.host-perf-summary-panel .panel-title {
+  flex: 0 0 auto;
+}
+
 .host-perf-header-actions {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
 .host-perf-auto-pill {
@@ -562,20 +574,29 @@
   }
 }
 
-/* Liquid Glass card parity */
+/* Liquid Glass card parity (Sidebar + Shadow DOM Floating Overlay) */
 [data-ui-theme="liquid-glass"] .host-perf-row-card,
+:host([data-ui-theme="liquid-glass"]) .host-perf-row-card,
 [data-ui-theme="liquid-glass"] .host-perf-empty-box,
+:host([data-ui-theme="liquid-glass"]) .host-perf-empty-box,
 [data-ui-theme="liquid-glass"] .host-perf-quick-bar,
+:host([data-ui-theme="liquid-glass"]) .host-perf-quick-bar,
 [data-ui-theme="liquid-glass"] .host-perf-defense-box,
+:host([data-ui-theme="liquid-glass"]) .host-perf-defense-box,
 [data-ui-theme="liquid-glass"] .host-perf-summary-strip,
+:host([data-ui-theme="liquid-glass"]) .host-perf-summary-strip,
 [data-ui-theme="liquid-glass"] .host-perf-table-wrap,
+:host([data-ui-theme="liquid-glass"]) .host-perf-table-wrap,
 [data-ui-theme="liquid-glass"] .host-perf-input,
-[data-ui-theme="liquid-glass"] .host-perf-textarea {
+:host([data-ui-theme="liquid-glass"]) .host-perf-input,
+[data-ui-theme="liquid-glass"] .host-perf-textarea,
+:host([data-ui-theme="liquid-glass"]) .host-perf-textarea {
   border-radius: 12px;
   background: var(--lg-seg-bg);
 }
 
-[data-ui-theme="liquid-glass"] .host-perf-cmd-row {
+[data-ui-theme="liquid-glass"] .host-perf-cmd-row,
+:host([data-ui-theme="liquid-glass"]) .host-perf-cmd-row {
   border-radius: 10px;
   background: var(--lg-card-bg);
 }
@@ -642,7 +663,7 @@
   top: calc(100% + 6px);
   left: 0;
   z-index: 80;
-  width: min(310px, calc(100vw - 36px));
+  width: var(--hp-pop-w, min(308px, calc(100vw - 36px)));
   padding: 10px 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-hairline);
@@ -700,12 +721,18 @@
   line-height: 1.45;
 }
 
-[data-ui-theme="liquid-glass"] .host-perf-info-popover {
+[data-ui-theme="liquid-glass"] .host-perf-info-popover,
+:host([data-ui-theme="liquid-glass"]) .host-perf-info-popover {
   border-radius: 14px;
-  background: var(--lg-overlay-card-bg);
+  background: var(--lg-popover-bg);
   backdrop-filter: blur(22px) saturate(180%);
   -webkit-backdrop-filter: blur(22px) saturate(180%);
   border-color: var(--lg-rim-edge);
+}
+
+[data-color-scheme="light"] .host-perf-info-popover,
+:host([data-color-scheme="light"]) .host-perf-info-popover {
+  border-color: var(--border-strong);
 }
 
 /* Subtle cross-tab status indicator dot on top navigation pill */

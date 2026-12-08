@@ -266,6 +266,10 @@ test('HostPerfView tab wiring, i18n parity, emoji-free assets, and release pack 
     }
   }
   assert.equal(/font-size\s*:\s*\d/.test(viewCss), false, 'views-host-perf.css must use --fs-* tokens only');
+  assert.ok(viewCss.includes(':host([data-ui-theme="liquid-glass"]) .host-perf-info-popover'));
+  assert.ok(viewCss.includes('var(--lg-popover-bg)'));
+  assert.equal(viewCss.includes('--lg-overlay-card-bg'), false, 'popover must use opaque --lg-popover-bg');
+  assert.ok(viewJs.includes("closest('.app-shell')"), 'info popover must measure bounds relative to .app-shell');
 });
 
 test('POST /api/host-perf/action enforces strict allowlist, Magpie preset switch, and ConversationService calls', async () => {
