@@ -1,19 +1,24 @@
 /**
  * @fileoverview Host Perf Guard backend action controller for the fused AGY Monitor panel.
  *
- * Bridges Plane B core modules (`backend/host-perf-core/*`) to the 7 narrow
+ * Bridges Plane B core modules (`backend/host-perf-core/*`) to the 8 narrow
  * `/api/host-perf/*` routes, sharing `~/.gemini/antigravity/plugin_data/host-perf-guard/`
  * with the active `host-perf-guard` lifecycle hooks while enforcing:
- * - Zero background polling (pure on-demand reads and sampling);
+ * - Zero background polling in backend (client triggers visible-only refreshes);
+ * - Non-blocking worker-thread sampling so `/api/telemetry` is never stalled;
  * - Single-flight deduplication and 3s cooldown on live host snapshots;
- * - Zero arbitrary command execution routes;
+ * - Narrow allowlisted safe remediation and documented `ConversationService` actions;
  * - Path sanitization so raw home directory paths never leak to HTTP clients.
  */
 
 import fs from 'node:fs';
+import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
+import { lsRuntimeEndpoint } from './config.mjs';
+import { ensureLsEndpointDiscovered } from './ls-discovery.mjs';
 import {
   CONFIG_FILENAME,
   DEFAULT_GUARD_CONFIG,
@@ -33,7 +38,12 @@ import {
   purgeStaleLocks,
   resolveLockDir,
 } from './host-perf-core/lock/resource-lock.mjs';
-import { applyControlledRemediation as defaultApplyControlledRemediation } from './host-perf-core/remediate/fixer.mjs';
+import {
+  applyControlledRemediation as defaultApplyControlledRemediation,
+  ensureWorkspaceVscodeSettings,
+  reapOrphanHeadlessBrowsers,
+  rotateMagpieUsageJsonl,
+} from './host-perf-core/remediate/fixer.mjs';
 import { cleanAntigravityCache as defaultCleanAntigravityCache } from './host-perf-core/remediate/cache-cleaner.mjs';
 
 const HOST_LEDGER_FILE = 'host-snapshots.jsonl';
@@ -41,7 +51,10 @@ const HOOK_LEDGER_FILE = 'hook-overhead.jsonl';
 const LEDGER_MAX_BYTES = 2 * 1024 * 1024;
 const LEDGER_MAX_ARCHIVES = 5;
 const DEFAULT_COOLDOWN_MS = 3000;
+const SAMPLE_WORKER_TIMEOUT_MS = 18_000;
 const JSON_HEADERS = Object.freeze({ 'Cache-Control': 'no-store' });
+const CONVERSATION_ID_RE = /^[a-zA-Z0-9_-]{8,80}$/;
+const ALLOWED_CONVERSATION_METHODS = new Set(['UpdateConversation', 'CreateConversation']);
 
 export function resolveHostPerfDataDir(explicitDir = null, env = process.env, homeDir = os.homedir()) {
   if (explicitDir && typeof explicitDir === 'string') {
@@ -101,6 +114,189 @@ function jsonResponse(payload, status = 200) {
   };
 }
 
+function isStrictLoopbackUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || ''));
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+function runSnapshotInWorker({ sampleSec, homeDir, repoRoot, platform }) {
+  return new Promise((resolve, reject) => {
+    const workerUrl = new URL('./host-perf-sample-worker.mjs', import.meta.url);
+    let settled = false;
+    let worker;
+    try {
+      worker = new Worker(workerUrl, {
+        workerData: { sampleSec, homeDir, repoRoot, platform },
+      });
+    } catch (err) {
+      reject(err);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      worker.terminate().catch(() => {});
+      reject(new Error('Host snapshot worker timed out'));
+    }, SAMPLE_WORKER_TIMEOUT_MS);
+    timer.unref?.();
+
+    const finish = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(val);
+    };
+
+    worker.once('message', (msg) => {
+      if (msg && msg.ok && msg.snapshot) {
+        finish(resolve, msg.snapshot);
+      } else {
+        finish(reject, new Error(msg?.error || 'Host snapshot worker failed'));
+      }
+    });
+    worker.once('error', (err) => {
+      finish(reject, err);
+    });
+    worker.once('exit', (code) => {
+      if (!settled) {
+        finish(reject, new Error(`Host snapshot worker exited with code ${code}`));
+      }
+    });
+  });
+}
+
+async function defaultCallConversationService(method, payload = {}, timeoutMs = 6000) {
+  if (!ALLOWED_CONVERSATION_METHODS.has(method)) {
+    throw new Error(`Unsupported ConversationService method: ${method}`);
+  }
+  if (!lsRuntimeEndpoint.baseUrl && lsRuntimeEndpoint.addr !== 'test.invalid') {
+    await ensureLsEndpointDiscovered({ force: false }).catch(() => false);
+  }
+  const baseUrl = String(lsRuntimeEndpoint.baseUrl || '').replace(/\/+$/, '');
+  if (!baseUrl || !isStrictLoopbackUrl(baseUrl)) {
+    throw new Error('Antigravity Language Server loopback endpoint unavailable');
+  }
+  const csrfToken = String(lsRuntimeEndpoint.csrfToken || process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
+  const urlStr = `${baseUrl}/product.v1.ConversationService/${method}`;
+  const bodyText = JSON.stringify(payload || {});
+  const headers = {
+    'Content-Type': 'application/json',
+    'Connect-Protocol-Version': '1',
+    ...(csrfToken
+      ? {
+          'x-antigravity-csrf-token': csrfToken,
+          'x-codeium-csrf-token': csrfToken,
+        }
+      : {}),
+  };
+
+  if (urlStr.startsWith('https://')) {
+    const parsed = new URL(urlStr);
+    const bodyBuf = Buffer.from(bodyText, 'utf8');
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        req.destroy(new Error('ConversationService request timed out'));
+        reject(new Error('ConversationService request timed out'));
+      }, timeoutMs);
+      timer.unref?.();
+      const req = https.request(
+        {
+          hostname: parsed.hostname.replace(/^\[|\]$/g, ''),
+          port: Number(parsed.port || 443),
+          path: parsed.pathname,
+          method: 'POST',
+          rejectUnauthorized: false,
+          headers: { ...headers, 'Content-Length': bodyBuf.length },
+        },
+        (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            const raw = Buffer.concat(chunks).toString('utf8');
+            const status = Number(res.statusCode || 0);
+            if (status >= 200 && status < 300) {
+              try {
+                resolve(JSON.parse(raw || '{}'));
+              } catch {
+                resolve({});
+              }
+            } else {
+              reject(new Error(`ConversationService HTTP ${status}: ${raw.slice(0, 160)}`));
+            }
+          });
+        }
+      );
+      req.on('error', (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      });
+      req.write(bodyBuf);
+      req.end();
+    });
+  }
+
+  const res = await fetch(urlStr, {
+    method: 'POST',
+    headers,
+    body: bodyText,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const text = await res.text();
+  if (!res.ok) {
+    throw new Error(`ConversationService HTTP ${res.status}: ${text.slice(0, 160)}`);
+  }
+  try {
+    return JSON.parse(text || '{}');
+  } catch {
+    return {};
+  }
+}
+
+export function switchMagpiePresetEssentials(homeDir = os.homedir()) {
+  const pluginsYml = path.join(homeDir, '.config', 'magpie', 'plugins.yml');
+  const displayPath = sanitizePath(pluginsYml, homeDir);
+  if (!fs.existsSync(pluginsYml)) {
+    return { ok: true, changed: false, action: 'missing', path: displayPath };
+  }
+  const raw = fs.readFileSync(pluginsYml, 'utf8');
+  const match = /^(\s*preset\s*:\s*)([a-zA-Z0-9_-]+)/m.exec(raw);
+  if (!match) {
+    return { ok: true, changed: false, action: 'no-preset-key', path: displayPath };
+  }
+  const currentPreset = match[2];
+  if (currentPreset === 'essentials') {
+    return { ok: true, changed: false, action: 'already-essentials', path: displayPath, preset: 'essentials' };
+  }
+  const backupPath = `${pluginsYml}.bak`;
+  fs.writeFileSync(backupPath, raw, 'utf8');
+  const updated = raw.replace(/^(\s*preset\s*:\s*)([a-zA-Z0-9_-]+)/m, '$1essentials');
+  fs.writeFileSync(pluginsYml, updated, 'utf8');
+  return {
+    ok: true,
+    changed: true,
+    action: 'updated-to-essentials',
+    previousPreset: currentPreset,
+    preset: 'essentials',
+    path: displayPath,
+    backupPath: sanitizePath(backupPath, homeDir),
+  };
+}
+
 export function createHostPerfController(customDeps = {}) {
   const homeDir = customDeps.homeDir || os.homedir();
   const env = customDeps.env || process.env;
@@ -115,11 +311,14 @@ export function createHostPerfController(customDeps = {}) {
       ? customDeps.cooldownMs
       : DEFAULT_COOLDOWN_MS;
   const now = customDeps.now || (() => Date.now());
+  const hasInjectedCollector = Boolean(customDeps.collectHostSnapshot || customDeps.execFileSync);
   const collectHostSnapshot = customDeps.collectHostSnapshot || defaultCollectHostSnapshot;
   const applyControlledRemediation =
     customDeps.applyControlledRemediation || defaultApplyControlledRemediation;
   const cleanAntigravityCache =
     customDeps.cleanAntigravityCache || defaultCleanAntigravityCache;
+  const callConversationService =
+    customDeps.callConversationService || defaultCallConversationService;
 
   let lastSnapshotPayload = null;
   let lastSnapshotAtMs = 0;
@@ -228,6 +427,28 @@ export function createHostPerfController(customDeps = {}) {
     };
   }
 
+  async function collectSnapshotSafely({ sampleSec, repoRoot }) {
+    if (hasInjectedCollector || typeof Worker !== 'function') {
+      return collectHostSnapshot({
+        sampleSec,
+        homeDir,
+        repoRoot,
+        platform,
+        execFileSync: customDeps.execFileSync,
+      });
+    }
+    try {
+      return await runSnapshotInWorker({ sampleSec, homeDir, repoRoot, platform });
+    } catch {
+      return collectHostSnapshot({
+        sampleSec,
+        homeDir,
+        repoRoot,
+        platform,
+      });
+    }
+  }
+
   async function runSnapshot(query = {}) {
     const sampleSec = clampInt(query?.sampleSec, 1, 1, 5);
     const record = parseBool(query?.record, true);
@@ -248,14 +469,8 @@ export function createHostPerfController(customDeps = {}) {
     }
 
     inFlightSnapshot = Promise.resolve()
-      .then(() => {
-        const snapshot = collectHostSnapshot({
-          sampleSec,
-          homeDir,
-          repoRoot,
-          platform,
-          execFileSync: customDeps.execFileSync,
-        });
+      .then(async () => {
+        const snapshot = await collectSnapshotSafely({ sampleSec, repoRoot });
         const analysis = analyzeSnapshot(snapshot);
         let recorded = null;
         if (record) {
@@ -367,6 +582,92 @@ export function createHostPerfController(customDeps = {}) {
     };
   }
 
+  async function handleHostPerfAction(body = {}) {
+    const kind = String(body?.kind || '').trim();
+    const repoRoot = resolveHostPerfWorkspaceRepo(body?.repo, defaultRepo);
+    const magpieMaxMb = clampInt(body?.magpieMaxMb, 20, 1, 10240);
+
+    switch (kind) {
+      case 'quick_release': {
+        const result = applyControlledRemediation({
+          repoRoot,
+          homeDir,
+          lockDir,
+          magpieMaxMb,
+          dryRun: false,
+          confirmKillBrowsers: false,
+          platform,
+          execFileSync: customDeps.execFileSync,
+        });
+        return { status: 200, payload: { ok: true, kind, result } };
+      }
+      case 'fix_vscode': {
+        const result = ensureWorkspaceVscodeSettings(repoRoot, { dryRun: false, homeDir });
+        return { status: 200, payload: { ok: true, kind, result } };
+      }
+      case 'archive_magpie_log': {
+        const result = rotateMagpieUsageJsonl(homeDir, { maxMb: 0.001, dryRun: false });
+        return { status: 200, payload: { ok: true, kind, result } };
+      }
+      case 'set_magpie_essentials': {
+        const result = switchMagpiePresetEssentials(homeDir);
+        return { status: 200, payload: { ok: true, kind, result } };
+      }
+      case 'purge_locks': {
+        const result = handleLocksPurge();
+        return { status: 200, payload: { ok: true, kind, result } };
+      }
+      case 'kill_orphan_browsers': {
+        if (body?.confirm !== true) {
+          return {
+            status: 400,
+            payload: { ok: false, kind, error: 'Explicit confirm=true is required to terminate orphan browsers' },
+          };
+        }
+        const result = reapOrphanHeadlessBrowsers({
+          dryRun: false,
+          confirmKill: true,
+          platform,
+          homeDir,
+          execFileSync: customDeps.execFileSync,
+        });
+        return { status: 200, payload: { ok: true, kind, result } };
+      }
+      case 'archive_conversation': {
+        const conversationId = String(body?.conversationId || '').trim();
+        if (!CONVERSATION_ID_RE.test(conversationId)) {
+          return {
+            status: 400,
+            payload: { ok: false, kind, error: 'Valid conversationId is required' },
+          };
+        }
+        const result = await callConversationService('UpdateConversation', {
+          conversationId,
+          annotations: { archived: true },
+        });
+        return { status: 200, payload: { ok: true, kind, conversationId, result } };
+      }
+      case 'create_fresh_conversation': {
+        const title = String(body?.title || '性能减压新会话').trim().slice(0, 80) || '性能减压新会话';
+        const result = await callConversationService('CreateConversation', { title });
+        return {
+          status: 200,
+          payload: {
+            ok: true,
+            kind,
+            conversationId: result?.conversation?.id || null,
+            result,
+          },
+        };
+      }
+      default:
+        return {
+          status: 400,
+          payload: { ok: false, error: `Unsupported host perf action kind: ${kind || '(empty)'}` },
+        };
+    }
+  }
+
   async function executeAction(action, data = {}) {
     try {
       switch (action) {
@@ -384,6 +685,10 @@ export function createHostPerfController(customDeps = {}) {
           return jsonResponse(handleLocksPurge());
         case 'host_perf_config':
           return jsonResponse(handleConfigSave(data));
+        case 'host_perf_action': {
+          const out = await handleHostPerfAction(data);
+          return jsonResponse(out.payload, out.status);
+        }
         default:
           return jsonResponse({ error: `Unsupported host perf action: ${action}` }, 404);
       }
@@ -400,6 +705,7 @@ export function createHostPerfController(customDeps = {}) {
     handleCleanCachePreview,
     handleLocksPurge,
     handleConfigSave,
+    handleHostPerfAction,
     executeAction,
   };
 }

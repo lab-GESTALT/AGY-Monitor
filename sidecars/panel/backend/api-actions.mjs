@@ -615,6 +615,7 @@ export async function dispatchBridgeApiRequest(pathname, method, data, opts = un
     case 'host_perf_cache_preview':
     case 'host_perf_locks_purge':
     case 'host_perf_config':
+    case 'host_perf_action':
       return executeHostPerfAction(action, data, opts);
     default:
       return {

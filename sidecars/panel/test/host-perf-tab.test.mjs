@@ -14,6 +14,8 @@ import { collectReleaseRuntimeFiles } from '../scripts/pack-release-zip.mjs';
 import { getViewTabs } from '../src/store/uiStore.js';
 import { I18N_MESSAGES_ZH_CN } from '../src/i18n/zh-CN.js';
 import { I18N_MESSAGES_EN_US } from '../src/i18n/en-US.js';
+import { DEFAULT_SETTINGS_SCHEMA } from '../backend/settings-schema.mjs';
+import { normalizeLanguageSetting } from '../shared/settings-normalization.mjs';
 
 const PANEL_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -244,7 +246,115 @@ test('HostPerfView tab wiring, i18n parity, emoji-free assets, and release pack 
 
   const releaseFiles = collectReleaseRuntimeFiles();
   assert.ok(releaseFiles.includes('sidecars/panel/backend/host-perf-actions.mjs'));
+  assert.ok(releaseFiles.includes('sidecars/panel/backend/host-perf-sample-worker.mjs'));
   assert.ok(releaseFiles.includes('sidecars/panel/backend/host-perf-core/hooks/config.mjs'));
   assert.ok(releaseFiles.includes('sidecars/panel/backend/host-perf-core/monitor/host-collector.mjs'));
   assert.ok(releaseFiles.includes('sidecars/panel/backend/host-perf-core/remediate/fixer.mjs'));
+  assert.equal(DEFAULT_SETTINGS_SCHEMA.language, 'zh-CN');
+  assert.equal(normalizeLanguageSetting(''), 'zh-CN');
+  assert.equal(normalizeLanguageSetting('en-US'), 'en-US');
+  assert.equal(normalizeLanguageSetting('auto'), 'auto');
+});
+
+test('POST /api/host-perf/action enforces strict allowlist, Magpie preset switch, and ConversationService calls', async () => {
+  const dir = makeTempDir();
+  try {
+    const fakeHome = path.join(dir, 'home-act');
+    const dataDir = path.join(fakeHome, 'data');
+    const lockDir = path.join(fakeHome, 'locks');
+    const repoRoot = path.join(fakeHome, 'repo');
+    const magpieDir = path.join(fakeHome, '.config', 'magpie');
+    fs.mkdirSync(repoRoot, { recursive: true });
+    fs.mkdirSync(lockDir, { recursive: true });
+    fs.mkdirSync(magpieDir, { recursive: true });
+    fs.writeFileSync(path.join(magpieDir, 'plugins.yml'), 'preset: all\n', 'utf8');
+    fs.writeFileSync(path.join(magpieDir, 'usage.jsonl'), '{"a":1}\n'.repeat(200), 'utf8');
+    fs.writeFileSync(
+      path.join(lockDir, 'stale-act.lock'),
+      JSON.stringify({ pid: 9999997, host: 'manual', class: 'test' }),
+      'utf8'
+    );
+
+    const convCalls = [];
+    const controller = createHostPerfController({
+      homeDir: fakeHome,
+      dataDir,
+      lockDir,
+      repoRoot,
+      collectHostSnapshot: () => makeFakeSnapshot(),
+      execFileSync: () => '[]',
+      callConversationService: async (method, payload) => {
+        convCalls.push({ method, payload });
+        if (method === 'CreateConversation') {
+          return { conversation: { id: 'new-conv-12345678' } };
+        }
+        return { conversation: { id: payload.conversationId, annotations: payload.annotations } };
+      },
+    });
+    const opts = { hostPerfController: controller };
+
+    // Unknown action rejected with 400
+    const badRes = await dispatchBridgeApiRequest('/api/host-perf/action', 'POST', { kind: 'shell_exec' }, opts);
+    assert.equal(badRes.status, 400);
+
+    // kill_orphan_browsers requires explicit confirm=true
+    const unconfirmedKill = await dispatchBridgeApiRequest(
+      '/api/host-perf/action',
+      'POST',
+      { kind: 'kill_orphan_browsers', confirm: false },
+      opts
+    );
+    assert.equal(unconfirmedKill.status, 400);
+
+    // quick_release applies safe watcher + lock purge cleanly
+    const qrRes = await dispatchBridgeApiRequest('/api/host-perf/action', 'POST', { kind: 'quick_release' }, opts);
+    assert.equal(qrRes.status, 200);
+    assert.equal(fs.existsSync(path.join(repoRoot, '.vscode', 'settings.json')), true);
+
+    // set_magpie_essentials backs up and switches preset: all -> essentials
+    const presetRes = await dispatchBridgeApiRequest(
+      '/api/host-perf/action',
+      'POST',
+      { kind: 'set_magpie_essentials' },
+      opts
+    );
+    assert.equal(presetRes.status, 200);
+    const presetJson = JSON.parse(presetRes.body);
+    assert.equal(presetJson.result.changed, true);
+    assert.match(fs.readFileSync(path.join(magpieDir, 'plugins.yml'), 'utf8'), /preset:\s*essentials/);
+    assert.equal(fs.existsSync(path.join(magpieDir, 'plugins.yml.bak')), true);
+
+    // archive_magpie_log archives and truncates usage.jsonl
+    const archLogRes = await dispatchBridgeApiRequest(
+      '/api/host-perf/action',
+      'POST',
+      { kind: 'archive_magpie_log' },
+      opts
+    );
+    assert.equal(archLogRes.status, 200);
+    assert.equal(fs.statSync(path.join(magpieDir, 'usage.jsonl')).size, 0);
+
+    // archive_conversation & create_fresh_conversation call ConversationService
+    const archConvRes = await dispatchBridgeApiRequest(
+      '/api/host-perf/action',
+      'POST',
+      { kind: 'archive_conversation', conversationId: 'c029144b-ef81-4901-b6dd-6cde055b3ca0' },
+      opts
+    );
+    assert.equal(archConvRes.status, 200);
+    const createRes = await dispatchBridgeApiRequest(
+      '/api/host-perf/action',
+      'POST',
+      { kind: 'create_fresh_conversation', title: 'Fresh Handoff' },
+      opts
+    );
+    assert.equal(createRes.status, 200);
+    assert.equal(JSON.parse(createRes.body).conversationId, 'new-conv-12345678');
+    assert.equal(convCalls.length, 2);
+    assert.equal(convCalls[0].method, 'UpdateConversation');
+    assert.equal(convCalls[0].payload.annotations.archived, true);
+    assert.equal(convCalls[1].method, 'CreateConversation');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

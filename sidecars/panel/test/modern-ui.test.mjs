@@ -44,7 +44,7 @@ import { LiveOverviewView } from '../src/views/LiveOverviewView.js';
 import { StepsDetailView } from '../src/views/StepsDetailView.js';
 
 test('modernUi schema normalization defaults to true, upgrades 1.5.2 settings without modernUi key to true, and respects explicit false', () => {
-  assert.equal(DEFAULT_SETTINGS_SCHEMA.language, 'auto');
+  assert.equal(DEFAULT_SETTINGS_SCHEMA.language, 'zh-CN');
   assert.equal(DEFAULT_SETTINGS_SCHEMA.modernUi, true);
   assert.equal(DEFAULT_SETTINGS_SCHEMA.experimentalModernUi, true);
   assert.equal(normalizeModernUi(undefined), true);
@@ -59,8 +59,8 @@ test('modernUi schema normalization defaults to true, upgrades 1.5.2 settings wi
   assert.equal(normalizeClientModernUi(false), false);
   assert.equal(normalizeClientModernUi('off'), false);
 
-  // Fresh 1.5.3 install -> language='auto', modernUi=true
-  assert.equal(normalizeFullSettings({}).language, 'auto');
+  // Fresh install defaults to Simplified Chinese ('zh-CN') while keeping bilingual switching, modernUi=true
+  assert.equal(normalizeFullSettings({}).language, 'zh-CN');
   assert.equal(normalizeFullSettings({}).modernUi, true);
   assert.equal(normalizeFullSettings({}).experimentalModernUi, true);
 

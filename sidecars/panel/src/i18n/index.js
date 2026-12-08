@@ -29,8 +29,8 @@ export function detectHostSystemLocale() {
 }
 
 export const i18nStore = createReactiveStore({
-  language: 'auto',
-  locale: detectHostSystemLocale(),
+  language: 'zh-CN',
+  locale: 'zh-CN',
 });
 
 export function setI18nLanguage(rawLang) {

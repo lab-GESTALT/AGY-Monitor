@@ -33,6 +33,7 @@ export const BRIDGE_API_ROUTE_DEFS = Object.freeze([
   Object.freeze({ path: '/api/host-perf/cache-preview', method: 'GET', action: 'host_perf_cache_preview' }),
   Object.freeze({ path: '/api/host-perf/locks-purge', method: 'POST', action: 'host_perf_locks_purge' }),
   Object.freeze({ path: '/api/host-perf/config', method: 'POST', action: 'host_perf_config' }),
+  Object.freeze({ path: '/api/host-perf/action', method: 'POST', action: 'host_perf_action' }),
 ]);
 
 export const BRIDGE_API_PATHS = Object.freeze(BRIDGE_API_ROUTE_DEFS.map((r) => r.path));

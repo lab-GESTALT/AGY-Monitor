@@ -2,12 +2,12 @@
  * @fileoverview View 3: Native Host Performance & Guard View (`HostPerfView.js`).
  *
  * Integrates `antigravity-perf-guard` host telemetry, render/VRAM breakdown,
- * overhead attribution, controlled remediation, and shared guard threshold config
- * using AGY Monitor's exact native design system, cards, metric matrix, progress
- * segments, and sliding SegmentedControl sub-tabs.
+ * overhead attribution, direct inline remediation, proactive prevention presets,
+ * and shared guard threshold config using AGY Monitor's native design system.
  *
- * Strictly zero background polling: data loads lazily when the tab is visible
- * and refreshes only on explicit operator action.
+ * Visibility-gated auto-refresh (default ON, 15s chained timeout):
+ * - Loads instantly on entry and auto-samples if stale or empty;
+ * - Cancels timer immediately when switching tabs or hiding the window (0% idle overhead).
  */
 
 import { defineComponent } from '../core/component.js';
@@ -18,6 +18,89 @@ import { i18nStore, t } from '../i18n/index.js';
 import { getVisibleMonitorView, showUiToast, uiStore } from '../store/uiStore.js';
 import { CustomScrollbar } from '../components/ui/CustomScrollbar.js';
 import { SegmentedControl } from '../components/ui/SegmentedControl.js';
+
+const AUTO_REFRESH_STORAGE_KEY = 'agy.hostPerfAutoRefresh';
+const AUTO_REFRESH_INTERVAL_MS = 15_000;
+const AUTO_LEDGER_CADENCE_MS = 60_000;
+
+const PREVENTION_PRESETS = Object.freeze({
+  proactive: Object.freeze({
+    testConcurrency: 2,
+    sessionLowRamGb: 8,
+    criticalLowRamGb: 4.5,
+    magpieUsageWarnMb: 10,
+    transcriptWarn5Mb: 3,
+    transcriptWarn10Mb: 6,
+    subagentCountAskThreshold: 12,
+    transcriptSubagentAskMb: 4,
+  }),
+  standard: Object.freeze({
+    testConcurrency: 4,
+    sessionLowRamGb: 6,
+    criticalLowRamGb: 3.5,
+    magpieUsageWarnMb: 20,
+    transcriptWarn5Mb: 5,
+    transcriptWarn10Mb: 10,
+    subagentCountAskThreshold: 20,
+    transcriptSubagentAskMb: 8,
+  }),
+  relaxed: Object.freeze({
+    testConcurrency: 6,
+    sessionLowRamGb: 4,
+    criticalLowRamGb: 2.5,
+    magpieUsageWarnMb: 30,
+    transcriptWarn5Mb: 8,
+    transcriptWarn10Mb: 15,
+    subagentCountAskThreshold: 30,
+    transcriptSubagentAskMb: 10,
+  }),
+});
+
+const FINDING_ACTION_TIER = Object.freeze({
+  'headless-chromium-leak': 0,
+  'missing-workspace-watcher-excludes': 0,
+  'magpie-background-io-burn': 0,
+  'antigravity-brain-conversation-bloat': 0,
+  'low-free-ram': 1,
+  'antigravity-gpu-dwm-repaint-storm': 1,
+  'antigravity-renderer-ram-bloat': 1,
+  'antigravity-gpu-vram-bloat': 1,
+  'codex-storage-wal-contention': 2,
+  'orca-main-thread-stall': 2,
+  'parent-workspace-watcher-churn': 2,
+  'antigravity-disk-cache-bloat': 2,
+  'multi-virtual-display-compositor-amplification': 2,
+  'host-network-inspector-amplification': 2,
+});
+
+const SEVERITY_RANK = Object.freeze({
+  critical: 0,
+  warning: 1,
+  info: 2,
+});
+
+const DISABLE_VIRTUAL_DISPLAY_CMD =
+  "Get-PnpDevice -Class Display | Where-Object { $_.FriendlyName -match 'Parsec|GameViewer|Oray|Virtual' } | Format-Table Status,FriendlyName,InstanceId";
+const PAUSE_GLASSWIRE_CMD =
+  'Stop-Service -Name GWCtlSrv -Force; Set-Service -Name GWCtlSrv -StartupType Manual';
+
+function loadAutoRefreshPreference() {
+  try {
+    const raw = globalThis.localStorage?.getItem?.(AUTO_REFRESH_STORAGE_KEY);
+    if (raw === '0' || raw === 'false') return false;
+  } catch {
+    // ignore restricted storage
+  }
+  return true;
+}
+
+function saveAutoRefreshPreference(enabled) {
+  try {
+    globalThis.localStorage?.setItem?.(AUTO_REFRESH_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore restricted storage
+  }
+}
 
 function fmtGiB(mb) {
   if (!Number.isFinite(Number(mb))) return '--';
@@ -47,19 +130,20 @@ function fmtTimeShort(iso) {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
-function copyTextToClipboard(text) {
+function copyTextToClipboard(text, toastMessage = null) {
   const str = String(text || '');
   if (!str) return;
+  const msg = toastMessage || t('hostPerf.copiedCmd');
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
     navigator.clipboard
       .writeText(str)
-      .then(() => showUiToast({ message: t('hostPerf.copiedCmd'), tone: 'ok' }))
+      .then(() => showUiToast({ message: msg, tone: 'ok' }))
       .catch(() => {
-        showUiToast({ message: t('hostPerf.copiedCmd'), detail: str, tone: 'info' });
+        showUiToast({ message: msg, detail: str, tone: 'info' });
       });
     return;
   }
-  showUiToast({ message: t('hostPerf.copiedCmd'), detail: str, tone: 'info' });
+  showUiToast({ message: msg, detail: str, tone: 'info' });
 }
 
 function clearElement(node) {
@@ -84,20 +168,100 @@ function getMaintOptions() {
   ];
 }
 
+function getPresetOptions() {
+  return [
+    { value: 'proactive', label: t('hostPerf.presetProactive') },
+    { value: 'standard', label: t('hostPerf.presetStandard') },
+    { value: 'relaxed', label: t('hostPerf.presetRelaxed') },
+  ];
+}
+
+function detectMatchingPreset(cfg) {
+  if (!cfg || typeof cfg !== 'object') return 'standard';
+  for (const [key, preset] of Object.entries(PREVENTION_PRESETS)) {
+    const matches = Object.entries(preset).every(([field, val]) => Number(cfg[field]) === Number(val));
+    if (matches) return key;
+  }
+  return 'standard';
+}
+
+function localizeFinding(f) {
+  const id = String(f?.id || '');
+  const ev = f?.evidence || {};
+  const vars = {
+    freeRamMb: ev.freeRamMb ?? '--',
+    thresholdMb: ev.thresholdMb ?? '--',
+    gpuOneCorePct: ev.gpuOneCorePct ?? 0,
+    dwmOneCorePct: ev.dwmOneCorePct ?? 0,
+    maxRendererWriteMb: ev.maxRendererWriteMb ?? 0,
+    rendererCount: ev.rendererCount ?? 0,
+    rendererTotalRamMb: ev.rendererTotalRamMb ?? 0,
+    rendererPeakRamMb: ev.rendererPeakRamMb ?? 0,
+    totalDedicatedVramMb: ev.totalDedicatedVramMb ?? 0,
+    gpuProcessDedicatedVramMb: ev.gpuProcessDedicatedVramMb ?? 0,
+    totalSharedGpuMb: ev.totalSharedGpuMb ?? 0,
+    diskCacheMb: ev.diskCacheMb ?? 0,
+    displayCount: ev.displayCount ?? 0,
+    virtualDisplayCount: ev.virtualDisplayCount ?? 0,
+    readMb: ev.readMb ?? 0,
+    oneCorePct: ev.oneCorePct ?? 0,
+    usageJsonlMb: ev.usageJsonlMb ?? 0,
+    preset: ev.preset ?? 'unknown',
+    threadHistoryMb: ev.threadHistoryMb ?? 0,
+    logsDbMb: ev.logsDbMb ?? 0,
+    codexWalMb: ev.codexWalMb ?? 0,
+    activeWriterLocks: ev.activeWriterLocks ?? 0,
+    stallCount: ev.stallCount ?? 0,
+    maxStallMs: ev.maxStallMs ?? 0,
+    childRepos: Array.isArray(ev.childRepos) ? ev.childRepos.join(', ') : '',
+    count: ev.count ?? 0,
+    shortId: String(ev.conversationId || '').slice(0, 12) || 'session',
+    sizeMb: ev.sizeMb ?? 0,
+    files: ev.files ?? 0,
+    conversationCount: ev.conversationCount ?? 0,
+  };
+  const titleKey = `hostPerf.f.${id}.title`;
+  const actionKey = `hostPerf.f.${id}.action`;
+  const localizedTitle = t(titleKey, vars);
+  const localizedAction = t(actionKey, vars);
+  return {
+    title: localizedTitle !== titleKey ? localizedTitle : f.summary || f.title || id,
+    action: localizedAction !== actionKey ? localizedAction : f.action || f.recommendation || '',
+  };
+}
+
+function sortFindingsByActionability(findings) {
+  return [...(Array.isArray(findings) ? findings : [])].sort((a, b) => {
+    const tierA = FINDING_ACTION_TIER[a?.id] ?? 2;
+    const tierB = FINDING_ACTION_TIER[b?.id] ?? 2;
+    if (tierA !== tierB) return tierA - tierB;
+    const sevA = SEVERITY_RANK[a?.severity] ?? 2;
+    const sevB = SEVERITY_RANK[b?.severity] ?? 2;
+    if (sevA !== sevB) return sevA - sevB;
+    return String(a?.id || '').localeCompare(String(b?.id || ''));
+  });
+}
+
 export const HostPerfView = defineComponent({
   name: 'HostPerfView',
   setup({ onCleanup }) {
     let viewScrollbar = null;
     let activeSubTab = 'health';
     let activeMaintTab = 'fix';
+    let activePreset = 'standard';
+    let autoRefreshEnabled = loadAutoRefreshPreference();
     let recordEnabled = true;
     let workspaceRepo = '';
     let hasLoadedOnce = false;
     let isSampling = false;
     let isSavingConfig = false;
+    let isRunningAction = false;
     let latestState = null;
     let lastFixPreview = null;
     let lastCachePreview = null;
+    let lastAutoRecordMs = 0;
+    let lastKnownStatus = null;
+    let autoRefreshTimer = null;
     let killBrowsersArmed = false;
     let killBrowsersTimer = null;
     let resetConfigArmed = false;
@@ -108,6 +272,29 @@ export const HostPerfView = defineComponent({
         viewScrollbar.refresh();
       }
     };
+
+    function isTabActivelyVisible() {
+      const visibleView = getVisibleMonitorView(uiStore.getState());
+      const docHidden = typeof document !== 'undefined' && document.hidden === true;
+      return visibleView === 'host_perf' && !docHidden;
+    }
+
+    function clearAutoRefreshTimer() {
+      if (autoRefreshTimer) {
+        clearTimeout(autoRefreshTimer);
+        autoRefreshTimer = null;
+      }
+    }
+
+    function scheduleNextAutoRefresh() {
+      clearAutoRefreshTimer();
+      if (!autoRefreshEnabled || !isTabActivelyVisible()) return;
+      autoRefreshTimer = setTimeout(() => {
+        autoRefreshTimer = null;
+        if (!autoRefreshEnabled || !isTabActivelyVisible()) return;
+        void runLiveSample({ silent: true, isAuto: true });
+      }, AUTO_REFRESH_INTERVAL_MS);
+    }
 
     function disarmKillBrowsers() {
       killBrowsersArmed = false;
@@ -128,11 +315,42 @@ export const HostPerfView = defineComponent({
     }
 
     // -----------------------------------------------------------------------
-    // Card 1: Host Overview (4-cell flat telemetry matrix)
+    // Card 1: Host Overview (4-cell flat telemetry matrix + auto-refresh pill)
     // -----------------------------------------------------------------------
     const overviewTitleText = h('span', { text: t('hostPerf.overviewTitle') });
     const statusTagEl = h('span', { className: 'status-tag', text: t('hostPerf.statusIdle') });
     const metaTimeEl = h('span', { className: 'host-perf-meta-time text-mono', text: t('hostPerf.notSampled') });
+
+    const autoRefreshBtn = h(
+      'button',
+      {
+        type: 'button',
+        className: autoRefreshEnabled ? 'host-perf-auto-pill is-active' : 'host-perf-auto-pill',
+        'aria-pressed': autoRefreshEnabled ? 'true' : 'false',
+        'aria-label': t('hostPerf.autoRefreshAria'),
+        title: t('hostPerf.autoRefreshAria'),
+        onClick: () => {
+          autoRefreshEnabled = !autoRefreshEnabled;
+          saveAutoRefreshPreference(autoRefreshEnabled);
+          syncAutoPillUi();
+          if (autoRefreshEnabled) {
+            scheduleNextAutoRefresh();
+          } else {
+            clearAutoRefreshTimer();
+          }
+        },
+      },
+      [autoRefreshEnabled ? t('hostPerf.autoRefreshOn') : t('hostPerf.autoRefreshOff')]
+    );
+
+    function syncAutoPillUi() {
+      patchText(
+        autoRefreshBtn,
+        autoRefreshEnabled ? t('hostPerf.autoRefreshOn') : t('hostPerf.autoRefreshOff')
+      );
+      patchClasses(autoRefreshBtn, { 'is-active': autoRefreshEnabled });
+      patchAttr(autoRefreshBtn, 'aria-pressed', autoRefreshEnabled ? 'true' : 'false');
+    }
 
     const recordCheckboxEl = h('input', {
       type: 'checkbox',
@@ -156,7 +374,7 @@ export const HostPerfView = defineComponent({
         'aria-label': t('hostPerf.ariaSample'),
         title: t('hostPerf.ariaSample'),
         onClick: () => {
-          void runLiveSample();
+          void runLiveSample({ silent: false, isAuto: false });
         },
       },
       [createSvgIcon('refresh', { size: 13 })]
@@ -200,6 +418,7 @@ export const HostPerfView = defineComponent({
         ]),
         h('div', { className: 'panel-meta host-perf-header-actions' }, [
           metaTimeEl,
+          autoRefreshBtn,
           recordToggleEl,
           sampleBtn,
         ]),
@@ -278,7 +497,60 @@ export const HostPerfView = defineComponent({
       },
     });
 
-    // --- Sub-pane 1: Health (Findings + Inline Maintenance Switcher) ---
+    // --- Sub-pane 1: Health (Quick Release Strip + Actionable Findings + Inline Maintenance) ---
+    const quickReleaseBtn = h(
+      'button',
+      {
+        type: 'button',
+        className: 'btn-primary host-perf-btn',
+        onClick: () => {
+          void runNamedAction('quick_release', {}, t('hostPerf.quickReleaseDone'));
+        },
+      },
+      [t('hostPerf.btnQuickRelease')]
+    );
+    const quickCompactBtn = h(
+      'button',
+      {
+        type: 'button',
+        className: 'btn-secondary host-perf-btn',
+        onClick: () => copyTextToClipboard('/compact', t('hostPerf.copiedCompact')),
+      },
+      [t('hostPerf.btnCopyCompact')]
+    );
+    const quickNewSessionBtn = h(
+      'button',
+      {
+        type: 'button',
+        className: 'btn-secondary host-perf-btn',
+        onClick: () => {
+          void runNamedAction('create_fresh_conversation', {}, t('hostPerf.newSessionDone'), false);
+        },
+      },
+      [t('hostPerf.btnNewSession')]
+    );
+    const guardDefenseChipBtn = h(
+      'button',
+      {
+        type: 'button',
+        className: 'host-perf-defense-chip text-mono',
+        onClick: () => {
+          activeSubTab = 'guard';
+          subTabControl.setProps({ modelValue: 'guard', options: getSubTabOptions() });
+          syncSubTabVisibility();
+        },
+      },
+      [t('hostPerf.guardActiveChip', { total: 0, guarded: 0 })]
+    );
+    const quickBarEl = h('div', { className: 'host-perf-quick-bar' }, [
+      h('div', { className: 'host-perf-action-row' }, [
+        quickReleaseBtn,
+        quickCompactBtn,
+        quickNewSessionBtn,
+      ]),
+      guardDefenseChipBtn,
+    ]);
+
     const findingsTitleEl = h('span', { className: 'host-perf-sub-heading', text: t('hostPerf.findingsTitle') });
     const findingsCountEl = h('span', { className: 'host-perf-count-pill text-mono', text: '0' });
     const findingsListEl = h('div', { className: 'host-perf-stack' });
@@ -347,6 +619,7 @@ export const HostPerfView = defineComponent({
     ]);
 
     const subPaneHealth = h('div', { className: 'host-perf-subpane' }, [
+      quickBarEl,
       h('div', { className: 'host-perf-sub-header' }, [findingsTitleEl, findingsCountEl]),
       findingsListEl,
       h('div', { className: 'host-perf-divider' }),
@@ -400,7 +673,23 @@ export const HostPerfView = defineComponent({
       spendTableWrap,
     ]);
 
-    // --- Sub-pane 3: Guard Settings (shared PLUGIN_DATA/config.json) ---
+    // --- Sub-pane 3: Guard Settings & Proactive Prevention Presets ---
+    const presetTitleEl = h('span', { className: 'host-perf-sub-heading', text: t('hostPerf.presetTitle') });
+    const presetControl = SegmentedControl({
+      modelValue: activePreset,
+      options: getPresetOptions(),
+      ariaLabel: t('hostPerf.presetAria'),
+      onUpdateModelValue: (nextPreset) => {
+        activePreset = nextPreset;
+        void applyPreventionPreset(nextPreset);
+      },
+    });
+    const activeDefensesTitleEl = h('span', {
+      className: 'host-perf-field-label',
+      text: t('hostPerf.activeDefensesTitle'),
+    });
+    const activeDefensesListEl = h('div', { className: 'host-perf-defense-grid' });
+
     const guardTitleEl = h('span', { className: 'host-perf-sub-heading', text: t('hostPerf.guardTitle') });
     const configPathEl = h('span', { className: 'panel-meta text-mono host-perf-path-trunc', text: 'config.json' });
 
@@ -482,6 +771,12 @@ export const HostPerfView = defineComponent({
     );
 
     const subPaneGuard = h('div', { className: 'host-perf-subpane', hidden: true }, [
+      h('div', { className: 'host-perf-sub-header' }, [presetTitleEl, presetControl.el]),
+      h('div', { className: 'host-perf-defense-box' }, [
+        activeDefensesTitleEl,
+        activeDefensesListEl,
+      ]),
+      h('div', { className: 'host-perf-divider' }),
       h('div', { className: 'host-perf-sub-header' }, [guardTitleEl, configPathEl]),
       configFormEl,
     ]);
@@ -518,6 +813,8 @@ export const HostPerfView = defineComponent({
       subTabControl.refs?.refreshGlider?.();
       if (activeSubTab === 'health') {
         maintControl.refs?.refreshGlider?.();
+      } else if (activeSubTab === 'guard') {
+        presetControl.refs?.refreshGlider?.();
       }
       refreshScroll();
     }
@@ -540,6 +837,25 @@ export const HostPerfView = defineComponent({
         'tone-danger': tone === 'danger',
         'tone-info': tone === 'info',
       });
+    }
+
+    function renderActiveDefenses(cfg) {
+      clearElement(activeDefensesListEl);
+      const c = cfg || PREVENTION_PRESETS.standard;
+      const items = [
+        t('hostPerf.defTestCap', { n: c.testConcurrency ?? 4 }),
+        t('hostPerf.defBlockGpu'),
+        t('hostPerf.defCompactWarn', { t1: c.transcriptWarn5Mb ?? 5, t2: c.transcriptWarn10Mb ?? 10 }),
+        t('hostPerf.defRamGate', { ram: c.criticalLowRamGb ?? 3.5 }),
+      ];
+      for (const text of items) {
+        activeDefensesListEl.appendChild(
+          h('div', { className: 'host-perf-defense-item' }, [
+            createSvgIcon('check', { size: 11 }),
+            h('span', { text }),
+          ])
+        );
+      }
     }
 
     function renderOverviewAndMemory(state) {
@@ -573,6 +889,19 @@ export const HostPerfView = defineComponent({
         patchText(metaTimeEl, t('hostPerf.notSampled'));
       }
 
+      // Live guard chip
+      const totalCalls = Number(hooks?.totalCalls || 0);
+      const dec = hooks?.byDecision || {};
+      const guardedCount =
+        Number(dec.deny || 0) +
+        Number(dec.ask || 0) +
+        Number(dec.rewrite || 0) +
+        Number(dec.warn || 0);
+      patchText(
+        guardDefenseChipBtn,
+        t('hostPerf.guardActiveChip', { total: totalCalls, guarded: guardedCount })
+      );
+
       // KPI 1: Free RAM
       const mem = snap?.memory || null;
       if (mem && Number.isFinite(mem.freeRamMb)) {
@@ -603,11 +932,11 @@ export const HostPerfView = defineComponent({
       }
 
       // KPI 3: Hook p95
-      if (hooks && Number(hooks.totalCalls || 0) > 0) {
+      if (hooks && totalCalls > 0) {
         const p95 = Number(hooks.p95Ms || 0);
         const tone = p95 >= 25 ? 'danger' : p95 >= 15 ? 'warn' : 'good';
         setKpiValue(kpiHook, p95.toFixed(2), 'ms', tone);
-        patchText(kpiHook.subEl, t('hostPerf.kpiHookCalls', { count: hooks.totalCalls }));
+        patchText(kpiHook.subEl, t('hostPerf.kpiHookCalls', { count: totalCalls }));
       } else {
         setKpiValue(kpiHook, '--', '', '');
         patchText(kpiHook.subEl, t('hostPerf.kpiHookBudget'));
@@ -625,12 +954,7 @@ export const HostPerfView = defineComponent({
             : analysis
               ? 'good'
               : '';
-      setKpiValue(
-        kpiHost,
-        analysis ? String(findingCount) : '--',
-        analysis ? '' : '',
-        hostTone
-      );
+      setKpiValue(kpiHost, analysis ? String(findingCount) : '--', '', hostTone);
       patchText(
         kpiHost.subEl,
         t('hostPerf.kpiHostLocks', { active: activeLockCount, stale: staleLockCount })
@@ -702,10 +1026,145 @@ export const HostPerfView = defineComponent({
       }
     }
 
+    function buildFindingInlineActions(f) {
+      const id = String(f?.id || '');
+      const ev = f?.evidence || {};
+      const buttons = [];
+
+      const mkBtn = (label, primary, onClick) =>
+        h(
+          'button',
+          {
+            type: 'button',
+            className: primary ? 'btn-primary host-perf-inline-btn' : 'btn-secondary host-perf-inline-btn',
+            onClick,
+          },
+          [label]
+        );
+
+      if (id === 'missing-workspace-watcher-excludes') {
+        buttons.push(
+          mkBtn(t('hostPerf.btnFixVscode'), true, () => {
+            void runNamedAction('fix_vscode', {}, t('hostPerf.actVscodeDone'));
+          })
+        );
+      } else if (id === 'magpie-background-io-burn') {
+        buttons.push(
+          mkBtn(t('hostPerf.btnArchiveMagpie'), true, () => {
+            void runNamedAction('archive_magpie_log', {}, t('hostPerf.actMagpieLogDone'));
+          })
+        );
+        if (ev.preset && ev.preset !== 'essentials') {
+          buttons.push(
+            mkBtn(t('hostPerf.btnSetMagpieEssentials'), false, () => {
+              void runNamedAction('set_magpie_essentials', {}, t('hostPerf.actMagpiePresetDone'));
+            })
+          );
+        }
+      } else if (id === 'antigravity-brain-conversation-bloat') {
+        if (ev.conversationId) {
+          buttons.push(
+            mkBtn(t('hostPerf.btnArchiveConv'), true, () => {
+              void runNamedAction(
+                'archive_conversation',
+                { conversationId: ev.conversationId },
+                t('hostPerf.actArchiveConvDone'),
+                false
+              );
+            })
+          );
+        }
+        buttons.push(
+          mkBtn(t('hostPerf.btnCopyCompact'), false, () => {
+            copyTextToClipboard('/compact', t('hostPerf.copiedCompact'));
+          })
+        );
+      } else if (id === 'headless-chromium-leak') {
+        const count = Number(ev.count || 0);
+        let armed = false;
+        let armTimer = null;
+        const killBtn = mkBtn(t('hostPerf.btnKillBrowsers', { count }), true, () => {
+          if (!armed) {
+            armed = true;
+            patchText(killBtn, t('hostPerf.btnKillBrowsersConfirm', { count }));
+            patchClasses(killBtn, { 'is-armed': true });
+            armTimer = setTimeout(() => {
+              armed = false;
+              patchText(killBtn, t('hostPerf.btnKillBrowsers', { count }));
+              patchClasses(killBtn, { 'is-armed': false });
+            }, 4000);
+            return;
+          }
+          if (armTimer) clearTimeout(armTimer);
+          armed = false;
+          void runNamedAction('kill_orphan_browsers', { confirm: true }, t('hostPerf.fixBrowsersKilled'));
+        });
+        buttons.push(killBtn);
+      } else if (
+        id === 'antigravity-gpu-dwm-repaint-storm' ||
+        id === 'antigravity-renderer-ram-bloat' ||
+        id === 'antigravity-gpu-vram-bloat' ||
+        id === 'low-free-ram'
+      ) {
+        buttons.push(
+          mkBtn(t('hostPerf.btnCopyCompact'), true, () => {
+            copyTextToClipboard('/compact', t('hostPerf.copiedCompact'));
+          })
+        );
+        buttons.push(
+          mkBtn(t('hostPerf.btnNewSession'), false, () => {
+            void runNamedAction('create_fresh_conversation', {}, t('hostPerf.newSessionDone'), false);
+          })
+        );
+      } else if (id === 'codex-storage-wal-contention' || id === 'orca-main-thread-stall') {
+        buttons.push(
+          mkBtn(t('hostPerf.btnLocksPurge'), false, () => {
+            void runLocksPurge();
+          })
+        );
+        buttons.push(
+          mkBtn(t('hostPerf.btnTuneGuard'), false, () => {
+            activeSubTab = 'guard';
+            subTabControl.setProps({ modelValue: 'guard', options: getSubTabOptions() });
+            syncSubTabVisibility();
+          })
+        );
+      } else if (id === 'antigravity-disk-cache-bloat') {
+        buttons.push(
+          mkBtn(t('hostPerf.btnCheckCache'), false, () => {
+            activeMaintTab = 'cache';
+            maintControl.setProps({ modelValue: 'cache', options: getMaintOptions() });
+            syncMaintVisibility();
+            void runCachePreview();
+          })
+        );
+        buttons.push(
+          mkBtn(t('hostPerf.btnCopyCleanCache'), false, () => {
+            copyTextToClipboard('agy-perf clean-cache');
+          })
+        );
+      } else if (id === 'multi-virtual-display-compositor-amplification') {
+        buttons.push(
+          mkBtn(t('hostPerf.btnCopyDisableDisplays'), false, () => {
+            copyTextToClipboard(DISABLE_VIRTUAL_DISPLAY_CMD);
+          })
+        );
+      } else if (id === 'host-network-inspector-amplification') {
+        buttons.push(
+          mkBtn(t('hostPerf.btnCopyPauseGlasswire'), false, () => {
+            copyTextToClipboard(PAUSE_GLASSWIRE_CMD);
+          })
+        );
+      }
+
+      if (buttons.length === 0) return null;
+      return h('div', { className: 'host-perf-finding-actions' }, buttons);
+    }
+
     function renderFindings(state) {
       clearElement(findingsListEl);
       const analysis = state?.analysis || null;
-      const findings = analysis?.findings || [];
+      const findings = sortFindingsByActionability(analysis?.findings || []);
       patchText(findingsCountEl, String(findings.length));
 
       if (!analysis) {
@@ -718,7 +1177,7 @@ export const HostPerfView = defineComponent({
                 type: 'button',
                 className: 'btn-primary host-perf-btn',
                 onClick: () => {
-                  void runLiveSample();
+                  void runLiveSample({ silent: false, isAuto: false });
                 },
               },
               [t('hostPerf.btnSampleNow')]
@@ -748,19 +1207,20 @@ export const HostPerfView = defineComponent({
             : f.severity === 'warning'
               ? t('hostPerf.sevWarning')
               : t('hostPerf.sevInfo');
+        const localized = localizeFinding(f);
 
         const children = [
           h('div', { className: 'host-perf-finding-top' }, [
             h('span', { className: `host-perf-sev-pill ${sevClass}`, text: sevLabel }),
-            h('span', { className: 'host-perf-finding-title', text: f.summary || f.title || f.id }),
+            h('span', { className: 'host-perf-finding-title', text: localized.title }),
           ]),
         ];
-        if (f.detail) {
-          children.push(h('div', { className: 'host-perf-finding-detail', text: f.detail }));
+        if (localized.action) {
+          children.push(h('div', { className: 'host-perf-finding-rec', text: localized.action }));
         }
-        const adviceText = f.action || f.recommendation;
-        if (adviceText) {
-          children.push(h('div', { className: 'host-perf-finding-rec', text: adviceText }));
+        const actionsRow = buildFindingInlineActions(f);
+        if (actionsRow) {
+          children.push(actionsRow);
         }
         findingsListEl.appendChild(h('div', { className: 'host-perf-row-card' }, children));
       }
@@ -785,32 +1245,45 @@ export const HostPerfView = defineComponent({
       if (vscodeStep) {
         const stateText = vscodeStep.changed
           ? vscodeStep.dryRun
-            ? 'will update'
-            : 'updated'
-          : 'up to date';
-        items.push(`Workspace Watcher: ${stateText} (${vscodeStep.path || ''})`);
+            ? t('hostPerf.fixStateWillUpdate')
+            : t('hostPerf.fixStateUpdated')
+          : t('hostPerf.fixStateCurrent');
+        items.push(
+          t('hostPerf.fixLineVscode', { state: stateText, path: vscodeStep.path || '' })
+        );
       }
       if (magpieStep) {
         const extra = magpieStep.backupPath ? ` -> ${magpieStep.backupPath}` : '';
-        items.push(`Magpie Log: ${magpieStep.action || 'noop'} (${magpieStep.sizeMb ?? 0} MiB)${extra}`);
+        items.push(
+          t('hostPerf.fixLineMagpie', {
+            action: magpieStep.action || 'noop',
+            mb: magpieStep.sizeMb ?? 0,
+            extra,
+          })
+        );
       }
       if (lockStep) {
         const removedCount = Array.isArray(lockStep.removed) ? lockStep.removed.length : 0;
-        items.push(`Stale Locks: ${removedCount} (active ${lockStep.activeCount ?? 0})`);
+        items.push(
+          t('hostPerf.fixLineLocks', { removed: removedCount, active: lockStep.activeCount ?? 0 })
+        );
       }
       const orphanCount = Array.isArray(browserStep?.found) ? browserStep.found.length : 0;
       const killedCount = Array.isArray(browserStep?.terminated) ? browserStep.terminated.length : 0;
       items.push(
-        `Orphan Headless Browsers: ${orphanCount} found` +
-          (killedCount > 0 ? ` (${killedCount} terminated)` : '')
+        t('hostPerf.fixLineBrowsers', {
+          found: orphanCount,
+          killed: killedCount > 0 ? t('hostPerf.fixKilledSuffix', { count: killedCount }) : '',
+        })
       );
 
-      const listEl = h(
-        'ul',
-        { className: 'host-perf-bullet-list text-mono' },
-        items.map((line) => h('li', { text: line }))
+      fixBodyEl.appendChild(
+        h(
+          'ul',
+          { className: 'host-perf-bullet-list text-mono' },
+          items.map((line) => h('li', { text: line }))
+        )
       );
-      fixBodyEl.appendChild(listEl);
 
       const btnRow = h('div', { className: 'host-perf-action-row' }, [
         h(
@@ -868,7 +1341,11 @@ export const HostPerfView = defineComponent({
         const blockChildren = [
           h('div', {
             className: 'host-perf-finding-detail text-mono',
-            text: `GlassWire: ${gw.status || 'unknown'} (${gw.startType || 'n/a'}) | Virtual Displays: ${vds.length}`,
+            text: t('hostPerf.diagSummary', {
+              gwStatus: gw.status || 'unknown',
+              gwStart: gw.startType || 'n/a',
+              vdCount: vds.length,
+            }),
           }),
         ];
         if (vds.length > 0) {
@@ -1040,13 +1517,13 @@ export const HostPerfView = defineComponent({
       clearElement(spendTbody);
       const topSpenders = state?.report?.topSpenders || {};
       const procs =
-        (Array.isArray(topSpenders.byCpuDelta) && topSpenders.byCpuDelta.length > 0
+        Array.isArray(topSpenders.byCpuDelta) && topSpenders.byCpuDelta.length > 0
           ? topSpenders.byCpuDelta
           : Array.isArray(topSpenders.byRamDelta) && topSpenders.byRamDelta.length > 0
             ? topSpenders.byRamDelta
             : Array.isArray(topSpenders.byIoDelta)
               ? topSpenders.byIoDelta
-              : []);
+              : [];
       if (procs.length === 0) {
         spendTbody.appendChild(
           h('tr', {}, [h('td', { colSpan: 4, className: 'host-perf-empty-cell', text: t('hostPerf.spendNoDelta') })])
@@ -1077,10 +1554,16 @@ export const HostPerfView = defineComponent({
       }
       allowCmdsInputEl.value = Array.isArray(cfg.allowCommands) ? cfg.allowCommands.join('\n') : '';
       disableMetricsInputEl.checked = Boolean(cfg.disableSelfMetrics);
+      activePreset = detectMatchingPreset(cfg);
+      presetControl.setProps({ modelValue: activePreset, options: getPresetOptions() });
+      renderActiveDefenses(cfg);
     }
 
     function renderAll(state) {
       latestState = state;
+      if (state?.analysis?.status) {
+        lastKnownStatus = state.analysis.status;
+      }
       renderOverviewAndMemory(state);
       renderFindings(state);
       renderFixPreviewBody();
@@ -1094,6 +1577,9 @@ export const HostPerfView = defineComponent({
     function refreshAllLabels() {
       patchText(overviewTitleText, t('hostPerf.overviewTitle'));
       patchText(memoryTitleText, t('hostPerf.memoryTitle'));
+      syncAutoPillUi();
+      patchAttr(autoRefreshBtn, 'aria-label', t('hostPerf.autoRefreshAria'));
+      patchAttr(autoRefreshBtn, 'title', t('hostPerf.autoRefreshAria'));
       patchText(recordLabelText, t('hostPerf.recordLedger'));
       patchAttr(sampleBtn, 'aria-label', t('hostPerf.ariaSample'));
       patchAttr(sampleBtn, 'title', t('hostPerf.ariaSample'));
@@ -1105,6 +1591,9 @@ export const HostPerfView = defineComponent({
       patchText(legGpuProc.nameEl, t('hostPerf.memGpuProc'));
       patchText(legOther.nameEl, t('hostPerf.memOther'));
       patchText(legFree.nameEl, t('hostPerf.memFree'));
+      patchText(quickReleaseBtn, t('hostPerf.btnQuickRelease'));
+      patchText(quickCompactBtn, t('hostPerf.btnCopyCompact'));
+      patchText(quickNewSessionBtn, t('hostPerf.btnNewSession'));
       patchText(findingsTitleEl, t('hostPerf.findingsTitle'));
       patchText(maintTitleEl, t('hostPerf.maintTitle'));
       patchText(fixPreviewBtn, t('hostPerf.btnFixPreview'));
@@ -1118,6 +1607,8 @@ export const HostPerfView = defineComponent({
       patchText(thCpu, t('hostPerf.spendColCpu'));
       patchText(thRam, t('hostPerf.spendColRam'));
       patchText(thIo, t('hostPerf.spendColIo'));
+      patchText(presetTitleEl, t('hostPerf.presetTitle'));
+      patchText(activeDefensesTitleEl, t('hostPerf.activeDefensesTitle'));
       patchText(guardTitleEl, t('hostPerf.guardTitle'));
       patchText(cfgFields.testConcurrency.labelEl, t('hostPerf.cfgConcurrency'));
       patchText(cfgFields.sessionLowRamGb.labelEl, t('hostPerf.cfgSessionRam'));
@@ -1134,16 +1625,18 @@ export const HostPerfView = defineComponent({
       patchText(resetConfigBtn, resetConfigArmed ? t('hostPerf.btnResetConfirm') : t('hostPerf.btnResetConfig'));
       subTabControl.setProps({ modelValue: activeSubTab, options: getSubTabOptions(), ariaLabel: t('hostPerf.subAria') });
       maintControl.setProps({ modelValue: activeMaintTab, options: getMaintOptions(), ariaLabel: t('hostPerf.maintAria') });
+      presetControl.setProps({ modelValue: activePreset, options: getPresetOptions(), ariaLabel: t('hostPerf.presetAria') });
       if (latestState) {
         renderAll(latestState);
       } else {
+        renderActiveDefenses(null);
         renderFixPreviewBody();
         renderCachePreviewBody();
       }
     }
 
     // -----------------------------------------------------------------------
-    // API Actions (strictly on-demand)
+    // API Actions (visible-only auto-refresh + direct inline actions)
     // -----------------------------------------------------------------------
     function buildRepoQuery(extra = {}) {
       const params = new URLSearchParams();
@@ -1168,36 +1661,119 @@ export const HostPerfView = defineComponent({
         if (showFeedback) {
           showUiToast({ message: t('hostPerf.spendRefresh'), tone: 'ok', durationMs: 2200 });
         }
+        return data;
       } catch (err) {
-        if (err?.name === 'AbortError') return;
+        if (err?.name === 'AbortError') return null;
         showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        return null;
       }
     }
 
-    async function runLiveSample() {
+    async function runLiveSample({ silent = false, isAuto = false, force = false } = {}) {
       if (isSampling) return;
       isSampling = true;
+      clearAutoRefreshTimer();
       patchClasses(sampleBtn, { 'is-spinning': true });
       patchAttr(sampleBtn, 'disabled', true);
       if (latestState) renderOverviewAndMemory(latestState);
       try {
+        const nowMs = Date.now();
+        const shouldRecord =
+          recordEnabled &&
+          (!isAuto || lastAutoRecordMs === 0 || nowMs - lastAutoRecordMs >= AUTO_LEDGER_CADENCE_MS);
         const res = await callSidecarApi(
-          `/api/host-perf/snapshot${buildRepoQuery({ sampleSec: 1, record: recordEnabled ? 1 : 0 })}`,
-          { method: 'GET', cdpTimeoutMs: 12000 }
+          `/api/host-perf/snapshot${buildRepoQuery({
+            sampleSec: 1,
+            record: shouldRecord ? 1 : 0,
+            force: force ? 1 : 0,
+          })}`,
+          { method: 'GET', cdpTimeoutMs: 18000 }
         );
+        if (shouldRecord && !res?.cached) {
+          lastAutoRecordMs = Date.now();
+        }
+        const nextStatus = res?.analysis?.status || null;
+        const statusChanged = Boolean(lastKnownStatus && nextStatus && nextStatus !== lastKnownStatus);
+        if (statusChanged && recordEnabled && !shouldRecord) {
+          lastAutoRecordMs = 0;
+        }
         await refreshStateOnly(false);
-        showUiToast({
-          message: res?.cached ? t('hostPerf.sampleCooldown') : t('hostPerf.sampleDone'),
-          tone: res?.cached ? 'info' : 'ok',
-          durationMs: 2600,
-        });
+        if (!silent) {
+          showUiToast({
+            message: res?.cached ? t('hostPerf.sampleCooldown') : t('hostPerf.sampleDone'),
+            tone: res?.cached ? 'info' : 'ok',
+            durationMs: 2600,
+          });
+        }
       } catch (err) {
-        showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        if (!silent) {
+          showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        }
       } finally {
         isSampling = false;
         patchClasses(sampleBtn, { 'is-spinning': false });
         patchAttr(sampleBtn, 'disabled', false);
         if (latestState) renderOverviewAndMemory(latestState);
+        scheduleNextAutoRefresh();
+      }
+    }
+
+    async function runNamedAction(kind, extraBody = {}, successMsg = '', resampleAfter = true) {
+      if (isRunningAction) return;
+      isRunningAction = true;
+      try {
+        await callSidecarApi('/api/host-perf/action', {
+          method: 'POST',
+          body: {
+            kind,
+            repo: workspaceRepo || undefined,
+            ...extraBody,
+          },
+        });
+        showUiToast({ message: successMsg || t('hostPerf.quickReleaseDone'), tone: 'ok' });
+        if (resampleAfter) {
+          await runLiveSample({ silent: true, isAuto: false, force: true });
+        } else {
+          await refreshStateOnly(false);
+        }
+      } catch (err) {
+        showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+      } finally {
+        isRunningAction = false;
+      }
+    }
+
+    async function applyPreventionPreset(presetKey) {
+      const preset = PREVENTION_PRESETS[presetKey];
+      if (!preset) return;
+      const allowCommands = allowCmdsInputEl.value
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      try {
+        const res = await callSidecarApi('/api/host-perf/config', {
+          method: 'POST',
+          body: {
+            config: {
+              ...preset,
+              allowCommands,
+              disableSelfMetrics: Boolean(disableMetricsInputEl.checked),
+            },
+          },
+        });
+        renderConfigForm(res);
+        const labelKey =
+          presetKey === 'proactive'
+            ? 'hostPerf.presetProactive'
+            : presetKey === 'relaxed'
+              ? 'hostPerf.presetRelaxed'
+              : 'hostPerf.presetStandard';
+        showUiToast({
+          message: t('hostPerf.presetApplied', { name: t(labelKey) }),
+          tone: 'ok',
+        });
+      } catch (err) {
+        showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
       }
     }
 
@@ -1224,7 +1800,7 @@ export const HostPerfView = defineComponent({
           },
         });
         renderFixPreviewBody();
-        await refreshStateOnly(false);
+        await runLiveSample({ silent: true, isAuto: false, force: true });
         showUiToast({
           message: confirmKillBrowsers ? t('hostPerf.fixBrowsersKilled') : t('hostPerf.fixApplied'),
           tone: 'ok',
@@ -1314,7 +1890,7 @@ export const HostPerfView = defineComponent({
     }
 
     // -----------------------------------------------------------------------
-    // Lifecycle & Subscriptions
+    // Lifecycle & Visibility-Gated Auto-Refresh
     // -----------------------------------------------------------------------
     if (typeof window !== 'undefined' && window.sidecar?.getWorkspaceUris) {
       Promise.resolve(window.sidecar.getWorkspaceUris())
@@ -1331,20 +1907,40 @@ export const HostPerfView = defineComponent({
       });
     }
 
-    function handleVisibilityChange() {
-      const visibleView = getVisibleMonitorView(uiStore.getState());
-      if (visibleView !== 'host_perf') return;
+    async function syncAutoRefreshLifecycle() {
+      if (!isTabActivelyVisible()) {
+        clearAutoRefreshTimer();
+        return;
+      }
       subTabControl.refs?.refreshGlider?.();
       maintControl.refs?.refreshGlider?.();
+      presetControl.refs?.refreshGlider?.();
       refreshScroll();
-      if (!hasLoadedOnce) {
-        void refreshStateOnly(false);
+
+      const data = hasLoadedOnce ? latestState : await refreshStateOnly(false);
+      if (!isTabActivelyVisible()) return;
+
+      const capturedAtMs = data?.snapshot?.capturedAt ? Date.parse(data.snapshot.capturedAt) : 0;
+      const isStaleOrMissing = !capturedAtMs || Date.now() - capturedAtMs >= AUTO_REFRESH_INTERVAL_MS;
+      if (autoRefreshEnabled && isStaleOrMissing) {
+        void runLiveSample({ silent: true, isAuto: true });
+      } else {
+        scheduleNextAutoRefresh();
       }
+    }
+
+    const onVisibilityChange = () => {
+      void syncAutoRefreshLifecycle();
+    };
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
     }
 
     const unsubUi = uiStore.subscribe(
       (st) => getVisibleMonitorView(st),
-      handleVisibilityChange
+      () => {
+        void syncAutoRefreshLifecycle();
+      }
     );
 
     const unsubI18n = i18nStore.subscribe(
@@ -1355,6 +1951,7 @@ export const HostPerfView = defineComponent({
       }
     );
 
+    renderActiveDefenses(null);
     renderFindings(null);
     renderFixPreviewBody();
     renderCachePreviewBody();
@@ -1362,15 +1959,20 @@ export const HostPerfView = defineComponent({
     renderSpendTab(null);
     syncSubTabVisibility();
     syncMaintVisibility();
-    handleVisibilityChange();
+    void syncAutoRefreshLifecycle();
 
     onCleanup(() => {
+      clearAutoRefreshTimer();
       disarmKillBrowsers();
       disarmResetConfig();
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
       unsubUi();
       unsubI18n();
       subTabControl.destroy();
       maintControl.destroy();
+      presetControl.destroy();
       viewScrollbar.destroy();
     });
 
@@ -1380,7 +1982,9 @@ export const HostPerfView = defineComponent({
         viewScrollbar,
         subTabControl,
         maintControl,
+        presetControl,
         sampleBtn,
+        autoRefreshBtn,
         refreshStateOnly,
         runLiveSample,
       },
