@@ -5012,6 +5012,487 @@ html[data-standalone="true"] .app-shell {
   white-space: nowrap;
 }
 
+/* --- src/styles/views-host-perf.css --- */
+/*
+ * Host Perf Guard native tab stylesheet (views-host-perf.css).
+ * Uses ONLY AGY Monitor semantic tokens (--fs-*, --surface-*, --border-hairline,
+ * --metric-*, --radius-*, --space-*) so Liquid Glass, Classic/Modern, Light/Dark,
+ * accent colors, and font scaling apply seamlessly.
+ */
+
+.host-perf-view-root {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  overflow: hidden;
+}
+
+.host-perf-stack-root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-bottom: 2px;
+}
+
+.host-perf-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.host-perf-meta-time {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.host-perf-record-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.host-perf-record-chk {
+  margin: 0;
+  accent-color: var(--accent-primary);
+}
+
+.host-perf-matrix {
+  --matrix-cols: 4;
+}
+
+.host-perf-kpi-cell {
+  align-items: center;
+  text-align: center;
+  gap: 4px;
+}
+
+.host-perf-kpi-cell .cell-label {
+  justify-content: center;
+  gap: 4px;
+}
+
+.host-perf-cell-sub {
+  font-size: var(--fs-2xs);
+  color: var(--text-muted);
+  line-height: 1.25;
+  max-width: 100%;
+  text-align: center;
+  align-self: center;
+  overflow-wrap: anywhere;
+}
+
+.status-tag.state-danger {
+  color: var(--metric-danger);
+  background: var(--metric-danger-soft);
+  border-color: color-mix(in srgb, var(--metric-danger) 35%, var(--border-hairline));
+}
+
+.host-perf-legend-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+}
+
+.host-perf-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--fs-sm);
+}
+
+.host-perf-legend-name {
+  color: var(--text-secondary);
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.host-perf-legend-val {
+  color: var(--text-primary);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.host-perf-swatch-free {
+  background-color: var(--surface-track);
+  border: 1px solid var(--border-hairline);
+}
+
+.host-perf-mem-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.host-perf-foot-chip {
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+}
+
+.host-perf-subtab-bar {
+  display: flex;
+  align-items: center;
+}
+
+.host-perf-subtab-bar .segmented {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.host-perf-subpane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.host-perf-subpane[hidden],
+.host-perf-maint-pane[hidden] {
+  display: none !important;
+}
+
+.host-perf-sub-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.host-perf-sub-heading {
+  font-size: var(--fs-base-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.host-perf-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-secondary);
+}
+
+.host-perf-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.host-perf-row-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 11px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-hairline);
+  background: var(--surface-subtle);
+}
+
+.host-perf-finding-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.host-perf-sev-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  margin-top: 2px;
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.host-perf-sev-pill.sev-critical {
+  color: var(--metric-danger);
+  background: var(--metric-danger-soft);
+}
+
+.host-perf-sev-pill.sev-warning {
+  color: var(--metric-warn);
+  background: var(--metric-warn-soft);
+}
+
+.host-perf-sev-pill.sev-info {
+  color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+}
+
+.host-perf-finding-title {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--text-primary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.host-perf-finding-detail {
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.host-perf-finding-rec {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.host-perf-empty-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-hairline);
+}
+
+.host-perf-empty-text {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.host-perf-divider {
+  height: 1px;
+  background: var(--border-hairline);
+  margin: 2px 0;
+}
+
+.host-perf-maint-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.host-perf-maint-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.host-perf-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.host-perf-btn {
+  font-size: var(--fs-sm);
+}
+
+.host-perf-btn.is-armed {
+  color: var(--metric-danger);
+  border-color: color-mix(in srgb, var(--metric-danger) 45%, var(--border-hairline));
+  background: var(--metric-danger-soft);
+}
+
+.host-perf-bullet-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.host-perf-manual-heading {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.host-perf-cmd-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-panel);
+  border: 1px solid var(--border-hairline);
+}
+
+.host-perf-cmd-code {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-xs);
+  color: var(--text-primary);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.host-perf-summary-strip {
+  padding: 7px 10px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-hairline);
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.host-perf-curve-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.host-perf-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-hairline);
+  background: var(--surface-panel);
+}
+
+.host-perf-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-xs);
+}
+
+.host-perf-table th,
+.host-perf-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-hairline);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.host-perf-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.host-perf-table th.num,
+.host-perf-table td.num {
+  text-align: right;
+}
+
+.host-perf-empty-cell {
+  text-align: center !important;
+  color: var(--text-muted);
+  white-space: normal !important;
+  padding: 12px 10px !important;
+}
+
+.host-perf-config-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.host-perf-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+
+.host-perf-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.host-perf-field-label {
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+}
+
+.host-perf-input,
+.host-perf-textarea {
+  width: 100%;
+  padding: 6px 8px;
+  font-size: var(--fs-sm);
+  color: var(--text-primary);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-xs);
+  outline: none;
+}
+
+.host-perf-input:focus,
+.host-perf-textarea:focus {
+  border-color: var(--accent-primary);
+}
+
+.host-perf-textarea {
+  resize: vertical;
+  min-height: 58px;
+}
+
+.host-perf-check-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.host-perf-path-trunc {
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 390px) {
+  .host-perf-matrix {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .host-perf-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Liquid Glass card parity */
+[data-ui-theme="liquid-glass"] .host-perf-row-card,
+[data-ui-theme="liquid-glass"] .host-perf-empty-box,
+[data-ui-theme="liquid-glass"] .host-perf-summary-strip,
+[data-ui-theme="liquid-glass"] .host-perf-table-wrap,
+[data-ui-theme="liquid-glass"] .host-perf-input,
+[data-ui-theme="liquid-glass"] .host-perf-textarea {
+  border-radius: 12px;
+  background: var(--lg-seg-bg);
+}
+
+[data-ui-theme="liquid-glass"] .host-perf-cmd-row {
+  border-radius: 10px;
+  background: var(--lg-card-bg);
+}
+
 /* --- src/styles/overlay.css --- */
 /*
  * 双栖模式顶栏胶囊与悬浮面板样式表 (overlay.css).

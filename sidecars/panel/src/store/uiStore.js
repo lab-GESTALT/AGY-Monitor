@@ -9,6 +9,7 @@ export function getViewTabs() {
   return [
     { value: 'overview', label: t('nav.overview'), icon: 'pulse' },
     { value: 'consumption', label: t('nav.consumption'), icon: 'chart-bar' },
+    { value: 'host_perf', label: t('nav.hostPerf'), icon: 'shield' },
     { value: 'settings', label: t('nav.settings'), icon: 'sliders' },
   ];
 }
@@ -36,8 +37,20 @@ export function setStepsViewMode(mode) {
   uiStore.setState({ stepsViewMode: next });
 }
 
+const VALID_INITIAL_VIEWS = new Set(['overview', 'consumption', 'host_perf', 'settings']);
+
+function loadInitialActiveView() {
+  try {
+    const rawHash = String(globalThis.location?.hash || '').replace(/^#/, '').trim();
+    if (VALID_INITIAL_VIEWS.has(rawHash)) return rawHash;
+  } catch {
+    // ignore
+  }
+  return 'overview';
+}
+
 export const uiStore = createReactiveStore({
-  activeView: 'overview',
+  activeView: loadInitialActiveView(),
   monitorVisible: true,
   stepsViewMode: loadInitialStepsViewMode(), // 'table' | 'dots' | 'curve'
   selectedAgentScope: 'all', // 'all' | 'main' | <subagent cascadeId>

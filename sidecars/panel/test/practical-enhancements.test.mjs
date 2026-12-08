@@ -208,10 +208,12 @@ test('Feature 1: App panel keyboard shortcuts switch tabs (1-3), trigger refresh
   app = App();
   document.body.appendChild(app.el);
 
-  // Keys 2, 3, 1 switch activeView across the 3 tabs
+  // Keys 2, 3, 4, 1 switch activeView across the 4 tabs
   app.el.dispatchEvent({ type: 'keydown', key: '2', target: app.el, preventDefault() {} });
   assert.equal(uiStore.getState().activeView, 'consumption');
   app.el.dispatchEvent({ type: 'keydown', key: '3', target: app.el, preventDefault() {} });
+  assert.equal(uiStore.getState().activeView, 'host_perf');
+  app.el.dispatchEvent({ type: 'keydown', key: '4', target: app.el, preventDefault() {} });
   assert.equal(uiStore.getState().activeView, 'settings');
   app.el.dispatchEvent({ type: 'keydown', key: '1', target: app.el, preventDefault() {} });
   assert.equal(uiStore.getState().activeView, 'overview');

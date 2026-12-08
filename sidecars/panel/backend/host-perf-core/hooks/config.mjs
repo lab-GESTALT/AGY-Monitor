@@ -1,0 +1,131 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const CONFIG_FILENAME = 'config.json';
+
+export const DEFAULT_GUARD_CONFIG = Object.freeze({
+  sessionLowRamGb: 4.5,
+  criticalLowRamGb: 3.5,
+  magpieUsageWarnMb: 20,
+  transcriptWarn5Mb: 5,
+  transcriptWarn10Mb: 10,
+  transcriptSubagentAskMb: 8,
+  subagentCountAskThreshold: 20,
+  lowRamInvocationCooldown: 10,
+  testConcurrency: 4,
+  allowCommands: Object.freeze([]),
+  disableSelfMetrics: false,
+});
+
+function positiveFinite(value, fallback, max = Number.MAX_SAFE_INTEGER) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= max
+    ? value
+    : fallback;
+}
+
+function boundedInt(value, fallback, min, max) {
+  return Number.isInteger(value) && value >= min && value <= max ? value : fallback;
+}
+
+function normalizeAllowCommands(value) {
+  if (!Array.isArray(value)) return DEFAULT_GUARD_CONFIG.allowCommands;
+  const cleaned = [];
+  for (const item of value) {
+    if (typeof item === 'string') {
+      const trimmed = item.trim();
+      if (trimmed.length > 0) cleaned.push(trimmed);
+    }
+  }
+  return Object.freeze(cleaned);
+}
+
+export function resolveConfigPath(env = process.env, explicitDataDir = null) {
+  const baseDir = explicitDataDir || env?.PLUGIN_DATA || env?.AGY_PERF_DATA_DIR;
+  if (!baseDir || typeof baseDir !== 'string') return null;
+  return path.join(baseDir, CONFIG_FILENAME);
+}
+
+export function normalizeGuardConfig(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return DEFAULT_GUARD_CONFIG;
+  }
+
+  const warn5 = positiveFinite(parsed.transcriptWarn5Mb, DEFAULT_GUARD_CONFIG.transcriptWarn5Mb, 1024);
+  const warn10Raw = positiveFinite(parsed.transcriptWarn10Mb, DEFAULT_GUARD_CONFIG.transcriptWarn10Mb, 2048);
+  const warn10 = warn10Raw > warn5 ? warn10Raw : Math.max(DEFAULT_GUARD_CONFIG.transcriptWarn10Mb, warn5 * 2);
+
+  return Object.freeze({
+    sessionLowRamGb: positiveFinite(parsed.sessionLowRamGb, DEFAULT_GUARD_CONFIG.sessionLowRamGb, 512),
+    criticalLowRamGb: positiveFinite(parsed.criticalLowRamGb, DEFAULT_GUARD_CONFIG.criticalLowRamGb, 512),
+    magpieUsageWarnMb: positiveFinite(parsed.magpieUsageWarnMb, DEFAULT_GUARD_CONFIG.magpieUsageWarnMb, 10240),
+    transcriptWarn5Mb: warn5,
+    transcriptWarn10Mb: warn10,
+    transcriptSubagentAskMb: positiveFinite(
+      parsed.transcriptSubagentAskMb,
+      DEFAULT_GUARD_CONFIG.transcriptSubagentAskMb,
+      1024
+    ),
+    subagentCountAskThreshold: boundedInt(
+      parsed.subagentCountAskThreshold,
+      DEFAULT_GUARD_CONFIG.subagentCountAskThreshold,
+      1,
+      1000
+    ),
+    lowRamInvocationCooldown: boundedInt(
+      parsed.lowRamInvocationCooldown,
+      DEFAULT_GUARD_CONFIG.lowRamInvocationCooldown,
+      1,
+      1000
+    ),
+    testConcurrency: boundedInt(parsed.testConcurrency, DEFAULT_GUARD_CONFIG.testConcurrency, 1, 16),
+    allowCommands: normalizeAllowCommands(parsed.allowCommands),
+    disableSelfMetrics:
+      typeof parsed.disableSelfMetrics === 'boolean'
+        ? parsed.disableSelfMetrics
+        : DEFAULT_GUARD_CONFIG.disableSelfMetrics,
+  });
+}
+
+export function loadGuardConfig(customDeps = {}) {
+  try {
+    const env = customDeps.env !== undefined ? customDeps.env : process.env;
+    const configPath = resolveConfigPath(env, customDeps.dataDir || null);
+    if (!configPath) return DEFAULT_GUARD_CONFIG;
+
+    const readFileSync = customDeps.readFileSync || fs.readFileSync;
+    const raw = readFileSync(configPath, 'utf8');
+    const parsed = JSON.parse(String(raw).replace(/^\uFEFF/, ''));
+    return normalizeGuardConfig(parsed);
+  } catch {
+    return DEFAULT_GUARD_CONFIG;
+  }
+}
+
+export function saveGuardConfig(patch, customDeps = {}) {
+  const env = customDeps.env !== undefined ? customDeps.env : process.env;
+  const configPath = resolveConfigPath(env, customDeps.dataDir || null);
+  if (!configPath) {
+    throw new Error('Cannot resolve config.json path: dataDir / PLUGIN_DATA is unset.');
+  }
+
+  const mkdirSync = customDeps.mkdirSync || fs.mkdirSync;
+  const writeFileSync = customDeps.writeFileSync || fs.writeFileSync;
+  const rmSync = customDeps.rmSync || fs.rmSync;
+  const existsSync = customDeps.existsSync || fs.existsSync;
+
+  if (customDeps.reset === true) {
+    if (existsSync(configPath)) {
+      rmSync(configPath, { force: true });
+    }
+    return { ok: true, reset: true, configPath, config: DEFAULT_GUARD_CONFIG };
+  }
+
+  const normalized = normalizeGuardConfig(patch);
+  const plain = {
+    ...normalized,
+    allowCommands: [...normalized.allowCommands],
+  };
+  mkdirSync(path.dirname(configPath), { recursive: true });
+  writeFileSync(configPath, `${JSON.stringify(plain, null, 2)}\n`, 'utf8');
+  return { ok: true, reset: false, configPath, config: normalized };
+}

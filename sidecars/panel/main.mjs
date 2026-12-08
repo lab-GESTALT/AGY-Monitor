@@ -264,7 +264,11 @@ for (const route of BRIDGE_API_ROUTE_DEFS) {
       handleProtectedApi(
         route.path,
         route.method,
-        route.method === 'GET' && route.action !== 'telemetry' ? undefined : data,
+        route.method === 'GET' &&
+        route.action !== 'telemetry' &&
+        !String(route.action || '').startsWith('host_perf_')
+          ? undefined
+          : data,
         req
       ),
     route.method

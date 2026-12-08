@@ -147,6 +147,8 @@ const NON_IDEMPOTENT_POST_PATHS = new Set([
   '/api/reveal-file',
   '/api/bridge/relaunch',
   '/api/plugin-update',
+  '/api/host-perf/fix-apply',
+  '/api/host-perf/locks-purge',
 ]);
 
 function isNonIdempotentPost(path, upperMethod, body) {

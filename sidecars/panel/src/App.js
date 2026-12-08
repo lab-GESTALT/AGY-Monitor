@@ -22,12 +22,14 @@ import { TopSessionHeader } from './components/layout/TopSessionHeader.js';
 import { TopLongPillNav } from './components/ui/TopLongPillNav.js';
 import { LiveOverviewView } from './views/LiveOverviewView.js';
 import { ConsumptionView } from './views/ConsumptionView.js';
+import { HostPerfView } from './views/HostPerfView.js';
 import { SettingsView } from './views/SettingsView.js';
 
 const APP_VIEW_SHORTCUT_MAP = Object.freeze({
   1: 'overview',
   2: 'consumption',
-  3: 'settings',
+  3: 'host_perf',
+  4: 'settings',
 });
 
 function isEditableKeyTarget(e) {
@@ -59,6 +61,7 @@ export const App = defineComponent({
 
     const overviewView = LiveOverviewView();
     const consumptionView = ConsumptionView();
+    const hostPerfView = HostPerfView();
     const stepsView = overviewView.refs.stepsView;
     const settingsView = SettingsView();
 
@@ -89,12 +92,14 @@ export const App = defineComponent({
     const viewMap = {
       overview: overviewView.el,
       consumption: consumptionView.el,
+      host_perf: hostPerfView.el,
       settings: settingsView.el,
     };
 
     const stageEl = h('div', { className: 'viewport-stage' }, [
       overviewView.el,
       consumptionView.el,
+      hostPerfView.el,
       settingsView.el,
     ]);
 
@@ -263,6 +268,8 @@ export const App = defineComponent({
           stepsView?.refs?.refreshStepTableViewport?.();
         } else if (targetView === 'consumption') {
           consumptionView.refs?.viewScrollbar?.refresh();
+        } else if (targetView === 'host_perf') {
+          hostPerfView.refs?.viewScrollbar?.refresh();
         } else if (targetView === 'settings') {
           settingsView.refs?.viewScrollbar?.refresh();
         }
@@ -333,6 +340,7 @@ export const App = defineComponent({
       topPillNav.destroy();
       overviewView.destroy();
       consumptionView.destroy();
+      hostPerfView.destroy();
       settingsView.destroy();
     });
 
@@ -346,6 +354,7 @@ export const App = defineComponent({
         toastActionBtn,
         overviewView,
         consumptionView,
+        hostPerfView,
         stepsView,
         settingsView,
       },

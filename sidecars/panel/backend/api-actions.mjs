@@ -62,6 +62,7 @@ import {
   ensureCliStatusLineConfigured,
   getCliStatusLineRuntimeStatus,
 } from './cli-statusline-config.mjs';
+import { executeHostPerfAction } from './host-perf-actions.mjs';
 
 export const bootBundleVersion = computeRuntimeCodeVersion();
 
@@ -607,6 +608,14 @@ export async function dispatchBridgeApiRequest(pathname, method, data, opts = un
       return executeExportFileAction(data, opts);
     case 'reveal_file':
       return executeRevealFileAction(data, opts);
+    case 'host_perf_state':
+    case 'host_perf_snapshot':
+    case 'host_perf_fix_preview':
+    case 'host_perf_fix_apply':
+    case 'host_perf_cache_preview':
+    case 'host_perf_locks_purge':
+    case 'host_perf_config':
+      return executeHostPerfAction(action, data, opts);
     default:
       return {
         status: 404,

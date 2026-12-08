@@ -1495,17 +1495,17 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     assert.equal(selectRoot.classList.contains('is-open'), true, 'CustomSelect stays open via composedPath');
     selectTrigger.dispatchEvent({ type: 'click', stopPropagation() {} });
 
-    // Verify unified 3-tab shell (实时监控 / 用量统计 / 偏好设置) and single-page SettingsView without 账号 tab.
+    // Verify unified 4-tab shell (实时监控 / 用量统计 / 宿主机性能 / 偏好设置) and single-page SettingsView without 账号 tab.
     const pillTabs = popoverEl.querySelectorAll('.pill-tab');
     assert.deepEqual(
       pillTabs.map((tab) => tab.querySelector('.pill-tab-label').textContent),
-      ['实时监控', '用量统计', '偏好设置']
+      ['实时监控', '用量统计', '宿主机性能', '偏好设置']
     );
     pillTabs[pillTabs.length - 1].dispatchEvent({ type: 'click', stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 15));
 
     const allPanes = popoverEl.querySelectorAll('.view-pane');
-    assert.equal(allPanes.length, 3, 'Merged 3 top-level view panes (overview+steps, consumption, settings)');
+    assert.equal(allPanes.length, 4, 'Merged 4 top-level view panes (overview+steps, consumption, host_perf, settings)');
     const settingsRoot = popoverEl.querySelector('.settings-view-root');
     assert.equal(settingsRoot.querySelector('.settings-subnav-bar'), null, 'Settings sub-navigation bar removed');
     assert.equal(settingsRoot.querySelector('.settings-thirdnav-bar'), null, 'Streamlined SettingsView removes 3rd-level structure menu bar');
@@ -1593,7 +1593,7 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     assert.equal(mockSettings.language, 'en-US');
     assert.deepEqual(
       pillTabs.map((tab) => tab.querySelector('.pill-tab-label').textContent),
-      ['Live', 'Usage', 'Settings']
+      ['Live', 'Usage', 'Host Perf', 'Settings']
     );
     langBtns[0].dispatchEvent({ type: 'click', stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 30));
@@ -1603,7 +1603,7 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     assert.equal(mockSettings.language, 'zh-CN');
     assert.deepEqual(
       pillTabs.map((tab) => tab.querySelector('.pill-tab-label').textContent),
-      ['实时监控', '用量统计', '偏好设置']
+      ['实时监控', '用量统计', '宿主机性能', '偏好设置']
     );
 
     // Toggle stepModelSelect: short -> upstream -> upstream_compact -> short
