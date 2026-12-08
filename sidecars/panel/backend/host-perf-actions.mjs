@@ -14,6 +14,7 @@
 import { execFileSync as nodeExecFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import https from 'node:https';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -70,6 +71,230 @@ const ALLOWED_CONVERSATION_METHODS = new Set([
 function isStrictlyInsideDir(candidate, parentDir) {
   const rel = path.relative(path.resolve(parentDir), path.resolve(candidate));
   return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function readTailUtf8(filePath, maxBytes = 65536) {
+  try {
+    if (!fs.existsSync(filePath)) return '';
+    const st = fs.statSync(filePath);
+    if (!st.isFile() || st.size <= 0) return '';
+    const readLen = Math.min(st.size, maxBytes);
+    const start = Math.max(0, st.size - readLen);
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const buf = Buffer.alloc(readLen);
+      fs.readSync(fd, buf, 0, readLen, start);
+      return buf.toString('utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return '';
+  }
+}
+
+function loadSqliteSafe(explicitMod = null) {
+  if (explicitMod) return explicitMod;
+  try {
+    const req = createRequire(import.meta.url);
+    const mod = req('node:sqlite');
+    return typeof mod?.DatabaseSync === 'function' ? mod : null;
+  } catch {
+    return null;
+  }
+}
+
+export function buildHandoffSummary({
+  homeDir = os.homedir(),
+  conversationId = '',
+  title = '',
+  steps = null,
+  workspace = '',
+  sqliteModule = null,
+} = {}) {
+  const safeId = CONVERSATION_ID_RE.test(String(conversationId || '').trim())
+    ? String(conversationId).trim()
+    : '';
+  let resolvedTitle = String(title || '').trim();
+  let resolvedSteps = Number.isFinite(Number(steps)) && Number(steps) > 0 ? Number(steps) : null;
+  let resolvedWorkspace = String(workspace || '').trim();
+  let dbMb = null;
+  const recentGoals = [];
+
+  if (safeId) {
+    const agyDir = path.join(homeDir, '.gemini', 'antigravity');
+    const summaryDbPath = path.join(agyDir, 'conversation_summaries.db');
+    const sqlite = loadSqliteSafe(sqliteModule);
+    if (sqlite && fs.existsSync(summaryDbPath)) {
+      let db = null;
+      try {
+        db = new sqlite.DatabaseSync(summaryDbPath, { readOnly: true });
+        const row = db
+          .prepare(
+            'SELECT title, step_count, workspace_uris FROM conversation_summaries WHERE conversation_id = ?'
+          )
+          .get(safeId);
+        if (row) {
+          if (!resolvedTitle && row.title) resolvedTitle = String(row.title).trim();
+          if (resolvedSteps === null && Number(row.step_count) > 0) resolvedSteps = Number(row.step_count);
+          if (!resolvedWorkspace && row.workspace_uris) {
+            const rawWs = String(row.workspace_uris || '').trim();
+            if (rawWs) resolvedWorkspace = rawWs.split(/[\s,;]+/)[0] || '';
+          }
+        }
+      } catch {
+        // fail-open
+      } finally {
+        try {
+          db?.close?.();
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const convDbPath = path.join(agyDir, 'conversations', `${safeId}.db`);
+    let bytes = 0;
+    try {
+      if (fs.existsSync(convDbPath)) bytes += fs.statSync(convDbPath).size;
+    } catch {
+      // ignore
+    }
+    try {
+      if (fs.existsSync(`${convDbPath}-wal`)) bytes += fs.statSync(`${convDbPath}-wal`).size;
+    } catch {
+      // ignore
+    }
+    if (bytes > 0) {
+      dbMb = Number((bytes / (1024 * 1024)).toFixed(1));
+    }
+
+    const txPath = path.join(agyDir, 'brain', safeId, '.system_generated', 'logs', 'transcript.jsonl');
+    const tail = readTailUtf8(txPath, 65536);
+    if (tail) {
+      const lines = tail.split(/\r?\n/).filter(Boolean);
+      for (let i = lines.length - 1; i >= 0 && recentGoals.length < 3; i -= 1) {
+        try {
+          const obj = JSON.parse(lines[i]);
+          if (obj?.type !== 'USER_INPUT') continue;
+          const rawContent =
+            typeof obj.content === 'string'
+              ? obj.content
+              : typeof obj.text === 'string'
+                ? obj.text
+                : '';
+          const cleaned = sanitizePath(rawContent.replace(/\s+/g, ' ').trim(), homeDir);
+          if (cleaned) {
+            recentGoals.unshift(cleaned.length > 180 ? `${cleaned.slice(0, 177)}...` : cleaned);
+          }
+        } catch {
+          // ignore truncated first line or malformed json
+        }
+      }
+    }
+  }
+
+  let sanitizedWs = '';
+  if (resolvedWorkspace) {
+    let wsPath = resolvedWorkspace;
+    if (wsPath.toLowerCase().startsWith('file://')) {
+      try {
+        wsPath = fileURLToPath(wsPath);
+      } catch {
+        // keep as-is
+      }
+    }
+    sanitizedWs = sanitizePath(wsPath, homeDir);
+  }
+
+  const sanitizedTitle = sanitizePath(resolvedTitle || '当前工作任务', homeDir);
+  const shortId = safeId ? safeId.slice(0, 8) : '';
+  const metricsParts = [];
+  if (resolvedSteps !== null) metricsParts.push(`${resolvedSteps} steps`);
+  if (dbMb !== null) metricsParts.push(`local .db ${dbMb} MB`);
+
+  const lines = [
+    '[Handoff 交接上下文]',
+    shortId ? `- 原会话：${sanitizedTitle} (${shortId})` : `- 原会话：${sanitizedTitle}`,
+  ];
+  if (sanitizedWs) {
+    lines.push(`- 工作区：${sanitizedWs}`);
+  }
+  if (metricsParts.length > 0) {
+    lines.push(`- 切换原因：原会话已累积 ${metricsParts.join(' / ')}，切换干净新会话卸载本地 Electron DOM 与状态树`);
+  }
+  if (recentGoals.length > 0) {
+    lines.push('- 最近用户诉求：');
+    recentGoals.forEach((g, idx) => {
+      lines.push(`  ${idx + 1}. ${g}`);
+    });
+  }
+  lines.push(
+    '- 接续指令：请基于以上交接上下文继续推进当前任务；如需核对细节可按需读取原会话 transcript.jsonl，不必全量复述。'
+  );
+
+  return {
+    handoffPrompt: lines.join('\n'),
+    sourceMetrics: {
+      conversationId: safeId || null,
+      shortId: shortId || null,
+      title: sanitizedTitle,
+      workspace: sanitizedWs || null,
+      steps: resolvedSteps,
+      dbMb,
+      recentGoalsCount: recentGoals.length,
+    },
+  };
+}
+
+export function computeAlertSummary({ snapshot = null, analysis = null, workers = null, locks = null } = {}) {
+  const findings = Array.isArray(analysis?.findings) ? analysis.findings : [];
+  const criticalFindings = findings.filter((f) => f?.severity === 'critical');
+  const warningFindings = findings.filter((f) => f?.severity === 'warning');
+  const freeRamMb = snapshot?.memory?.freeRamMb;
+  const killedCount = Number(workers?.antigravity?.killedCount || 0);
+  const killedDiskMb = Number(workers?.antigravity?.killedDiskMb || 0);
+  const staleLocks = Array.isArray(locks?.stale) ? locks.stale.length : 0;
+
+  if (
+    analysis?.status === 'critical' ||
+    criticalFindings.length > 0 ||
+    killedDiskMb >= 500 ||
+    (typeof freeRamMb === 'number' && Number.isFinite(freeRamMb) && freeRamMb < 3584)
+  ) {
+    const reason =
+      criticalFindings.length > 0
+        ? `critical:${criticalFindings.length}`
+        : killedDiskMb >= 500
+          ? `orphans:${killedDiskMb}MB`
+          : 'low-ram';
+    return {
+      tone: 'critical',
+      count: Math.max(1, findings.length || (killedDiskMb >= 500 ? 1 : 0)),
+      reason,
+    };
+  }
+
+  if (
+    analysis?.status === 'warning' ||
+    warningFindings.length > 0 ||
+    staleLocks > 0 ||
+    killedCount >= 50
+  ) {
+    const reason =
+      warningFindings.length > 0
+        ? `warning:${warningFindings.length}`
+        : killedCount >= 50
+          ? `orphans:${killedCount}`
+          : `stale-locks:${staleLocks}`;
+    return {
+      tone: 'warning',
+      count: Math.max(1, findings.length || staleLocks || (killedCount >= 50 ? 1 : 0)),
+      reason,
+    };
+  }
+
+  return { tone: 'none', count: 0, reason: '' };
 }
 
 export function resolveHostPerfDataDir(explicitDir = null, env = process.env, homeDir = os.homedir()) {
@@ -422,11 +647,18 @@ export function createHostPerfController(customDeps = {}) {
       antigravity: collectSubagentResidue({ homeDir, sqliteModule: customDeps.sqliteModule }),
       orca: { available: false, total: 0, liveCount: 0, unreleasedCount: 0, releasedCount: 0, unreleasedDispatches: [], samples: [] },
     };
+    const alertSummary = computeAlertSummary({
+      snapshot: currentSnapshot,
+      analysis: currentAnalysis,
+      workers,
+      locks,
+    });
 
     return {
       snapshot: currentSnapshot,
       analysis: currentAnalysis,
       workers,
+      alertSummary,
       snapshotSource: lastSnapshotPayload
         ? 'live'
         : currentSnapshot
@@ -669,7 +901,25 @@ export function createHostPerfController(customDeps = {}) {
         return { status: 200, payload: { ok: true, kind, conversationId, result } };
       }
       case 'create_fresh_conversation': {
-        const title = String(body?.title || '性能减压新会话').trim().slice(0, 80) || '性能减压新会话';
+        const sourceConversationId = String(body?.sourceConversationId || '').trim();
+        const sourceTitle = String(body?.sourceTitle || '').trim();
+        const sourceSteps = body?.sourceSteps;
+        const workspace = String(body?.workspace || body?.repo || '').trim();
+        const handoff = buildHandoffSummary({
+          homeDir,
+          conversationId: sourceConversationId,
+          title: sourceTitle,
+          steps: sourceSteps,
+          workspace,
+          sqliteModule: customDeps.sqliteModule,
+        });
+        const explicitTitle = String(body?.title || '').trim();
+        const derivedTitle = sourceTitle
+          ? `接续 · ${sourceTitle.slice(0, 48)}`
+          : handoff.sourceMetrics?.title && handoff.sourceMetrics.title !== '当前工作任务'
+            ? `接续 · ${handoff.sourceMetrics.title.slice(0, 48)}`
+            : '交接新会话';
+        const title = (explicitTitle || derivedTitle).slice(0, 80);
         const result = await callConversationService('CreateConversation', { title });
         return {
           status: 200,
@@ -677,6 +927,9 @@ export function createHostPerfController(customDeps = {}) {
             ok: true,
             kind,
             conversationId: result?.conversation?.id || null,
+            title,
+            handoffPrompt: handoff.handoffPrompt,
+            sourceMetrics: handoff.sourceMetrics,
             result,
           },
         };

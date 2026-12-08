@@ -708,3 +708,27 @@
   border-color: var(--lg-rim-edge);
 }
 
+/* Subtle cross-tab status indicator dot on top navigation pill */
+.pill-tab-dot {
+  position: absolute;
+  top: 5px;
+  right: 7px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.pill-tab-dot[hidden] {
+  display: none !important;
+}
+
+.pill-tab-dot.is-warning {
+  background: var(--metric-warn);
+}
+
+.pill-tab-dot.is-critical {
+  background: var(--metric-danger);
+  box-shadow: 0 0 0 2px var(--metric-danger-soft);
+}
+

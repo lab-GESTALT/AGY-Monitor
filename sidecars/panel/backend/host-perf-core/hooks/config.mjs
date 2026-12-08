@@ -13,6 +13,13 @@ export const DEFAULT_GUARD_CONFIG = Object.freeze({
   subagentCountAskThreshold: 20,
   lowRamInvocationCooldown: 10,
   testConcurrency: 4,
+  playwrightWorkers: 2,
+  sessionStepsWarn: 800,
+  sessionStepsCritical: 1500,
+  sessionStepsSubagentAsk: 2000,
+  conversationDbWarnMb: 50,
+  conversationDbCriticalMb: 100,
+  checkCrossHostLocks: true,
   allowCommands: Object.freeze([]),
   disableSelfMetrics: false,
 });
@@ -54,6 +61,15 @@ export function normalizeGuardConfig(parsed) {
   const warn10Raw = positiveFinite(parsed.transcriptWarn10Mb, DEFAULT_GUARD_CONFIG.transcriptWarn10Mb, 2048);
   const warn10 = warn10Raw > warn5 ? warn10Raw : Math.max(DEFAULT_GUARD_CONFIG.transcriptWarn10Mb, warn5 * 2);
 
+  const stepsWarn = boundedInt(parsed.sessionStepsWarn, DEFAULT_GUARD_CONFIG.sessionStepsWarn, 50, 20000);
+  const stepsCritRaw = boundedInt(parsed.sessionStepsCritical, DEFAULT_GUARD_CONFIG.sessionStepsCritical, 100, 50000);
+  const stepsCrit =
+    stepsCritRaw > stepsWarn ? stepsCritRaw : Math.min(50000, Math.max(DEFAULT_GUARD_CONFIG.sessionStepsCritical, stepsWarn * 2));
+
+  const dbWarn = positiveFinite(parsed.conversationDbWarnMb, DEFAULT_GUARD_CONFIG.conversationDbWarnMb, 4096);
+  const dbCritRaw = positiveFinite(parsed.conversationDbCriticalMb, DEFAULT_GUARD_CONFIG.conversationDbCriticalMb, 8192);
+  const dbCrit = dbCritRaw > dbWarn ? dbCritRaw : Math.min(8192, Math.max(DEFAULT_GUARD_CONFIG.conversationDbCriticalMb, dbWarn * 2));
+
   return Object.freeze({
     sessionLowRamGb: positiveFinite(parsed.sessionLowRamGb, DEFAULT_GUARD_CONFIG.sessionLowRamGb, 512),
     criticalLowRamGb: positiveFinite(parsed.criticalLowRamGb, DEFAULT_GUARD_CONFIG.criticalLowRamGb, 512),
@@ -78,6 +94,21 @@ export function normalizeGuardConfig(parsed) {
       1000
     ),
     testConcurrency: boundedInt(parsed.testConcurrency, DEFAULT_GUARD_CONFIG.testConcurrency, 1, 16),
+    playwrightWorkers: boundedInt(parsed.playwrightWorkers, DEFAULT_GUARD_CONFIG.playwrightWorkers, 1, 8),
+    sessionStepsWarn: stepsWarn,
+    sessionStepsCritical: stepsCrit,
+    sessionStepsSubagentAsk: boundedInt(
+      parsed.sessionStepsSubagentAsk,
+      DEFAULT_GUARD_CONFIG.sessionStepsSubagentAsk,
+      100,
+      50000
+    ),
+    conversationDbWarnMb: dbWarn,
+    conversationDbCriticalMb: dbCrit,
+    checkCrossHostLocks:
+      typeof parsed.checkCrossHostLocks === 'boolean'
+        ? parsed.checkCrossHostLocks
+        : DEFAULT_GUARD_CONFIG.checkCrossHostLocks,
     allowCommands: normalizeAllowCommands(parsed.allowCommands),
     disableSelfMetrics:
       typeof parsed.disableSelfMetrics === 'boolean'

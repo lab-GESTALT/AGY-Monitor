@@ -16,6 +16,7 @@ import { callSidecarApi } from '../core/httpClient.js';
 import { createSvgIcon } from '../icons/SvgIcon.js';
 import { i18nStore, t } from '../i18n/index.js';
 import { getVisibleMonitorView, showUiToast, uiStore } from '../store/uiStore.js';
+import { telemetryStore } from '../store/telemetryStore.js';
 import { CustomScrollbar } from '../components/ui/CustomScrollbar.js';
 import { SegmentedControl } from '../components/ui/SegmentedControl.js';
 
@@ -26,6 +27,7 @@ const AUTO_LEDGER_CADENCE_MS = 60_000;
 const PREVENTION_PRESETS = Object.freeze({
   proactive: Object.freeze({
     testConcurrency: 2,
+    playwrightWorkers: 2,
     sessionLowRamGb: 8,
     criticalLowRamGb: 4.5,
     magpieUsageWarnMb: 10,
@@ -33,9 +35,16 @@ const PREVENTION_PRESETS = Object.freeze({
     transcriptWarn10Mb: 6,
     subagentCountAskThreshold: 12,
     transcriptSubagentAskMb: 4,
+    sessionStepsWarn: 600,
+    sessionStepsCritical: 1200,
+    sessionStepsSubagentAsk: 1500,
+    conversationDbWarnMb: 40,
+    conversationDbCriticalMb: 80,
+    checkCrossHostLocks: true,
   }),
   standard: Object.freeze({
     testConcurrency: 4,
+    playwrightWorkers: 2,
     sessionLowRamGb: 6,
     criticalLowRamGb: 3.5,
     magpieUsageWarnMb: 20,
@@ -43,9 +52,16 @@ const PREVENTION_PRESETS = Object.freeze({
     transcriptWarn10Mb: 10,
     subagentCountAskThreshold: 20,
     transcriptSubagentAskMb: 8,
+    sessionStepsWarn: 800,
+    sessionStepsCritical: 1500,
+    sessionStepsSubagentAsk: 2000,
+    conversationDbWarnMb: 50,
+    conversationDbCriticalMb: 100,
+    checkCrossHostLocks: true,
   }),
   relaxed: Object.freeze({
     testConcurrency: 6,
+    playwrightWorkers: 3,
     sessionLowRamGb: 4,
     criticalLowRamGb: 2.5,
     magpieUsageWarnMb: 30,
@@ -53,6 +69,12 @@ const PREVENTION_PRESETS = Object.freeze({
     transcriptWarn10Mb: 15,
     subagentCountAskThreshold: 30,
     transcriptSubagentAskMb: 10,
+    sessionStepsWarn: 1200,
+    sessionStepsCritical: 2400,
+    sessionStepsSubagentAsk: 3000,
+    conversationDbWarnMb: 80,
+    conversationDbCriticalMb: 160,
+    checkCrossHostLocks: true,
   }),
 });
 
@@ -182,7 +204,9 @@ function getPresetOptions() {
 function detectMatchingPreset(cfg) {
   if (!cfg || typeof cfg !== 'object') return 'standard';
   for (const [key, preset] of Object.entries(PREVENTION_PRESETS)) {
-    const matches = Object.entries(preset).every(([field, val]) => Number(cfg[field]) === Number(val));
+    const matches = Object.entries(preset).every(([field, val]) =>
+      typeof val === 'boolean' ? Boolean(cfg[field]) === val : Number(cfg[field]) === Number(val)
+    );
     if (matches) return key;
   }
   return 'standard';
@@ -637,25 +661,26 @@ export const HostPerfView = defineComponent({
       },
       [t('hostPerf.btnQuickRelease')]
     );
+    const quickNewSessionBtn = h(
+      'button',
+      {
+        type: 'button',
+        className: 'btn-primary host-perf-btn',
+        onClick: () => {
+          void runHandoffNewSession();
+        },
+      },
+      [t('hostPerf.btnHandoffSession')]
+    );
     const quickCompactBtn = h(
       'button',
       {
         type: 'button',
         className: 'btn-secondary host-perf-btn',
+        title: t('hostPerf.copiedCompact'),
         onClick: () => copyTextToClipboard('/compact', t('hostPerf.copiedCompact')),
       },
       [t('hostPerf.btnCopyCompact')]
-    );
-    const quickNewSessionBtn = h(
-      'button',
-      {
-        type: 'button',
-        className: 'btn-secondary host-perf-btn',
-        onClick: () => {
-          void runNamedAction('create_fresh_conversation', {}, t('hostPerf.newSessionDone'), false);
-        },
-      },
-      [t('hostPerf.btnNewSession')]
     );
     const guardDefenseChipBtn = h(
       'button',
@@ -675,8 +700,8 @@ export const HostPerfView = defineComponent({
       h('div', { className: 'host-perf-quick-top' }, [
         h('div', { className: 'host-perf-action-row' }, [
           quickReleaseBtn,
-          quickCompactBtn,
           quickNewSessionBtn,
+          quickCompactBtn,
         ]),
         quickActionsInfoBadge.el,
       ]),
@@ -862,8 +887,12 @@ export const HostPerfView = defineComponent({
 
     const cfgFields = {
       testConcurrency: makeNumField('testConcurrency', 'hostPerf.cfgConcurrency', { min: 1, max: 16, step: 1 }),
+      playwrightWorkers: makeNumField('playwrightWorkers', 'hostPerf.cfgPlaywrightWorkers', { min: 1, max: 8, step: 1 }),
       sessionLowRamGb: makeNumField('sessionLowRamGb', 'hostPerf.cfgSessionRam', { min: 0.5, max: 512, step: 0.5 }),
       criticalLowRamGb: makeNumField('criticalLowRamGb', 'hostPerf.cfgCriticalRam', { min: 0.5, max: 512, step: 0.5 }),
+      sessionStepsWarn: makeNumField('sessionStepsWarn', 'hostPerf.cfgStepsWarn', { min: 50, max: 20000, step: 50 }),
+      sessionStepsCritical: makeNumField('sessionStepsCritical', 'hostPerf.cfgStepsCrit', { min: 100, max: 50000, step: 100 }),
+      conversationDbWarnMb: makeNumField('conversationDbWarnMb', 'hostPerf.cfgDbWarnMb', { min: 5, max: 4096, step: 5 }),
       magpieUsageWarnMb: makeNumField('magpieUsageWarnMb', 'hostPerf.cfgMagpieMb', { min: 1, max: 10240, step: 1 }),
       transcriptWarn5Mb: makeNumField('transcriptWarn5Mb', 'hostPerf.cfgWarn5Mb', { min: 1, max: 1024, step: 1 }),
       transcriptWarn10Mb: makeNumField('transcriptWarn10Mb', 'hostPerf.cfgWarn10Mb', { min: 2, max: 2048, step: 1 }),
@@ -878,6 +907,12 @@ export const HostPerfView = defineComponent({
       className: 'host-perf-textarea text-mono',
       placeholder: t('hostPerf.cfgAllowPlaceholder'),
     });
+    const checkLocksInputEl = h('input', {
+      name: 'checkCrossHostLocks',
+      type: 'checkbox',
+      checked: true,
+    });
+    const checkLocksLabelEl = h('span', { text: t('hostPerf.cfgCheckLocks') });
     const disableMetricsInputEl = h('input', {
       name: 'disableSelfMetrics',
       type: 'checkbox',
@@ -915,6 +950,10 @@ export const HostPerfView = defineComponent({
         h('label', { className: 'host-perf-field host-perf-field-full' }, [
           allowCmdsLabelEl,
           allowCmdsInputEl,
+        ]),
+        h('label', { className: 'host-perf-check-row' }, [
+          checkLocksInputEl,
+          checkLocksLabelEl,
         ]),
         h('label', { className: 'host-perf-check-row' }, [
           disableMetricsInputEl,
@@ -1005,11 +1044,16 @@ export const HostPerfView = defineComponent({
     function renderActiveDefenses(cfg) {
       clearElement(activeDefensesListEl);
       const c = cfg || PREVENTION_PRESETS.standard;
+      const lockState = c.checkCrossHostLocks === false ? t('hostPerf.lockStateOff') : t('hostPerf.lockStateOn');
       const items = [
-        t('hostPerf.defTestCap', { n: c.testConcurrency ?? 4 }),
+        t('hostPerf.defTestCap', { n: c.testConcurrency ?? 4, pw: c.playwrightWorkers ?? 2 }),
         t('hostPerf.defBlockGpu'),
-        t('hostPerf.defCompactWarn', { t1: c.transcriptWarn5Mb ?? 5, t2: c.transcriptWarn10Mb ?? 10 }),
-        t('hostPerf.defRamGate', { ram: c.criticalLowRamGb ?? 3.5 }),
+        t('hostPerf.defCompactWarn', {
+          s1: c.sessionStepsWarn ?? 800,
+          s2: c.sessionStepsCritical ?? 1500,
+          db1: c.conversationDbWarnMb ?? 50,
+        }),
+        t('hostPerf.defRamGate', { ram: c.criticalLowRamGb ?? 3.5, lockState }),
       ];
       for (const text of items) {
         activeDefensesListEl.appendChild(
@@ -1276,8 +1320,8 @@ export const HostPerfView = defineComponent({
           );
         }
         buttons.push(
-          mkBtn(t('hostPerf.btnCopyCompact'), false, () => {
-            copyTextToClipboard('/compact', t('hostPerf.copiedCompact'));
+          mkBtn(t('hostPerf.btnHandoffSession'), false, () => {
+            void runHandoffNewSession();
           })
         );
       } else if (id === 'headless-chromium-leak') {
@@ -1308,13 +1352,13 @@ export const HostPerfView = defineComponent({
         id === 'low-free-ram'
       ) {
         buttons.push(
-          mkBtn(t('hostPerf.btnCopyCompact'), true, () => {
-            copyTextToClipboard('/compact', t('hostPerf.copiedCompact'));
+          mkBtn(t('hostPerf.btnHandoffSession'), true, () => {
+            void runHandoffNewSession();
           })
         );
         buttons.push(
-          mkBtn(t('hostPerf.btnNewSession'), false, () => {
-            void runNamedAction('create_fresh_conversation', {}, t('hostPerf.newSessionDone'), false);
+          mkBtn(t('hostPerf.btnQuickRelease'), false, () => {
+            void runNamedAction('quick_release', {}, t('hostPerf.quickReleaseDone'));
           })
         );
       } else if (id === 'codex-storage-wal-contention' || id === 'orca-main-thread-stall') {
@@ -1754,6 +1798,7 @@ export const HostPerfView = defineComponent({
         }
       }
       allowCmdsInputEl.value = Array.isArray(cfg.allowCommands) ? cfg.allowCommands.join('\n') : '';
+      checkLocksInputEl.checked = cfg.checkCrossHostLocks !== false;
       disableMetricsInputEl.checked = Boolean(cfg.disableSelfMetrics);
       activePreset = detectMatchingPreset(cfg);
       presetControl.setProps({ modelValue: activePreset, options: getPresetOptions() });
@@ -1899,11 +1944,29 @@ export const HostPerfView = defineComponent({
       }
     }
 
+    function syncAlertDotFromState(state) {
+      const summary = state?.alertSummary || null;
+      if (!summary) return;
+      const tone = summary.tone === 'critical' || summary.tone === 'warning' ? summary.tone : 'none';
+      const count = Number(summary.count || 0);
+      const title =
+        tone === 'critical'
+          ? t('hostPerf.alertDotCritical', { count: Math.max(1, count) })
+          : tone === 'warning'
+            ? t('hostPerf.alertDotWarning', { count: Math.max(1, count) })
+            : '';
+      const prev = uiStore.getState().hostPerfAlert || {};
+      if (prev.tone !== tone || prev.count !== count || prev.title !== title) {
+        uiStore.setState({ hostPerfAlert: { tone, count, title } });
+      }
+    }
+
     function renderAll(state) {
       latestState = state;
       if (state?.analysis?.status) {
         lastKnownStatus = state.analysis.status;
       }
+      syncAlertDotFromState(state);
       renderOverviewAndMemory(state);
       renderFindings(state);
       renderWorkersBody(state);
@@ -1934,7 +1997,8 @@ export const HostPerfView = defineComponent({
       patchText(legFree.nameEl, t('hostPerf.memFree'));
       patchText(quickReleaseBtn, t('hostPerf.btnQuickRelease'));
       patchText(quickCompactBtn, t('hostPerf.btnCopyCompact'));
-      patchText(quickNewSessionBtn, t('hostPerf.btnNewSession'));
+      patchAttr(quickCompactBtn, 'title', t('hostPerf.copiedCompact'));
+      patchText(quickNewSessionBtn, t('hostPerf.btnHandoffSession'));
       patchText(findingsTitleEl, t('hostPerf.findingsTitle'));
       patchText(maintTitleEl, t('hostPerf.maintTitle'));
       patchText(fixPreviewBtn, t('hostPerf.btnFixPreview'));
@@ -1952,8 +2016,12 @@ export const HostPerfView = defineComponent({
       patchText(activeDefensesTitleEl, t('hostPerf.activeDefensesTitle'));
       patchText(guardTitleEl, t('hostPerf.guardTitle'));
       patchText(cfgFields.testConcurrency.labelEl, t('hostPerf.cfgConcurrency'));
+      patchText(cfgFields.playwrightWorkers.labelEl, t('hostPerf.cfgPlaywrightWorkers'));
       patchText(cfgFields.sessionLowRamGb.labelEl, t('hostPerf.cfgSessionRam'));
       patchText(cfgFields.criticalLowRamGb.labelEl, t('hostPerf.cfgCriticalRam'));
+      patchText(cfgFields.sessionStepsWarn.labelEl, t('hostPerf.cfgStepsWarn'));
+      patchText(cfgFields.sessionStepsCritical.labelEl, t('hostPerf.cfgStepsCrit'));
+      patchText(cfgFields.conversationDbWarnMb.labelEl, t('hostPerf.cfgDbWarnMb'));
       patchText(cfgFields.magpieUsageWarnMb.labelEl, t('hostPerf.cfgMagpieMb'));
       patchText(cfgFields.transcriptWarn5Mb.labelEl, t('hostPerf.cfgWarn5Mb'));
       patchText(cfgFields.transcriptWarn10Mb.labelEl, t('hostPerf.cfgWarn10Mb'));
@@ -1961,6 +2029,7 @@ export const HostPerfView = defineComponent({
       patchText(cfgFields.transcriptSubagentAskMb.labelEl, t('hostPerf.cfgSubagentMb'));
       patchText(allowCmdsLabelEl, t('hostPerf.cfgAllowCmds'));
       patchAttr(allowCmdsInputEl, 'placeholder', t('hostPerf.cfgAllowPlaceholder'));
+      patchText(checkLocksLabelEl, t('hostPerf.cfgCheckLocks'));
       patchText(disableMetricsLabelEl, t('hostPerf.cfgDisableMetrics'));
       patchText(saveConfigBtn, t('hostPerf.btnSaveConfig'));
       patchText(resetConfigBtn, resetConfigArmed ? t('hostPerf.btnResetConfirm') : t('hostPerf.btnResetConfig'));
@@ -2060,6 +2129,46 @@ export const HostPerfView = defineComponent({
         patchAttr(sampleBtn, 'disabled', false);
         if (latestState) renderOverviewAndMemory(latestState);
         scheduleNextAutoRefresh();
+      }
+    }
+
+    async function runHandoffNewSession() {
+      if (isRunningAction) return;
+      isRunningAction = true;
+      try {
+        const tState = telemetryStore.getState();
+        const telemetry = tState?.telemetry || null;
+        const activeId =
+          tState?.selectedConversationId ||
+          telemetry?.selectedConversationId ||
+          telemetry?.currentConversation?.id ||
+          '';
+        const convList = Array.isArray(telemetry?.conversations) ? telemetry.conversations : [];
+        const curConv =
+          convList.find((c) => c?.id === activeId || c?.cascadeId === activeId) ||
+          telemetry?.currentConversation ||
+          null;
+        const res = await callSidecarApi('/api/host-perf/action', {
+          method: 'POST',
+          body: {
+            kind: 'create_fresh_conversation',
+            repo: workspaceRepo || undefined,
+            workspace: workspaceRepo || undefined,
+            sourceConversationId: activeId || undefined,
+            sourceTitle: curConv?.title || undefined,
+            sourceSteps: Number(curConv?.stepCount ?? curConv?.step_count ?? 0) || undefined,
+          },
+        });
+        if (res?.handoffPrompt) {
+          copyTextToClipboard(res.handoffPrompt, t('hostPerf.handoffSessionDone'));
+        } else {
+          showUiToast({ message: t('hostPerf.handoffSessionFallback'), tone: 'ok' });
+        }
+        await refreshStateOnly(false);
+      } catch (err) {
+        showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+      } finally {
+        isRunningAction = false;
       }
     }
 
@@ -2251,15 +2360,25 @@ export const HostPerfView = defineComponent({
           .split(/\r?\n/)
           .map((line) => line.trim())
           .filter(Boolean);
+        const stepsWarn = Number(cfgFields.sessionStepsWarn.inputEl.value);
+        const stepsCrit = Number(cfgFields.sessionStepsCritical.inputEl.value);
+        const dbWarn = Number(cfgFields.conversationDbWarnMb.inputEl.value);
         const patch = {
           testConcurrency: Number(cfgFields.testConcurrency.inputEl.value),
+          playwrightWorkers: Number(cfgFields.playwrightWorkers.inputEl.value),
           sessionLowRamGb: Number(cfgFields.sessionLowRamGb.inputEl.value),
           criticalLowRamGb: Number(cfgFields.criticalLowRamGb.inputEl.value),
+          sessionStepsWarn: stepsWarn,
+          sessionStepsCritical: stepsCrit,
+          sessionStepsSubagentAsk: Math.max(stepsCrit, 2000),
+          conversationDbWarnMb: dbWarn,
+          conversationDbCriticalMb: Math.max(dbWarn * 2, 100),
           magpieUsageWarnMb: Number(cfgFields.magpieUsageWarnMb.inputEl.value),
           transcriptWarn5Mb: Number(cfgFields.transcriptWarn5Mb.inputEl.value),
           transcriptWarn10Mb: Number(cfgFields.transcriptWarn10Mb.inputEl.value),
           subagentCountAskThreshold: Number(cfgFields.subagentCountAskThreshold.inputEl.value),
           transcriptSubagentAskMb: Number(cfgFields.transcriptSubagentAskMb.inputEl.value),
+          checkCrossHostLocks: Boolean(checkLocksInputEl.checked),
           allowCommands,
           disableSelfMetrics: Boolean(disableMetricsInputEl.checked),
         };

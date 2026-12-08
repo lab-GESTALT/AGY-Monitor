@@ -116,7 +116,7 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
         `检测到 Antigravity GPU/Renderer 与 DWM 重绘风暴（GPU=${agyGpu?.oneCorePct ?? 0}% 单核，DWM=${dwm?.oneCorePct ?? 0}% 单核，Renderer 累计写入 ${maxRendererWriteMb} MB` +
         (occlusionDisabled ? '，且宿主禁用了 CalculateNativeWinOcclusion' : '') +
         '）',
-      action: '执行 /compact 或开启新会话并重启一次 Antigravity 释放累积 DOM 与 GPU 缓冲，同时保持 .vscode/settings.json 开启 workbench.reduceMotion。',
+      action: '立即通过「交接开新会话」切到干净对话并关闭旧会话页签，释放累积 DOM 与 GPU 缓冲，同时保持 .vscode/settings.json 开启 workbench.reduceMotion（注意：/compact 仅压缩云端上下文，不会卸载本地 DOM）。',
       evidence: {
         gpuOneCorePct: agyGpu?.oneCorePct ?? 0,
         dwmOneCorePct: dwm?.oneCorePct ?? 0,
@@ -137,7 +137,7 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
       severity: isCritical ? 'critical' : 'warning',
       category: 'antigravity-render',
       summary: `Antigravity Renderer 进程内存占用偏高（${agyRender.rendererCount} 个渲染进程合计 ${agyRender.rendererTotalRamMb} MB，单进程峰值 ${agyRender.rendererPeakRamMb} MB）`,
-      action: '免重启减压：用 Ctrl+W 关闭闲置侧栏/内置浏览器标签、Ctrl+Shift+B 收起侧栏，并对长对话执行 /compact 后 Ctrl+N 开新会话或 Ctrl+Alt+A 归档旧会话。',
+      action: '免重启减压：用 Ctrl+W 关闭闲置侧栏/内置浏览器标签、Ctrl+Shift+B 收起侧栏，并用「交接开新会话」(Ctrl+N) 切离超长对话或归档旧会话（/compact 不释放本地 Renderer 内存）。',
       evidence: {
         rendererCount: agyRender.rendererCount,
         rendererTotalRamMb: agyRender.rendererTotalRamMb,
@@ -336,7 +336,7 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
       severity: 'warning',
       category: 'antigravity',
       summary: `检测到超大 Antigravity 会话目录（${largestConv.id}：${largestConv.sizeMb} MB，${largestConv.files} 个文件；总会话数 ${snapshot.filesystem.brain.conversationCount}）`,
-      action: '及时通过 manage_subagents 清理已完成子代理，在 transcript 接近 5 MiB 或里程碑收口时运行 /compact 或另开新会话。',
+      action: '及时通过 manage_subagents 清理已完成子代理；在步数超过 800 步或 transcript 接近 5 MiB 时直接交接开新会话并归档旧会话（/compact 不会缩小本地 .db 与 brain/ 目录）。',
       evidence: {
         conversationId: largestConv.id,
         sizeMb: largestConv.sizeMb,

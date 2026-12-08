@@ -5,11 +5,18 @@
 import { createReactiveStore } from '../core/reactive.js';
 import { t } from '../i18n/index.js';
 
-export function getViewTabs() {
+export function getViewTabs(state = uiStore?.getState?.()) {
+  const alert = state?.hostPerfAlert || { tone: 'none', count: 0, title: '' };
   return [
     { value: 'overview', label: t('nav.overview'), icon: 'pulse' },
     { value: 'consumption', label: t('nav.consumption'), icon: 'chart-bar' },
-    { value: 'host_perf', label: t('nav.hostPerf'), icon: 'shield' },
+    {
+      value: 'host_perf',
+      label: t('nav.hostPerf'),
+      icon: 'shield',
+      alertTone: alert.tone || 'none',
+      alertTitle: alert.title || '',
+    },
     { value: 'settings', label: t('nav.settings'), icon: 'sliders' },
   ];
 }
@@ -55,6 +62,7 @@ export const uiStore = createReactiveStore({
   stepsViewMode: loadInitialStepsViewMode(), // 'table' | 'dots' | 'curve'
   selectedAgentScope: 'all', // 'all' | 'main' | <subagent cascadeId>
   ctxInspectorAgentId: 'main', // 'main' | 'auto' | <subagent cascadeId>
+  hostPerfAlert: { tone: 'none', count: 0, title: '' },
   toast: null, // { id, message, detail, actionLabel, onAction, tone, durationMs }
 });
 

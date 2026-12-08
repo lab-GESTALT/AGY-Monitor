@@ -54,6 +54,7 @@ export const TopLongPillNav = defineComponent({
         if (!entry) {
           const iconEl = item.icon ? createSvgIcon(item.icon, { size: 14 }) : null;
           const labelEl = h('span', { className: 'pill-tab-label', text: item.label });
+          const dotEl = h('span', { className: 'pill-tab-dot', hidden: true, 'aria-hidden': 'true' });
           const badgeEl = h('span', { className: 'pill-tab-badge', hidden: true });
           const btn = h(
             'button',
@@ -82,14 +83,20 @@ export const TopLongPillNav = defineComponent({
                 }
               },
             },
-            [iconEl, labelEl, badgeEl]
+            [iconEl, labelEl, dotEl, badgeEl]
           );
-          entry = { btn, labelEl, badgeEl };
+          entry = { btn, labelEl, dotEl, badgeEl };
           tabButtons.set(item.value, entry);
           navEl.appendChild(btn);
         }
 
         patchText(entry.labelEl, item.label);
+        const alertTone = item.alertTone === 'critical' || item.alertTone === 'warning' ? item.alertTone : 'none';
+        patchAttr(entry.dotEl, 'hidden', alertTone === 'none');
+        patchClasses(entry.dotEl, {
+          'is-critical': alertTone === 'critical',
+          'is-warning': alertTone === 'warning',
+        });
         const hasBadge = item.badge !== undefined && item.badge !== null && item.badge !== '';
         if (hasBadge) {
           patchAttr(entry.badgeEl, 'hidden', false);
@@ -97,7 +104,8 @@ export const TopLongPillNav = defineComponent({
         } else {
           patchAttr(entry.badgeEl, 'hidden', true);
         }
-        patchAttr(entry.btn, 'title', hasBadge ? `${item.label} (${item.badge})` : item.label);
+        const baseTitle = hasBadge ? `${item.label} (${item.badge})` : item.label;
+        patchAttr(entry.btn, 'title', item.alertTitle ? `${baseTitle} · ${item.alertTitle}` : baseTitle);
 
         const isActive = item.value === modelValue;
         patchClasses(entry.btn, { 'is-active': isActive });

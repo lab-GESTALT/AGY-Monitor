@@ -15,7 +15,7 @@ export const PRESERVED_DATA_NOTE =
 
 export const LIVE_RENDER_MITIGATION_STEPS = Object.freeze([
   '用 Ctrl+W 关闭不再使用的侧栏标签（内置浏览器、大 diff、artifact 预览），不用时用 Ctrl+Shift+B 收起侧栏、Ctrl+Alt+O 收起 Overview。',
-  '对超长会话执行 /compact 压缩上下文后用 Ctrl+N 开新会话，或用 Ctrl+Alt+A 归档旧会话，促使前端卸载大 DOM 树与合成层。',
+  '对超长会话直接交接开新会话 (Ctrl+N) 并关闭/归档旧会话 (Ctrl+Alt+A)，促使前端卸载大 DOM 树与合成层（/compact 仅减云端上下文，不减本地 DOM）。',
   '在内置浏览器地址栏安全图标内执行 Delete cookies and site data，并在 Settings > Browser > Browsing History 点击 Clear。',
   '非远程桌面期间停用闲置虚拟显示器，减少多刷新率混合合成对 GPU 与 DWM 的放大开销。',
   '请勿在运行中强删被锁缓存或外部强杀 gpu-process（连续触发将迫使 Chromium 降级到 SwiftShader 软渲染）；如需彻底清盘缓存，请先完全退出 Antigravity 再执行 agy-perf clean-cache。',

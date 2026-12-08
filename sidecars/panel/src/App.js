@@ -7,7 +7,7 @@
 import { attachLiquidGlassSheen } from './core/appearance.js';
 import { defineComponent } from './core/component.js';
 import { h, patchAttr, patchClasses, patchText } from './core/domPatch.js';
-import { isWindowOverlayMode } from './core/httpClient.js';
+import { callSidecarApi, isWindowOverlayMode } from './core/httpClient.js';
 import { createSvgIcon } from './icons/SvgIcon.js';
 import { i18nStore, t } from './i18n/index.js';
 import {
@@ -249,9 +249,48 @@ export const App = defineComponent({
       ]
     );
 
+    let latestHostStateAlert = { tone: 'none', count: 0, reason: '' };
+
+    function getActiveConversationSteps(telemetry) {
+      const activeId = telemetryStore.getState().selectedConversationId || telemetry?.selectedConversationId || '';
+      const convs = Array.isArray(telemetry?.conversations) ? telemetry.conversations : [];
+      const cur =
+        convs.find((c) => c?.id === activeId || c?.cascadeId === activeId) ||
+        telemetry?.currentConversation ||
+        null;
+      return Number(cur?.stepCount ?? cur?.step_count ?? telemetry?.stepCount ?? 0) || 0;
+    }
+
+    function syncCrossTabHostAlert(overrideHostAlert = null) {
+      if (overrideHostAlert) {
+        latestHostStateAlert = overrideHostAlert;
+      }
+      const steps = getActiveConversationSteps(telemetryStore.getState().telemetry);
+      const stepTone = steps >= 1500 ? 'critical' : steps >= 800 ? 'warning' : 'none';
+      const rank = { none: 0, warning: 1, critical: 2 };
+      const hostTone = latestHostStateAlert?.tone || 'none';
+      const tone = rank[stepTone] > rank[hostTone] ? stepTone : hostTone;
+      const count = Math.max(
+        Number(latestHostStateAlert?.count || 0),
+        stepTone !== 'none' ? 1 : 0
+      );
+      const title =
+        tone === 'none'
+          ? ''
+          : stepTone !== 'none' && rank[stepTone] >= rank[hostTone]
+            ? t('hostPerf.alertDotSteps', { steps })
+            : tone === 'critical'
+              ? t('hostPerf.alertDotCritical', { count })
+              : t('hostPerf.alertDotWarning', { count });
+      const prev = uiStore.getState().hostPerfAlert || {};
+      if (prev.tone !== tone || prev.count !== count || prev.title !== title) {
+        uiStore.setState({ hostPerfAlert: { tone, count, title } });
+      }
+    }
+
     function syncNavTabs() {
       topPillNav.setProps({
-        items: getViewTabs(),
+        items: getViewTabs(uiStore.getState()),
       });
     }
 
@@ -302,12 +341,30 @@ export const App = defineComponent({
         contextAgentMode: st.telemetry?.settings?.contextAgentMode,
         windowBridge: st.telemetry?.windowBridge,
         hostPlatform: st.telemetry?.hostPlatform,
+        selectedConversationId: st.selectedConversationId,
+        stepCount: getActiveConversationSteps(st.telemetry),
       }),
       () => {
         syncContextAgentModeFromSettings(telemetryStore.getState().telemetry?.settings);
         syncGlobalBridgeBanner();
+        syncCrossTabHostAlert();
       }
     );
+
+    const unsubHostPerfAlert = uiStore.subscribe(
+      (st) => st.hostPerfAlert,
+      () => syncNavTabs()
+    );
+
+    // One-shot non-blocking read of cached host-perf ledger/SQLite state so the tab dot reflects
+    // existing anomalies immediately without running a live host snapshot or background polling.
+    callSidecarApi('/api/host-perf/state?window=10', { method: 'GET' })
+      .then((data) => {
+        if (data?.alertSummary) {
+          syncCrossTabHostAlert(data.alertSummary);
+        }
+      })
+      .catch(() => {});
 
     const unsubToast = uiStore.subscribe(
       (st) => st.toast,
@@ -333,6 +390,7 @@ export const App = defineComponent({
       clearToastTimer();
       unsubUi();
       unsubStepCount();
+      unsubHostPerfAlert();
       unsubToast();
       unsubI18n();
       globalBridgeNotice.destroy();

@@ -209,7 +209,7 @@ export function buildOverheadReport({
       id: 'transcript-growth-rate',
       severity: maxTranscriptBytes >= 10 * MIB ? 'critical' : 'warning',
       summary: `会话 transcript 增长速率偏高（峰值 ${maxKbPerTurn} KB/turn，最大体积 ${round1(maxTranscriptBytes / MIB)} MiB）`,
-      action: '在里程碑节点执行 /compact 或开启新会话交接，防止 Electron DOM/GPU 重绘风暴。',
+      action: '在里程碑节点直接交接开新会话并关闭旧会话页签，防止 Electron DOM/GPU 重绘风暴（/compact 不缩减本地状态）。',
       evidence: { maxKbPerTurn, maxTranscriptMb: round1(maxTranscriptBytes / MIB) },
     });
   }

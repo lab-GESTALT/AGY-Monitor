@@ -496,3 +496,86 @@ test('worker cleanup actions purge only verified killed subagents, archive stale
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('create_fresh_conversation builds sanitized handoffPrompt, getStatePayload exposes alertSummary, and getViewTabs carries alert dot state', async () => {
+  const dir = makeTempDir();
+  try {
+    const fakeHome = path.join(dir, 'secret-home-user');
+    const agyDir = path.join(fakeHome, '.gemini', 'antigravity');
+    const convDir = path.join(agyDir, 'conversations');
+    const convId = '11111111-2222-4333-8444-555555555555';
+    const txDir = path.join(agyDir, 'brain', convId, '.system_generated', 'logs');
+    const dataDir = path.join(fakeHome, 'data');
+    const lockDir = path.join(fakeHome, 'locks');
+    fs.mkdirSync(convDir, { recursive: true });
+    fs.mkdirSync(txDir, { recursive: true });
+    fs.mkdirSync(lockDir, { recursive: true });
+    fs.writeFileSync(path.join(convDir, `${convId}.db`), Buffer.alloc(2 * 1024 * 1024, 1));
+    fs.writeFileSync(
+      path.join(txDir, 'transcript.jsonl'),
+      [
+        JSON.stringify({ type: 'USER_INPUT', content: `Fix issue in ${path.join(fakeHome, 'repo', 'app.js')}` }),
+        JSON.stringify({ type: 'PLANNER_RESPONSE', content: 'working' }),
+        JSON.stringify({ type: 'USER_INPUT', content: 'Verify handoff prompt output' }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    const controller = createHostPerfController({
+      homeDir: fakeHome,
+      dataDir,
+      lockDir,
+      collectHostSnapshot: () => makeFakeSnapshot(2048),
+      execFileSync: () => '[]',
+      callConversationService: async (method, payload) => {
+        if (method === 'CreateConversation') {
+          return { conversation: { id: 'fresh-99999999', title: payload.title } };
+        }
+        return { ok: true };
+      },
+    });
+    const opts = { hostPerfController: controller };
+
+    const createRes = await dispatchBridgeApiRequest(
+      '/api/host-perf/action',
+      'POST',
+      {
+        kind: 'create_fresh_conversation',
+        sourceConversationId: convId,
+        sourceTitle: 'Giant Session',
+        sourceSteps: 1620,
+        workspace: path.join(fakeHome, 'repo'),
+      },
+      opts
+    );
+    assert.equal(createRes.status, 200);
+    const created = JSON.parse(createRes.body);
+    assert.equal(created.conversationId, 'fresh-99999999');
+    assert.match(created.handoffPrompt, /1620 steps/);
+    assert.match(created.handoffPrompt, /local \.db 2 MB/);
+    assert.match(created.handoffPrompt, /Verify handoff prompt output/);
+    assert.equal(created.handoffPrompt.toLowerCase().includes(fakeHome.toLowerCase()), false);
+
+    // Live snapshot with low RAM triggers critical alertSummary
+    await dispatchBridgeApiRequest('/api/host-perf/snapshot', 'GET', { record: '0', force: '1' }, opts);
+    const stateRes = await dispatchBridgeApiRequest('/api/host-perf/state', 'GET', {}, opts);
+    assert.equal(stateRes.status, 200);
+    const stateJson = JSON.parse(stateRes.body);
+    assert.equal(stateJson.alertSummary.tone, 'critical');
+    assert.ok(stateJson.alertSummary.count >= 1);
+
+    // getViewTabs propagates alertTone/alertTitle cleanly on host_perf tab
+    const tabsWithAlert = getViewTabs({
+      hostPerfAlert: { tone: 'critical', count: 2, title: '2 critical alerts' },
+    });
+    const hostTab = tabsWithAlert.find((item) => item.value === 'host_perf');
+    assert.equal(hostTab.alertTone, 'critical');
+    assert.equal(hostTab.alertTitle, '2 critical alerts');
+
+    // Local-lag remediation copy never mis-recommends /compact to free Renderer RAM
+    assert.match(I18N_MESSAGES_ZH_CN['hostPerf.f.antigravity-renderer-ram-bloat.action'], /交接开新会话/);
+    assert.match(I18N_MESSAGES_EN_US['hostPerf.f.antigravity-renderer-ram-bloat.action'], /Handoff New Session/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
