@@ -11,7 +11,7 @@
  * - Path sanitization so raw home directory paths never leak to HTTP clients.
  */
 
-import { execFileSync as nodeExecFileSync } from 'node:child_process';
+import { execFile as nodeExecFile } from 'node:child_process';
 import fs from 'node:fs';
 import https from 'node:https';
 import { createRequire } from 'node:module';
@@ -19,8 +19,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
+import { LOCAL_ENDPOINT_ID } from '../shared/window-bridge-protocol.mjs';
+import {
+  decodeWorkspaceFileUriToPath,
+  parseWorkspaceUrisColumn,
+} from '../shared/workspace-uri.mjs';
 import { lsRuntimeEndpoint } from './config.mjs';
 import { ensureLsEndpointDiscovered } from './ls-discovery.mjs';
+import { isSqliteDbReadyForRead } from './sqlite-client.mjs';
 import {
   CONFIG_FILENAME,
   DEFAULT_GUARD_CONFIG,
@@ -83,8 +89,20 @@ function readTailUtf8(filePath, maxBytes = 65536) {
     const fd = fs.openSync(filePath, 'r');
     try {
       const buf = Buffer.alloc(readLen);
-      fs.readSync(fd, buf, 0, readLen, start);
-      return buf.toString('utf8');
+      const bytesRead = fs.readSync(fd, buf, 0, readLen, start);
+      if (bytesRead <= 0) return '';
+      let slice = buf.subarray(0, bytesRead);
+      if (start > 0) {
+        let offset = 0;
+        while (offset < slice.length && (slice[offset] & 0xc0) === 0x80) {
+          offset += 1;
+        }
+        slice = slice.subarray(offset);
+        const text = slice.toString('utf8');
+        const nl = text.indexOf('\n');
+        return nl >= 0 ? text.slice(nl + 1) : '';
+      }
+      return slice.toString('utf8');
     } finally {
       fs.closeSync(fd);
     }
@@ -125,10 +143,15 @@ export function buildHandoffSummary({
     const agyDir = path.join(homeDir, '.gemini', 'antigravity');
     const summaryDbPath = path.join(agyDir, 'conversation_summaries.db');
     const sqlite = loadSqliteSafe(sqliteModule);
-    if (sqlite && fs.existsSync(summaryDbPath)) {
+    if (sqlite && fs.existsSync(summaryDbPath) && (sqliteModule || isSqliteDbReadyForRead(summaryDbPath))) {
       let db = null;
       try {
         db = new sqlite.DatabaseSync(summaryDbPath, { readOnly: true });
+        try {
+          db.exec?.('PRAGMA busy_timeout = 1000');
+        } catch {
+          // ignore if mock DatabaseSync has no exec
+        }
         const row = db
           .prepare(
             'SELECT title, step_count, workspace_uris FROM conversation_summaries WHERE conversation_id = ?'
@@ -138,8 +161,8 @@ export function buildHandoffSummary({
           if (!resolvedTitle && row.title) resolvedTitle = String(row.title).trim();
           if (resolvedSteps === null && Number(row.step_count) > 0) resolvedSteps = Number(row.step_count);
           if (!resolvedWorkspace && row.workspace_uris) {
-            const rawWs = String(row.workspace_uris || '').trim();
-            if (rawWs) resolvedWorkspace = rawWs.split(/[\s,;]+/)[0] || '';
+            const uris = parseWorkspaceUrisColumn(row.workspace_uris);
+            if (uris.length > 0) resolvedWorkspace = uris[0];
           }
         }
       } catch {
@@ -196,14 +219,7 @@ export function buildHandoffSummary({
 
   let sanitizedWs = '';
   if (resolvedWorkspace) {
-    let wsPath = resolvedWorkspace;
-    if (wsPath.toLowerCase().startsWith('file://')) {
-      try {
-        wsPath = fileURLToPath(wsPath);
-      } catch {
-        // keep as-is
-      }
-    }
+    const wsPath = decodeWorkspaceFileUriToPath(resolvedWorkspace) || resolvedWorkspace;
     sanitizedWs = sanitizePath(wsPath, homeDir);
   }
 
@@ -247,7 +263,13 @@ export function buildHandoffSummary({
   };
 }
 
-export function computeAlertSummary({ snapshot = null, analysis = null, workers = null, locks = null } = {}) {
+export function computeAlertSummary({
+  snapshot = null,
+  analysis = null,
+  workers = null,
+  locks = null,
+  config = DEFAULT_GUARD_CONFIG,
+} = {}) {
   const findings = Array.isArray(analysis?.findings) ? analysis.findings : [];
   const criticalFindings = findings.filter((f) => f?.severity === 'critical');
   const warningFindings = findings.filter((f) => f?.severity === 'warning');
@@ -255,12 +277,20 @@ export function computeAlertSummary({ snapshot = null, analysis = null, workers 
   const killedCount = Number(workers?.antigravity?.killedCount || 0);
   const killedDiskMb = Number(workers?.antigravity?.killedDiskMb || 0);
   const staleLocks = Array.isArray(locks?.stale) ? locks.stale.length : 0;
+  const criticalLowRamGb = Number(config?.criticalLowRamGb ?? DEFAULT_GUARD_CONFIG.criticalLowRamGb);
+  const criticalLowRamMb = Math.round(
+    (Number.isFinite(criticalLowRamGb) && criticalLowRamGb > 0
+      ? criticalLowRamGb
+      : DEFAULT_GUARD_CONFIG.criticalLowRamGb) * 1024
+  );
+  const stepsWarn = Number(config?.sessionStepsWarn ?? DEFAULT_GUARD_CONFIG.sessionStepsWarn) || 800;
+  const stepsCritical = Number(config?.sessionStepsCritical ?? DEFAULT_GUARD_CONFIG.sessionStepsCritical) || 1500;
 
   if (
     analysis?.status === 'critical' ||
     criticalFindings.length > 0 ||
     killedDiskMb >= 500 ||
-    (typeof freeRamMb === 'number' && Number.isFinite(freeRamMb) && freeRamMb < 3584)
+    (typeof freeRamMb === 'number' && Number.isFinite(freeRamMb) && freeRamMb < criticalLowRamMb)
   ) {
     const reason =
       criticalFindings.length > 0
@@ -272,6 +302,8 @@ export function computeAlertSummary({ snapshot = null, analysis = null, workers 
       tone: 'critical',
       count: Math.max(1, findings.length || (killedDiskMb >= 500 ? 1 : 0)),
       reason,
+      stepsWarn,
+      stepsCritical,
     };
   }
 
@@ -291,10 +323,12 @@ export function computeAlertSummary({ snapshot = null, analysis = null, workers 
       tone: 'warning',
       count: Math.max(1, findings.length || staleLocks || (killedCount >= 50 ? 1 : 0)),
       reason,
+      stepsWarn,
+      stepsCritical,
     };
   }
 
-  return { tone: 'none', count: 0, reason: '' };
+  return { tone: 'none', count: 0, reason: '', stepsWarn, stepsCritical };
 }
 
 export function resolveHostPerfDataDir(explicitDir = null, env = process.env, homeDir = os.homedir()) {
@@ -330,7 +364,14 @@ export function resolveHostPerfWorkspaceRepo(rawRepo, fallbackRepo = process.cwd
     }
   }
   const resolved = path.resolve(candidate);
-  return fs.existsSync(resolved) ? resolved : path.resolve(fallbackRepo);
+  try {
+    if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
+      return resolved;
+    }
+  } catch {
+    // fallback
+  }
+  return path.resolve(fallbackRepo);
 }
 
 function clampInt(raw, fallback, min, max) {
@@ -366,15 +407,13 @@ function isStrictLoopbackUrl(rawUrl) {
   }
 }
 
-function runSnapshotInWorker({ sampleSec, homeDir, repoRoot, platform }) {
+function runHostPerfWorkerTask(workerData, timeoutMs = SAMPLE_WORKER_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
     const workerUrl = new URL('./host-perf-sample-worker.mjs', import.meta.url);
     let settled = false;
     let worker;
     try {
-      worker = new Worker(workerUrl, {
-        workerData: { sampleSec, homeDir, repoRoot, platform },
-      });
+      worker = new Worker(workerUrl, { workerData });
     } catch (err) {
       reject(err);
       return;
@@ -384,8 +423,8 @@ function runSnapshotInWorker({ sampleSec, homeDir, repoRoot, platform }) {
       if (settled) return;
       settled = true;
       worker.terminate().catch(() => {});
-      reject(new Error('Host snapshot worker timed out'));
-    }, SAMPLE_WORKER_TIMEOUT_MS);
+      reject(new Error(`Host perf worker task (${workerData?.task || 'snapshot'}) timed out`));
+    }, timeoutMs);
     timer.unref?.();
 
     const finish = (fn, val) => {
@@ -396,10 +435,10 @@ function runSnapshotInWorker({ sampleSec, homeDir, repoRoot, platform }) {
     };
 
     worker.once('message', (msg) => {
-      if (msg && msg.ok && msg.snapshot) {
-        finish(resolve, msg.snapshot);
+      if (msg && msg.ok && (msg.result !== undefined || msg.snapshot !== undefined)) {
+        finish(resolve, msg.result !== undefined ? msg.result : msg.snapshot);
       } else {
-        finish(reject, new Error(msg?.error || 'Host snapshot worker failed'));
+        finish(reject, new Error(msg?.error || 'Host perf worker failed'));
       }
     });
     worker.once('error', (err) => {
@@ -407,8 +446,20 @@ function runSnapshotInWorker({ sampleSec, homeDir, repoRoot, platform }) {
     });
     worker.once('exit', (code) => {
       if (!settled) {
-        finish(reject, new Error(`Host snapshot worker exited with code ${code}`));
+        finish(reject, new Error(`Host perf worker exited with code ${code}`));
       }
+    });
+  });
+}
+
+function execFileAsync(file, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    nodeExecFile(file, args, { windowsHide: true, ...options }, (err, stdout) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      resolve(String(stdout || ''));
     });
   });
 }
@@ -508,6 +559,8 @@ async function defaultCallConversationService(method, payload = {}, timeoutMs = 
   }
 }
 
+const MAGPIE_PRESET_LINE_RE = /^(\uFEFF?preset[ \t]*:[ \t]*)(['"]?)([a-zA-Z0-9_-]+)\2(?=[ \t]*(?:#.*)?(?:\r?$))/m;
+
 export function switchMagpiePresetEssentials(homeDir = os.homedir()) {
   const pluginsYml = path.join(homeDir, '.config', 'magpie', 'plugins.yml');
   const displayPath = sanitizePath(pluginsYml, homeDir);
@@ -515,17 +568,17 @@ export function switchMagpiePresetEssentials(homeDir = os.homedir()) {
     return { ok: true, changed: false, action: 'missing', path: displayPath };
   }
   const raw = fs.readFileSync(pluginsYml, 'utf8');
-  const match = /^(\s*preset\s*:\s*)([a-zA-Z0-9_-]+)/m.exec(raw);
+  const match = MAGPIE_PRESET_LINE_RE.exec(raw);
   if (!match) {
     return { ok: true, changed: false, action: 'no-preset-key', path: displayPath };
   }
-  const currentPreset = match[2];
+  const currentPreset = match[3];
   if (currentPreset === 'essentials') {
     return { ok: true, changed: false, action: 'already-essentials', path: displayPath, preset: 'essentials' };
   }
   const backupPath = `${pluginsYml}.bak`;
   fs.writeFileSync(backupPath, raw, 'utf8');
-  const updated = raw.replace(/^(\s*preset\s*:\s*)([a-zA-Z0-9_-]+)/m, '$1essentials');
+  const updated = raw.replace(MAGPIE_PRESET_LINE_RE, '$1$2essentials$2');
   fs.writeFileSync(pluginsYml, updated, 'utf8');
   return {
     ok: true,
@@ -553,6 +606,13 @@ export function createHostPerfController(customDeps = {}) {
       : DEFAULT_COOLDOWN_MS;
   const now = customDeps.now || (() => Date.now());
   const hasInjectedCollector = Boolean(customDeps.collectHostSnapshot || customDeps.execFileSync);
+  const hasInjectedFixer = Boolean(customDeps.applyControlledRemediation || customDeps.execFileSync);
+  const hasInjectedCacheCleaner = Boolean(
+    customDeps.cleanAntigravityCache ||
+      customDeps.execFileSync ||
+      customDeps.detectRunning ||
+      customDeps.probeLocked
+  );
   const collectHostSnapshot = customDeps.collectHostSnapshot || defaultCollectHostSnapshot;
   const applyControlledRemediation =
     customDeps.applyControlledRemediation || defaultApplyControlledRemediation;
@@ -564,6 +624,26 @@ export function createHostPerfController(customDeps = {}) {
   let lastSnapshotPayload = null;
   let lastSnapshotAtMs = 0;
   let inFlightSnapshot = null;
+  let inFlightMutation = null;
+
+  async function runExclusiveMutation(kind, fn) {
+    if (inFlightMutation) {
+      return {
+        status: 409,
+        payload: {
+          ok: false,
+          kind,
+          error: `Another host remediation action (${inFlightMutation}) is already in progress`,
+        },
+      };
+    }
+    inFlightMutation = kind;
+    try {
+      return await fn();
+    } finally {
+      inFlightMutation = null;
+    }
+  }
 
   function makeHostLedger() {
     return createRotatingLedger({
@@ -635,8 +715,11 @@ export function createHostPerfController(customDeps = {}) {
     };
   }
 
-  function getStatePayload(query = {}) {
+  function getStatePayload(query = {}, opts = undefined) {
     const repoRoot = resolveHostPerfWorkspaceRepo(query?.repo, defaultRepo);
+    const endpointId =
+      String(opts?.endpointId || LOCAL_ENDPOINT_ID).trim() || LOCAL_ENDPOINT_ID;
+    const isRemoteEndpoint = endpointId !== LOCAL_ENDPOINT_ID;
     const { report, hooks, latestRecordedSnapshot, ledgers } = getReportPayload(query?.window || 20);
     const locks = getLocksPayload();
     const configPayload = getConfigPayload();
@@ -652,6 +735,7 @@ export function createHostPerfController(customDeps = {}) {
       analysis: currentAnalysis,
       workers,
       locks,
+      config: configPayload.config,
     });
 
     return {
@@ -673,6 +757,7 @@ export function createHostPerfController(customDeps = {}) {
         platform,
         cooldownMs,
         sampling: Boolean(inFlightSnapshot),
+        isRemoteEndpoint,
         lastSampledAt: lastSnapshotPayload?.snapshot?.capturedAt || currentSnapshot?.capturedAt || null,
         dataDir: sanitizePath(dataDir, homeDir),
         repoRoot: sanitizePath(repoRoot, homeDir),
@@ -690,16 +775,13 @@ export function createHostPerfController(customDeps = {}) {
         execFileSync: customDeps.execFileSync,
       });
     }
-    try {
-      return await runSnapshotInWorker({ sampleSec, homeDir, repoRoot, platform });
-    } catch {
-      return collectHostSnapshot({
-        sampleSec,
-        homeDir,
-        repoRoot,
-        platform,
-      });
-    }
+    return runHostPerfWorkerTask({
+      task: 'snapshot',
+      sampleSec,
+      homeDir,
+      repoRoot,
+      platform,
+    });
   }
 
   async function runSnapshot(query = {}) {
@@ -756,9 +838,19 @@ export function createHostPerfController(customDeps = {}) {
     return inFlightSnapshot;
   }
 
-  function handleFixPreview(query = {}) {
+  async function handleFixPreview(query = {}) {
     const repoRoot = resolveHostPerfWorkspaceRepo(query?.repo, defaultRepo);
     const magpieMaxMb = clampInt(query?.magpieMaxMb, 20, 1, 10240);
+    if (!hasInjectedFixer && typeof Worker === 'function') {
+      return runHostPerfWorkerTask({
+        task: 'fix-preview',
+        repoRoot,
+        homeDir,
+        lockDir,
+        magpieMaxMb,
+        platform,
+      });
+    }
     return applyControlledRemediation({
       repoRoot,
       homeDir,
@@ -771,10 +863,21 @@ export function createHostPerfController(customDeps = {}) {
     });
   }
 
-  function handleFixApply(body = {}) {
+  async function handleFixApply(body = {}) {
     const repoRoot = resolveHostPerfWorkspaceRepo(body?.repo, defaultRepo);
     const magpieMaxMb = clampInt(body?.magpieMaxMb, 20, 1, 10240);
     const confirmKillBrowsers = body?.confirmKillBrowsers === true;
+    if (!hasInjectedFixer && typeof Worker === 'function') {
+      return runHostPerfWorkerTask({
+        task: 'fix-apply',
+        repoRoot,
+        homeDir,
+        lockDir,
+        magpieMaxMb,
+        confirmKillBrowsers,
+        platform,
+      });
+    }
     return applyControlledRemediation({
       repoRoot,
       homeDir,
@@ -787,10 +890,17 @@ export function createHostPerfController(customDeps = {}) {
     });
   }
 
-  function handleCleanCachePreview(query = {}) {
+  async function handleCleanCachePreview() {
+    if (!hasInjectedCacheCleaner && typeof Worker === 'function') {
+      return runHostPerfWorkerTask({
+        task: 'cache-preview',
+        homeDir,
+        platform,
+      });
+    }
     return cleanAntigravityCache({
       homeDir,
-      userDataDir: query?.userDataDir || null,
+      userDataDir: customDeps.userDataDir || null,
       dryRun: true,
       platform,
       execFileSync: customDeps.execFileSync,
@@ -842,17 +952,30 @@ export function createHostPerfController(customDeps = {}) {
 
     switch (kind) {
       case 'quick_release': {
-        const result = applyControlledRemediation({
-          repoRoot,
-          homeDir,
-          lockDir,
-          magpieMaxMb,
-          dryRun: false,
-          confirmKillBrowsers: false,
-          platform,
-          execFileSync: customDeps.execFileSync,
+        return runExclusiveMutation(kind, async () => {
+          const result =
+            !hasInjectedFixer && typeof Worker === 'function'
+              ? await runHostPerfWorkerTask({
+                  task: 'fix-apply',
+                  repoRoot,
+                  homeDir,
+                  lockDir,
+                  magpieMaxMb,
+                  confirmKillBrowsers: false,
+                  platform,
+                })
+              : applyControlledRemediation({
+                  repoRoot,
+                  homeDir,
+                  lockDir,
+                  magpieMaxMb,
+                  dryRun: false,
+                  confirmKillBrowsers: false,
+                  platform,
+                  execFileSync: customDeps.execFileSync,
+                });
+          return { status: 200, payload: { ok: true, kind, result } };
         });
-        return { status: 200, payload: { ok: true, kind, result } };
       }
       case 'fix_vscode': {
         const result = ensureWorkspaceVscodeSettings(repoRoot, { dryRun: false, homeDir });
@@ -877,14 +1000,23 @@ export function createHostPerfController(customDeps = {}) {
             payload: { ok: false, kind, error: 'Explicit confirm=true is required to terminate orphan browsers' },
           };
         }
-        const result = reapOrphanHeadlessBrowsers({
-          dryRun: false,
-          confirmKill: true,
-          platform,
-          homeDir,
-          execFileSync: customDeps.execFileSync,
+        return runExclusiveMutation(kind, async () => {
+          const result =
+            !customDeps.execFileSync && typeof Worker === 'function'
+              ? await runHostPerfWorkerTask({
+                  task: 'kill-orphan-browsers',
+                  homeDir,
+                  platform,
+                })
+              : reapOrphanHeadlessBrowsers({
+                  dryRun: false,
+                  confirmKill: true,
+                  platform,
+                  homeDir,
+                  execFileSync: customDeps.execFileSync,
+                });
+          return { status: 200, payload: { ok: true, kind, result } };
         });
-        return { status: 200, payload: { ok: true, kind, result } };
       }
       case 'archive_conversation': {
         const conversationId = String(body?.conversationId || '').trim();
@@ -913,9 +1045,10 @@ export function createHostPerfController(customDeps = {}) {
           workspace,
           sqliteModule: customDeps.sqliteModule,
         });
-        const explicitTitle = String(body?.title || '').trim();
-        const derivedTitle = sourceTitle
-          ? `接续 · ${sourceTitle.slice(0, 48)}`
+        const cleanSourceTitle = sourceTitle ? sanitizePath(sourceTitle, homeDir) : '';
+        const explicitTitle = body?.title ? sanitizePath(String(body.title).trim(), homeDir) : '';
+        const derivedTitle = cleanSourceTitle
+          ? `接续 · ${cleanSourceTitle.slice(0, 48)}`
           : handoff.sourceMetrics?.title && handoff.sourceMetrics.title !== '当前工作任务'
             ? `接续 · ${handoff.sourceMetrics.title.slice(0, 48)}`
             : '交接新会话';
@@ -941,108 +1074,203 @@ export function createHostPerfController(customDeps = {}) {
             payload: { ok: false, kind, error: 'Explicit confirm=true is required to purge killed subagents' },
           };
         }
-        const limit = clampInt(body?.limit, 50, 1, 100);
-        const currentConvId = String(body?.currentConversationId || env?.ANTIGRAVITY_CONVERSATION_ID || '')
-          .trim()
-          .toLowerCase();
-        const audit = collectSubagentResidue({ homeDir, sqliteModule: customDeps.sqliteModule });
-        const targetIds = (audit.killedIds || [])
-          .filter((id) => STRICT_UUID_RE.test(id) && id.toLowerCase() !== currentConvId)
-          .slice(0, limit);
-        const brainDir = path.join(homeDir, '.gemini', 'antigravity', 'brain');
-        let deletedCount = 0;
-        let failedCount = 0;
-        for (const id of targetIds) {
-          try {
-            await callConversationService('DeleteConversation', { conversationId: id });
-            deletedCount += 1;
-            const brainTarget = path.join(brainDir, id);
-            if (fs.existsSync(brainTarget) && isStrictlyInsideDir(brainTarget, brainDir)) {
-              const st = fs.lstatSync(brainTarget);
-              if (!st.isSymbolicLink() && st.isDirectory()) {
-                fs.rmSync(brainTarget, { recursive: true, force: true });
+        return runExclusiveMutation(kind, async () => {
+          const limit = clampInt(body?.limit, 50, 1, 100);
+          const currentConvId = String(body?.currentConversationId || env?.ANTIGRAVITY_CONVERSATION_ID || '')
+            .trim()
+            .toLowerCase();
+          const audit = collectSubagentResidue({ homeDir, sqliteModule: customDeps.sqliteModule });
+          const targetIds = (audit.killedIds || [])
+            .filter((id) => STRICT_UUID_RE.test(id) && id.toLowerCase() !== currentConvId)
+            .slice(0, limit);
+          const brainDir = path.join(homeDir, '.gemini', 'antigravity', 'brain');
+          let deletedCount = 0;
+          let failedCount = 0;
+          let diskCleanupFailedCount = 0;
+          for (const id of targetIds) {
+            let deleted = false;
+            try {
+              await callConversationService('DeleteConversation', { conversationId: id });
+              deleted = true;
+              deletedCount += 1;
+            } catch {
+              failedCount += 1;
+            }
+            if (deleted) {
+              try {
+                const brainTarget = path.join(brainDir, id);
+                if (fs.existsSync(brainTarget) && isStrictlyInsideDir(brainTarget, brainDir)) {
+                  const st = fs.lstatSync(brainTarget);
+                  if (!st.isSymbolicLink() && st.isDirectory()) {
+                    fs.rmSync(brainTarget, { recursive: true, force: true });
+                  }
+                }
+              } catch {
+                diskCleanupFailedCount += 1;
               }
             }
-          } catch {
-            failedCount += 1;
           }
-        }
-        const afterAudit = collectSubagentResidue({ homeDir, sqliteModule: customDeps.sqliteModule });
-        return {
-          status: 200,
-          payload: {
-            ok: true,
-            kind,
-            deletedCount,
-            failedCount,
-            remainingKilledCount: afterAudit.killedCount,
-            freedMb: Math.max(0, Number((audit.killedDiskMb - afterAudit.killedDiskMb).toFixed(1))),
-          },
-        };
+          const afterAudit = collectSubagentResidue({ homeDir, sqliteModule: customDeps.sqliteModule });
+          const freedMb = Math.max(0, Number((audit.killedDiskMb - afterAudit.killedDiskMb).toFixed(1)));
+          if (targetIds.length > 0 && deletedCount === 0 && failedCount > 0) {
+            return {
+              status: 500,
+              payload: {
+                ok: false,
+                kind,
+                error: 'Failed to delete killed subagents',
+                deletedCount,
+                failedCount,
+                diskCleanupFailedCount,
+                remainingKilledCount: afterAudit.killedCount,
+                freedMb,
+              },
+            };
+          }
+          return {
+            status: 200,
+            payload: {
+              ok: true,
+              kind,
+              deletedCount,
+              failedCount,
+              diskCleanupFailedCount,
+              remainingKilledCount: afterAudit.killedCount,
+              freedMb,
+            },
+          };
+        });
       }
       case 'archive_stale_subagents': {
-        const limit = clampInt(body?.limit, 30, 1, 100);
-        const currentConvId = String(body?.currentConversationId || env?.ANTIGRAVITY_CONVERSATION_ID || '')
-          .trim()
-          .toLowerCase();
-        const audit = collectSubagentResidue({ homeDir, sqliteModule: customDeps.sqliteModule });
-        const targetIds = (audit.staleIdleIds || [])
-          .filter((id) => STRICT_UUID_RE.test(id) && id.toLowerCase() !== currentConvId)
-          .slice(0, limit);
-        let archivedCount = 0;
-        let failedCount = 0;
-        for (const id of targetIds) {
-          try {
-            await callConversationService('UpdateConversation', {
-              conversationId: id,
-              annotations: { archived: true },
-            });
-            archivedCount += 1;
-          } catch {
-            failedCount += 1;
+        return runExclusiveMutation(kind, async () => {
+          const limit = clampInt(body?.limit, 30, 1, 100);
+          const currentConvId = String(body?.currentConversationId || env?.ANTIGRAVITY_CONVERSATION_ID || '')
+            .trim()
+            .toLowerCase();
+          const audit = collectSubagentResidue({ homeDir, sqliteModule: customDeps.sqliteModule });
+          const targetIds = (audit.staleIdleIds || [])
+            .filter((id) => STRICT_UUID_RE.test(id) && id.toLowerCase() !== currentConvId)
+            .slice(0, limit);
+          let archivedCount = 0;
+          let failedCount = 0;
+          for (const id of targetIds) {
+            try {
+              await callConversationService('UpdateConversation', {
+                conversationId: id,
+                annotations: { archived: true },
+              });
+              archivedCount += 1;
+            } catch {
+              failedCount += 1;
+            }
           }
-        }
-        return {
-          status: 200,
-          payload: {
-            ok: true,
-            kind,
-            archivedCount,
-            failedCount,
-            remainingStaleCount: Math.max(0, (audit.staleIdleCount || 0) - archivedCount),
-          },
-        };
+          const afterAudit = collectSubagentResidue({ homeDir, sqliteModule: customDeps.sqliteModule });
+          const remainingStaleCount = afterAudit.sqliteAvailable
+            ? Math.min(afterAudit.staleIdleCount, Math.max(0, (audit.staleIdleCount || 0) - archivedCount))
+            : Math.max(0, (audit.staleIdleCount || 0) - archivedCount);
+          if (targetIds.length > 0 && archivedCount === 0 && failedCount > 0) {
+            return {
+              status: 500,
+              payload: {
+                ok: false,
+                kind,
+                error: 'Failed to archive stale subagents',
+                archivedCount,
+                failedCount,
+                remainingStaleCount,
+              },
+            };
+          }
+          return {
+            status: 200,
+            payload: {
+              ok: true,
+              kind,
+              archivedCount,
+              failedCount,
+              remainingStaleCount,
+            },
+          };
+        });
       }
       case 'release_orca_workers': {
-        const execFn = customDeps.execFileSync || nodeExecFileSync;
-        const orcaAudit = collectOrcaWorkerAudit({ homeDir, execFileSync: execFn, enabled: true });
-        const targets = (orcaAudit.unreleasedDispatches || []).filter((d) =>
-          ORCA_DISPATCH_ID_RE.test(String(d?.dispatchId || ''))
-        );
-        const releasedIds = [];
-        let failedCount = 0;
-        for (const item of targets) {
-          try {
-            execFn(
-              'orca',
-              ['orchestration', 'worker-release', '--environment', 'local', '--dispatch', item.dispatchId],
-              { encoding: 'utf8', timeout: 8000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
+        return runExclusiveMutation(kind, async () => {
+          let targets = [];
+          if (customDeps.execFileSync) {
+            const orcaAudit = collectOrcaWorkerAudit({
+              homeDir,
+              execFileSync: customDeps.execFileSync,
+              enabled: true,
+            });
+            targets = (orcaAudit.unreleasedDispatches || []).filter((d) =>
+              ORCA_DISPATCH_ID_RE.test(String(d?.dispatchId || ''))
             );
-            releasedIds.push(item.dispatchId);
-          } catch {
-            failedCount += 1;
+          } else {
+            let listOutput = '';
+            try {
+              listOutput = await execFileAsync(
+                'orca',
+                ['orchestration', 'worker-list', '--environment', 'local', '--json'],
+                { encoding: 'utf8', timeout: 5000 }
+              );
+            } catch {
+              listOutput = '';
+            }
+            const orcaAudit = collectOrcaWorkerAudit({
+              homeDir,
+              execFileSync: () => listOutput,
+              enabled: Boolean(listOutput),
+            });
+            targets = (orcaAudit.unreleasedDispatches || []).filter((d) =>
+              ORCA_DISPATCH_ID_RE.test(String(d?.dispatchId || ''))
+            );
           }
-        }
-        return {
-          status: 200,
-          payload: {
-            ok: true,
-            kind,
-            releasedCount: releasedIds.length,
-            failedCount,
-            releasedIds,
-          },
-        };
+          const releasedIds = [];
+          let failedCount = 0;
+          for (const item of targets) {
+            try {
+              if (customDeps.execFileSync) {
+                customDeps.execFileSync(
+                  'orca',
+                  ['orchestration', 'worker-release', '--environment', 'local', '--dispatch', item.dispatchId],
+                  { encoding: 'utf8', timeout: 8000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
+                );
+              } else {
+                await execFileAsync(
+                  'orca',
+                  ['orchestration', 'worker-release', '--environment', 'local', '--dispatch', item.dispatchId],
+                  { encoding: 'utf8', timeout: 8000 }
+                );
+              }
+              releasedIds.push(item.dispatchId);
+            } catch {
+              failedCount += 1;
+            }
+          }
+          if (targets.length > 0 && releasedIds.length === 0 && failedCount > 0) {
+            return {
+              status: 500,
+              payload: {
+                ok: false,
+                kind,
+                error: 'Failed to release Orca workers',
+                releasedCount: 0,
+                failedCount,
+                releasedIds,
+              },
+            };
+          }
+          return {
+            status: 200,
+            payload: {
+              ok: true,
+              kind,
+              releasedCount: releasedIds.length,
+              failedCount,
+              releasedIds,
+            },
+          };
+        });
       }
       default:
         return {
@@ -1052,19 +1280,44 @@ export function createHostPerfController(customDeps = {}) {
     }
   }
 
-  async function executeAction(action, data = {}) {
+  const REMOTE_BLOCKED_ACTIONS = new Set([
+    'host_perf_fix_apply',
+    'host_perf_locks_purge',
+    'host_perf_config',
+    'host_perf_action',
+  ]);
+
+  async function executeAction(action, data = {}, opts = undefined) {
     try {
+      const endpointId =
+        String(opts?.endpointId || LOCAL_ENDPOINT_ID).trim() || LOCAL_ENDPOINT_ID;
+      const isRemoteEndpoint = endpointId !== LOCAL_ENDPOINT_ID;
+      if (isRemoteEndpoint && REMOTE_BLOCKED_ACTIONS.has(action)) {
+        return jsonResponse(
+          {
+            ok: false,
+            error: 'Host Perf Guard mutations are restricted to the local workstation endpoint',
+          },
+          400
+        );
+      }
+
       switch (action) {
         case 'host_perf_state':
-          return jsonResponse(getStatePayload(data));
+          return jsonResponse(getStatePayload(data, opts));
         case 'host_perf_snapshot':
           return jsonResponse(await runSnapshot(data));
         case 'host_perf_fix_preview':
-          return jsonResponse(handleFixPreview(data));
-        case 'host_perf_fix_apply':
-          return jsonResponse(handleFixApply(data));
+          return jsonResponse(await handleFixPreview(data));
+        case 'host_perf_fix_apply': {
+          const out = await runExclusiveMutation('fix_apply', async () => ({
+            status: 200,
+            payload: await handleFixApply(data),
+          }));
+          return jsonResponse(out.payload, out.status);
+        }
         case 'host_perf_cache_preview':
-          return jsonResponse(handleCleanCachePreview(data));
+          return jsonResponse(await handleCleanCachePreview());
         case 'host_perf_locks_purge':
           return jsonResponse(handleLocksPurge());
         case 'host_perf_config':
@@ -1105,7 +1358,7 @@ function getDefaultController() {
 
 export async function executeHostPerfAction(action, data = {}, opts = undefined) {
   if (opts?.hostPerfController) {
-    return opts.hostPerfController.executeAction(action, data);
+    return opts.hostPerfController.executeAction(action, data, opts);
   }
-  return getDefaultController().executeAction(action, data);
+  return getDefaultController().executeAction(action, data, opts);
 }

@@ -1291,6 +1291,7 @@ const { I18N_MESSAGES_ZH_CN } = (() => {
 
 const I18N_MESSAGES_ZH_CN = Object.freeze({
   // Top Navigation
+  'nav.mainAria': '主功能视图分割导航',
   'nav.overview': '实时监控',
   'nav.consumption': '用量统计',
   'nav.hostPerf': '宿主机性能',
@@ -2026,6 +2027,20 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
   'hostPerf.info.guard.how': '写入共享 config.json，供 host-perf-guard 插件的 PreToolUse / PreInvocation 热路径钩子即时读取并应用。',
   'hostPerf.info.guard.why': '相比卡顿后补救，在源头自动限流 node --test/playwright/vitest/jest 并发、拦截 SwiftShader/CPU libx265、纳入 swarm/workflow 门禁、检查跨宿主重锁，并在 800 步 / 50 MB .db 时提醒交接开新会话，能从根本上阻断整机冻结。',
   'hostPerf.info.guard.safety': '热路径零外部依赖且严格 fail-open（任何读写异常自动放行，绝不卡死正常会话），随时可一键恢复默认阈值。',
+  'hostPerf.vramUnavailable': '显存 --',
+  'hostPerf.lockBadgeStale': '陈旧',
+  'hostPerf.lockBadgeActive': '活跃',
+  'hostPerf.lockHostPrefix': '宿主',
+  'hostPerf.lockReasonPrefix': '原因',
+  'hostPerf.workerBadgeKilled': '已终止',
+  'hostPerf.workerBadgeOrphan': '孤儿',
+  'hostPerf.workerBadgeIdle': '闲置',
+  'hostPerf.spendBudgetPass': '达标',
+  'hostPerf.spendBudgetOver': '超预算',
+  'hostPerf.spendHooksSummary': '调用 {calls} 次 | p50 {p50}ms | p95 {p95}ms | p99 {p99}ms | 预算 {budget}',
+  'hostPerf.spendCurveMeta': '{kbPerTurn} KB/轮 · {mib} MiB · 子代理 {subs}',
+  'hostPerf.workerSampleMeta': '{mb} MB · {steps} 步 · {hours}h',
+  'hostPerf.remoteReadonlyNotice': '当前连接到远程 SSH 端点，宿主机性能变更操作仅限本地主机。',
 });
 return { I18N_MESSAGES_ZH_CN };
 })();
@@ -2039,6 +2054,7 @@ const { I18N_MESSAGES_EN_US } = (() => {
 
 const I18N_MESSAGES_EN_US = Object.freeze({
   // Top Navigation
+  'nav.mainAria': 'Primary monitor views',
   'nav.overview': 'Live',
   'nav.consumption': 'Usage',
   'nav.hostPerf': 'Host Perf',
@@ -2774,6 +2790,20 @@ const I18N_MESSAGES_EN_US = Object.freeze({
   'hostPerf.info.guard.how': 'Writes shared config.json consumed live by host-perf-guard PreToolUse and PreInvocation lifecycle hooks.',
   'hostPerf.info.guard.why': 'Capping node --test/playwright/vitest/jest concurrency, blocking SwiftShader/CPU libx265, gating swarm/workflow fan-out, checking cross-host locks, and prompting fresh handoff at 800 steps / 50 MB .db stops freezes before they occur.',
   'hostPerf.info.guard.safety': 'Zero-dependency hot path with strict fail-open semantics (any I/O error allows execution cleanly) and one-click reset to defaults.',
+  'hostPerf.vramUnavailable': 'VRAM --',
+  'hostPerf.lockBadgeStale': 'STALE',
+  'hostPerf.lockBadgeActive': 'ACTIVE',
+  'hostPerf.lockHostPrefix': 'host',
+  'hostPerf.lockReasonPrefix': 'reason',
+  'hostPerf.workerBadgeKilled': 'KILLED',
+  'hostPerf.workerBadgeOrphan': 'ORPHAN',
+  'hostPerf.workerBadgeIdle': 'IDLE',
+  'hostPerf.spendBudgetPass': 'PASS',
+  'hostPerf.spendBudgetOver': 'OVER',
+  'hostPerf.spendHooksSummary': 'calls={calls} | p50={p50}ms | p95={p95}ms | p99={p99}ms | budget={budget}',
+  'hostPerf.spendCurveMeta': '{kbPerTurn} KB/turn · {mib} MiB · sub={subs}',
+  'hostPerf.workerSampleMeta': '{mb} MB · {steps} steps · {hours}h',
+  'hostPerf.remoteReadonlyNotice': 'Connected to a remote SSH endpoint; host remediation mutations are local-only.',
 });
 return { I18N_MESSAGES_EN_US };
 })();
@@ -7880,7 +7910,6 @@ async function callSidecarApi(path, { method = 'GET', body, abortKey = '', cdpTi
       // 但若端点已切换（例如本地 <-> SSH），绝不将旧端点请求重放至新端点
       const latestBridge = getWindowBridgeConfig() || initialBridge;
       ensureEndpointUnchanged(latestBridge);
-      latestBridge.transportMode = 'http';
       return execHttpOnce(latestBridge);
     }
   };
@@ -8000,6 +8029,7 @@ const uiStore = createReactiveStore({
   stepsViewMode: loadInitialStepsViewMode(), // 'table' | 'dots' | 'curve'
   selectedAgentScope: 'all', // 'all' | 'main' | <subagent cascadeId>
   ctxInspectorAgentId: 'main', // 'main' | 'auto' | <subagent cascadeId>
+  hostStateAlert: { tone: 'none', count: 0, reason: '', stepsWarn: 800, stepsCritical: 1500 },
   hostPerfAlert: { tone: 'none', count: 0, title: '' },
   toast: null, // { id, message, detail, actionLabel, onAction, tone, durationMs }
 });
@@ -10448,7 +10478,7 @@ const TopLongPillNav = defineComponent({
       {
         className: 'long-pill-nav',
         role: 'tablist',
-        'aria-label': '主功能视图分割导航',
+        'aria-label': t('nav.mainAria'),
       },
       [glider]
     );
@@ -10464,6 +10494,7 @@ const TopLongPillNav = defineComponent({
 
     function syncTabs() {
       const { items = [], modelValue } = getProps();
+      patchAttr(navEl, 'aria-label', t('nav.mainAria'));
       patchStyleVar(navEl, '--pill-count', Math.max(1, items.length));
 
       const validValues = new Set(items.map((it) => it.value));
@@ -25081,7 +25112,7 @@ const PREVENTION_PRESETS = Object.freeze({
   standard: Object.freeze({
     testConcurrency: 4,
     playwrightWorkers: 2,
-    sessionLowRamGb: 6,
+    sessionLowRamGb: 4.5,
     criticalLowRamGb: 3.5,
     magpieUsageWarnMb: 20,
     transcriptWarn5Mb: 5,
@@ -25142,7 +25173,7 @@ const SEVERITY_RANK = Object.freeze({
 const DISABLE_VIRTUAL_DISPLAY_CMD =
   "Get-PnpDevice -Class Display | Where-Object { $_.FriendlyName -match 'Parsec|GameViewer|Oray|Virtual' } | Format-Table Status,FriendlyName,InstanceId";
 const PAUSE_GLASSWIRE_CMD =
-  'Stop-Service -Name GWCtlSrv -Force; Set-Service -Name GWCtlSrv -StartupType Manual';
+  'Stop-Service -Name GlassWire -Force; Set-Service -Name GlassWire -StartupType Manual';
 
 function loadAutoRefreshPreference() {
   try {
@@ -25245,7 +25276,7 @@ function detectMatchingPreset(cfg) {
     );
     if (matches) return key;
   }
-  return 'standard';
+  return '';
 }
 
 function localizeFinding(f) {
@@ -25323,10 +25354,14 @@ const HostPerfView = defineComponent({
     let recordEnabled = true;
     let workspaceRepo = '';
     let hasLoadedOnce = false;
+    let isDestroyed = false;
     let isSampling = false;
+    let pendingForcedResample = false;
     let isSavingConfig = false;
+    let isConfigDirty = false;
     let isRunningAction = false;
     let latestState = null;
+    let activeConfig = null;
     let lastFixPreview = null;
     let lastCachePreview = null;
     let lastAutoRecordMs = 0;
@@ -25334,12 +25369,41 @@ const HostPerfView = defineComponent({
     let autoRefreshTimer = null;
     let killBrowsersArmed = false;
     let killBrowsersTimer = null;
+    let activeKillBrowsersBtn = null;
+    let activeKillBrowsersCount = 0;
     let purgeKilledArmed = false;
     let purgeKilledTimer = null;
+    let activePurgeKilledBtn = null;
+    let activePurgeKilledCount = 0;
     let resetConfigArmed = false;
     let resetConfigTimer = null;
+    let unsubWorkspaceChange = null;
+    const inlineArmTimers = new Set();
     const infoBadges = [];
     let openInfoBadge = null;
+
+    function clearInlineArmTimers() {
+      for (const id of inlineArmTimers) {
+        clearTimeout(id);
+      }
+      inlineArmTimers.clear();
+    }
+
+    function getActiveConversationInfo() {
+      const tState = telemetryStore.getState();
+      const telemetry = tState?.telemetry || null;
+      const activeId =
+        tState?.selectedConversationId ||
+        tState?.hostRouteConversationId ||
+        telemetry?.activeConversation?.cascadeId ||
+        '';
+      const convList = Array.isArray(telemetry?.conversations) ? telemetry.conversations : [];
+      const curConv =
+        convList.find((c) => c?.id === activeId || c?.cascadeId === activeId) ||
+        telemetry?.activeConversation ||
+        null;
+      return { activeId, curConv };
+    }
 
     function closeAllInfoBadges() {
       if (!openInfoBadge) return;
@@ -25348,7 +25412,8 @@ const HostPerfView = defineComponent({
     }
 
     function createInfoBadge(topicKey) {
-      const titleEl = h('div', { className: 'host-perf-info-title', text: t(`hostPerf.info.${topicKey}.title`) });
+      const titleId = `hp-info-title-${topicKey}-${infoBadges.length}`;
+      const titleEl = h('div', { id: titleId, className: 'host-perf-info-title', text: t(`hostPerf.info.${topicKey}.title`) });
       const howLabelEl = h('span', { className: 'host-perf-info-k', text: t('hostPerf.infoHowLabel') });
       const howValEl = h('p', { className: 'host-perf-info-v', text: t(`hostPerf.info.${topicKey}.how`) });
       const whyLabelEl = h('span', { className: 'host-perf-info-k', text: t('hostPerf.infoWhyLabel') });
@@ -25361,6 +25426,7 @@ const HostPerfView = defineComponent({
         {
           className: 'host-perf-info-popover',
           role: 'dialog',
+          'aria-labelledby': titleId,
           hidden: true,
           onClick: (e) => e.stopPropagation(),
         },
@@ -25404,14 +25470,20 @@ const HostPerfView = defineComponent({
         patchAttr(btnEl, 'aria-expanded', 'true');
         patchClasses(wrapEl, { 'is-open': true });
         patchClasses(popoverEl, { 'align-right': false, 'is-above': false });
+        patchStyleVar(popoverEl, '--hp-pop-x', '0px');
         patchAttr(popoverEl, 'hidden', false);
         try {
           if (typeof window !== 'undefined' && typeof btnEl.getBoundingClientRect === 'function') {
             const btnRect = btnEl.getBoundingClientRect();
-            const hostEl = typeof btnEl.closest === 'function' ? btnEl.closest('.app-shell') : null;
+            const scrollHost = viewScrollbar?.el;
+            const shellHost = typeof btnEl.closest === 'function' ? btnEl.closest('.app-shell') : null;
+            const boundsEl =
+              scrollHost && typeof scrollHost.getBoundingClientRect === 'function'
+                ? scrollHost
+                : shellHost;
             const hostRect =
-              hostEl && typeof hostEl.getBoundingClientRect === 'function'
-                ? hostEl.getBoundingClientRect()
+              boundsEl && typeof boundsEl.getBoundingClientRect === 'function'
+                ? boundsEl.getBoundingClientRect()
                 : {
                     left: 0,
                     top: 0,
@@ -25421,16 +25493,21 @@ const HostPerfView = defineComponent({
                     height: window.innerHeight || 860,
                   };
             const containerW = hostRect.width > 0 ? hostRect.width : window.innerWidth || 460;
-            const popW = Math.max(220, Math.min(308, Math.floor(containerW - 28)));
+            const pad = 12;
+            const popW = Math.max(200, Math.min(308, Math.floor(containerW - pad * 2)));
             patchStyleVar(popoverEl, '--hp-pop-w', `${popW}px`);
-            const relLeft = btnRect.left - hostRect.left;
-            const spaceRight = hostRect.right - btnRect.left;
-            const spaceLeft = btnRect.right - hostRect.left;
-            const alignRight =
-              (relLeft > containerW * 0.45 && spaceLeft >= popW) ||
-              (spaceRight < popW + 8 && spaceLeft >= spaceRight);
-            const isAbove = btnRect.bottom + 210 > hostRect.bottom && btnRect.top - hostRect.top > 190;
-            patchClasses(popoverEl, { 'align-right': alignRight, 'is-above': isAbove });
+            const minLeft = hostRect.left + pad;
+            const maxLeft = Math.max(minLeft, hostRect.right - pad - popW);
+            const desiredLeft = Math.max(minLeft, Math.min(btnRect.left - 8, maxLeft));
+            const offsetX = Math.round(desiredLeft - btnRect.left);
+            patchStyleVar(popoverEl, '--hp-pop-x', `${offsetX}px`);
+
+            const measuredH = Number(popoverEl.offsetHeight || 0);
+            const popH = Math.min(measuredH > 0 ? measuredH : 220, 320);
+            const spaceBelow = hostRect.bottom - btnRect.bottom - 8;
+            const spaceAbove = btnRect.top - hostRect.top - 8;
+            const isAbove = spaceBelow < popH && spaceAbove > spaceBelow;
+            patchClasses(popoverEl, { 'is-above': isAbove });
           }
         } catch {
           // ignore headless mock DOM
@@ -25467,6 +25544,10 @@ const HostPerfView = defineComponent({
         clearTimeout(purgeKilledTimer);
         purgeKilledTimer = null;
       }
+      if (activePurgeKilledBtn) {
+        patchText(activePurgeKilledBtn, t('hostPerf.btnPurgeKilledSubs', { count: activePurgeKilledCount }));
+        patchClasses(activePurgeKilledBtn, { 'is-armed': false });
+      }
     }
 
     const refreshScroll = () => {
@@ -25476,6 +25557,7 @@ const HostPerfView = defineComponent({
     };
 
     function isTabActivelyVisible() {
+      if (isDestroyed) return false;
       const visibleView = getVisibleMonitorView(uiStore.getState());
       const docHidden = typeof document !== 'undefined' && document.hidden === true;
       return visibleView === 'host_perf' && !docHidden;
@@ -25490,10 +25572,10 @@ const HostPerfView = defineComponent({
 
     function scheduleNextAutoRefresh() {
       clearAutoRefreshTimer();
-      if (!autoRefreshEnabled || !isTabActivelyVisible()) return;
+      if (isDestroyed || !autoRefreshEnabled || !isTabActivelyVisible()) return;
       autoRefreshTimer = setTimeout(() => {
         autoRefreshTimer = null;
-        if (!autoRefreshEnabled || !isTabActivelyVisible()) return;
+        if (isDestroyed || !autoRefreshEnabled || !isTabActivelyVisible()) return;
         void runLiveSample({ silent: true, isAuto: true });
       }, AUTO_REFRESH_INTERVAL_MS);
     }
@@ -25503,6 +25585,10 @@ const HostPerfView = defineComponent({
       if (killBrowsersTimer) {
         clearTimeout(killBrowsersTimer);
         killBrowsersTimer = null;
+      }
+      if (activeKillBrowsersBtn) {
+        patchText(activeKillBrowsersBtn, t('hostPerf.btnKillBrowsers', { count: activeKillBrowsersCount }));
+        patchClasses(activeKillBrowsersBtn, { 'is-armed': false });
       }
     }
 
@@ -25998,6 +26084,12 @@ const HostPerfView = defineComponent({
       'form',
       {
         className: 'host-perf-config-form',
+        onInput: () => {
+          isConfigDirty = true;
+        },
+        onChange: () => {
+          isConfigDirty = true;
+        },
         onSubmit: (e) => {
           e.preventDefault();
           void handleSaveConfigSubmit();
@@ -26171,7 +26263,9 @@ const HostPerfView = defineComponent({
       const mem = snap?.memory || null;
       if (mem && Number.isFinite(mem.freeRamMb)) {
         const freeGb = mem.freeRamMb / 1024;
-        const tone = freeGb < 3.5 ? 'danger' : freeGb < 6 ? 'warn' : 'good';
+        const critGb = Number(activeConfig?.criticalLowRamGb ?? 3.5);
+        const warnGb = Number(activeConfig?.sessionLowRamGb ?? 4.5);
+        const tone = freeGb < critGb ? 'danger' : freeGb < warnGb ? 'warn' : 'good';
         setKpiValue(kpiRam, freeGb.toFixed(1), 'GiB', tone);
         patchText(kpiRam.subEl, t('hostPerf.kpiUsedPct', { pct: Number(mem.usedPct || 0).toFixed(1) }));
       } else {
@@ -26281,7 +26375,7 @@ const HostPerfView = defineComponent({
           })
         );
       } else {
-        patchText(gpuVramLineEl, 'VRAM --');
+        patchText(gpuVramLineEl, t('hostPerf.vramUnavailable'));
       }
 
       if (agy && Number.isFinite(agy.diskCacheMb)) {
@@ -26319,14 +26413,23 @@ const HostPerfView = defineComponent({
               patchText(purgeBtn, t('hostPerf.btnPurgeKilledSubsConfirm'));
               patchClasses(purgeBtn, { 'is-armed': true });
               armTimer = setTimeout(() => {
+                inlineArmTimers.delete(armTimer);
+                armTimer = null;
                 armed = false;
                 patchText(purgeBtn, t('hostPerf.btnPurgeKilledSubs', { count: kCount }));
                 patchClasses(purgeBtn, { 'is-armed': false });
               }, 4000);
+              inlineArmTimers.add(armTimer);
               return;
             }
-            if (armTimer) clearTimeout(armTimer);
+            if (armTimer) {
+              clearTimeout(armTimer);
+              inlineArmTimers.delete(armTimer);
+              armTimer = null;
+            }
             armed = false;
+            patchText(purgeBtn, t('hostPerf.btnPurgeKilledSubs', { count: kCount }));
+            patchClasses(purgeBtn, { 'is-armed': false });
             void runPurgeKilledSubagents();
           });
           buttons.push(purgeBtn);
@@ -26392,14 +26495,23 @@ const HostPerfView = defineComponent({
             patchText(killBtn, t('hostPerf.btnKillBrowsersConfirm', { count }));
             patchClasses(killBtn, { 'is-armed': true });
             armTimer = setTimeout(() => {
+              inlineArmTimers.delete(armTimer);
+              armTimer = null;
               armed = false;
               patchText(killBtn, t('hostPerf.btnKillBrowsers', { count }));
               patchClasses(killBtn, { 'is-armed': false });
             }, 4000);
+            inlineArmTimers.add(armTimer);
             return;
           }
-          if (armTimer) clearTimeout(armTimer);
+          if (armTimer) {
+            clearTimeout(armTimer);
+            inlineArmTimers.delete(armTimer);
+            armTimer = null;
+          }
           armed = false;
+          patchText(killBtn, t('hostPerf.btnKillBrowsers', { count }));
+          patchClasses(killBtn, { 'is-armed': false });
           void runNamedAction('kill_orphan_browsers', { confirm: true }, t('hostPerf.fixBrowsersKilled'));
         });
         buttons.push(killBtn);
@@ -26465,6 +26577,7 @@ const HostPerfView = defineComponent({
     }
 
     function renderFindings(state) {
+      clearInlineArmTimers();
       clearElement(findingsListEl);
       const analysis = state?.analysis || null;
       const findings = sortFindingsByActionability(analysis?.findings || []);
@@ -26530,6 +26643,8 @@ const HostPerfView = defineComponent({
     }
 
     function renderFixPreviewBody() {
+      activeKillBrowsersBtn = null;
+      activeKillBrowsersCount = 0;
       clearElement(fixBodyEl);
       if (!lastFixPreview) {
         fixBodyEl.appendChild(h('p', { className: 'host-perf-empty-text', text: t('hostPerf.fixNoPreview') }));
@@ -26615,7 +26730,6 @@ const HostPerfView = defineComponent({
                 patchClasses(killBtn, { 'is-armed': true });
                 killBrowsersTimer = setTimeout(() => {
                   disarmKillBrowsers();
-                  renderFixPreviewBody();
                 }, 4000);
                 return;
               }
@@ -26629,6 +26743,8 @@ const HostPerfView = defineComponent({
               : t('hostPerf.btnKillBrowsers', { count: orphanCount }),
           ]
         );
+        activeKillBrowsersBtn = killBtn;
+        activeKillBrowsersCount = orphanCount;
         btnRow.appendChild(killBtn);
       }
       fixBodyEl.appendChild(btnRow);
@@ -26756,14 +26872,14 @@ const HostPerfView = defineComponent({
       const rows = [...active.map((l) => ({ ...l, _stale: false })), ...stale.map((l) => ({ ...l, _stale: true }))];
       for (const item of rows) {
         const metaParts = [];
-        if (item.host) metaParts.push(`host=${item.host}`);
-        if (item.reason) metaParts.push(`reason=${item.reason}`);
+        if (item.host) metaParts.push(`${t('hostPerf.lockHostPrefix')}=${item.host}`);
+        if (item.reason) metaParts.push(`${t('hostPerf.lockReasonPrefix')}=${item.reason}`);
         locksBodyEl.appendChild(
           h('div', { className: 'host-perf-row-card' }, [
             h('div', { className: 'host-perf-finding-top' }, [
               h('span', {
                 className: `host-perf-sev-pill ${item._stale ? 'sev-warning' : 'sev-info'}`,
-                text: item._stale ? 'STALE' : 'ACTIVE',
+                text: item._stale ? t('hostPerf.lockBadgeStale') : t('hostPerf.lockBadgeActive'),
               }),
               h('span', {
                 className: 'host-perf-finding-title text-mono',
@@ -26781,10 +26897,17 @@ const HostPerfView = defineComponent({
     function renderSpendTab(state) {
       const hooks = state?.hooks || null;
       if (hooks && Number(hooks.totalCalls || 0) > 0) {
-        const budget = Number(hooks.p95Ms || 0) < 25 ? 'PASS' : 'OVER';
+        const budget =
+          Number(hooks.p95Ms || 0) < 25 ? t('hostPerf.spendBudgetPass') : t('hostPerf.spendBudgetOver');
         patchText(
           hooksSummaryEl,
-          `calls=${hooks.totalCalls} | p50=${Number(hooks.p50Ms || 0).toFixed(2)}ms | p95=${Number(hooks.p95Ms || 0).toFixed(2)}ms | p99=${Number(hooks.p99Ms || 0).toFixed(2)}ms | budget=${budget}`
+          t('hostPerf.spendHooksSummary', {
+            calls: hooks.totalCalls,
+            p50: Number(hooks.p50Ms || 0).toFixed(2),
+            p95: Number(hooks.p95Ms || 0).toFixed(2),
+            p99: Number(hooks.p99Ms || 0).toFixed(2),
+            budget,
+          })
         );
       } else {
         patchText(hooksSummaryEl, t('hostPerf.spendNoHooks'));
@@ -26803,7 +26926,11 @@ const HostPerfView = defineComponent({
               h('span', { className: 'host-perf-finding-title', text: cid || 'session' }),
               h('span', {
                 className: 'host-perf-finding-detail',
-                text: `${Number(c.transcriptKbPerTurn || 0).toFixed(1)} KB/turn · ${latestMb.toFixed(2)} MiB · sub=${c.maxSubagentCount ?? 0}`,
+                text: t('hostPerf.spendCurveMeta', {
+                  kbPerTurn: Number(c.transcriptKbPerTurn || 0).toFixed(1),
+                  mib: latestMb.toFixed(2),
+                  subs: c.maxSubagentCount ?? 0,
+                }),
               }),
             ])
           );
@@ -26845,11 +26972,16 @@ const HostPerfView = defineComponent({
       }
     }
 
-    function renderConfigForm(cfgPayload) {
+    function renderConfigForm(cfgPayload, { force = false } = {}) {
       if (!cfgPayload?.config) return;
       const cfg = cfgPayload.config;
+      activeConfig = { ...cfg };
       patchText(configPathEl, cfgPayload.configPath || 'config.json');
       patchAttr(configPathEl, 'title', cfgPayload.configPath || 'config.json');
+      activePreset = detectMatchingPreset(cfg);
+      presetControl.setProps({ modelValue: activePreset, options: getPresetOptions() });
+      renderActiveDefenses(cfg);
+      if (isConfigDirty && !force) return;
       for (const [key, field] of Object.entries(cfgFields)) {
         if (cfg[key] !== undefined && cfg[key] !== null) {
           field.inputEl.value = String(cfg[key]);
@@ -26858,12 +26990,11 @@ const HostPerfView = defineComponent({
       allowCmdsInputEl.value = Array.isArray(cfg.allowCommands) ? cfg.allowCommands.join('\n') : '';
       checkLocksInputEl.checked = cfg.checkCrossHostLocks !== false;
       disableMetricsInputEl.checked = Boolean(cfg.disableSelfMetrics);
-      activePreset = detectMatchingPreset(cfg);
-      presetControl.setProps({ modelValue: activePreset, options: getPresetOptions() });
-      renderActiveDefenses(cfg);
     }
 
     function renderWorkersBody(state) {
+      activePurgeKilledBtn = null;
+      activePurgeKilledCount = 0;
       clearElement(workersBodyEl);
       const workers = state?.workers || state?.snapshot?.filesystem?.workers || null;
       const aw = workers?.antigravity || null;
@@ -26923,7 +27054,6 @@ const HostPerfView = defineComponent({
                 patchClasses(purgeBtn, { 'is-armed': true });
                 purgeKilledTimer = setTimeout(() => {
                   disarmPurgeKilled();
-                  renderWorkersBody(latestState);
                 }, 4000);
                 return;
               }
@@ -26937,6 +27067,8 @@ const HostPerfView = defineComponent({
               : t('hostPerf.btnPurgeKilledSubs', { count: kCount }),
           ]
         );
+        activePurgeKilledBtn = purgeBtn;
+        activePurgeKilledCount = kCount;
         actionBtns.push(purgeBtn);
       }
 
@@ -26985,7 +27117,12 @@ const HostPerfView = defineComponent({
       }
 
       for (const s of samples) {
-        const badgeText = s.kind === 'killed' ? 'KILLED' : s.kind === 'orphan-parent' ? 'ORPHAN' : 'IDLE';
+        const badgeText =
+          s.kind === 'killed'
+            ? t('hostPerf.workerBadgeKilled')
+            : s.kind === 'orphan-parent'
+              ? t('hostPerf.workerBadgeOrphan')
+              : t('hostPerf.workerBadgeIdle');
         const badgeCls = s.kind === 'killed' ? 'sev-critical' : 'sev-warning';
         workersBodyEl.appendChild(
           h('div', { className: 'host-perf-row-card host-perf-curve-row text-mono' }, [
@@ -26995,7 +27132,11 @@ const HostPerfView = defineComponent({
             ]),
             h('span', {
               className: 'host-perf-finding-detail',
-              text: `${s.diskMb} MB · ${s.steps} steps · ${Math.round(s.ageHours)}h`,
+              text: t('hostPerf.workerSampleMeta', {
+                mb: s.diskMb,
+                steps: s.steps,
+                hours: Math.round(s.ageHours),
+              }),
             }),
           ])
         );
@@ -27007,20 +27148,28 @@ const HostPerfView = defineComponent({
       if (!summary) return;
       const tone = summary.tone === 'critical' || summary.tone === 'warning' ? summary.tone : 'none';
       const count = Number(summary.count || 0);
-      const title =
-        tone === 'critical'
-          ? t('hostPerf.alertDotCritical', { count: Math.max(1, count) })
-          : tone === 'warning'
-            ? t('hostPerf.alertDotWarning', { count: Math.max(1, count) })
-            : '';
-      const prev = uiStore.getState().hostPerfAlert || {};
-      if (prev.tone !== tone || prev.count !== count || prev.title !== title) {
-        uiStore.setState({ hostPerfAlert: { tone, count, title } });
+      const reason = String(summary.reason || '');
+      const stepsWarn = Number(summary.stepsWarn || state?.config?.config?.sessionStepsWarn || 800);
+      const stepsCritical = Number(summary.stepsCritical || state?.config?.config?.sessionStepsCritical || 1500);
+      const prev = uiStore.getState().hostStateAlert || {};
+      if (
+        prev.tone !== tone ||
+        prev.count !== count ||
+        prev.reason !== reason ||
+        prev.stepsWarn !== stepsWarn ||
+        prev.stepsCritical !== stepsCritical
+      ) {
+        uiStore.setState({
+          hostStateAlert: { tone, count, reason, stepsWarn, stepsCritical },
+        });
       }
     }
 
     function renderAll(state) {
       latestState = state;
+      if (state?.config?.config) {
+        activeConfig = { ...state.config.config };
+      }
       if (state?.analysis?.status) {
         lastKnownStatus = state.analysis.status;
       }
@@ -27101,10 +27250,14 @@ const HostPerfView = defineComponent({
       if (latestState) {
         renderAll(latestState);
       } else {
-        renderActiveDefenses(null);
+        renderOverviewAndMemory(null);
+        renderFindings(null);
+        renderActiveDefenses(activeConfig);
         renderWorkersBody(null);
         renderFixPreviewBody();
         renderCachePreviewBody();
+        renderLocksBody(null);
+        renderSpendTab(null);
       }
     }
 
@@ -27128,7 +27281,9 @@ const HostPerfView = defineComponent({
         const data = await callSidecarApi(`/api/host-perf/state${buildRepoQuery({ window: 20 })}`, {
           method: 'GET',
           abortKey: 'host-perf-state',
+          cdpTimeoutMs: 25000,
         });
+        if (isDestroyed) return null;
         hasLoadedOnce = true;
         renderAll(data);
         if (showFeedback) {
@@ -27136,19 +27291,23 @@ const HostPerfView = defineComponent({
         }
         return data;
       } catch (err) {
-        if (err?.name === 'AbortError') return null;
+        if (isDestroyed || err?.name === 'AbortError') return null;
         showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
         return null;
       }
     }
 
     async function runLiveSample({ silent = false, isAuto = false, force = false } = {}) {
-      if (isSampling) return;
+      if (isDestroyed) return;
+      if (isSampling) {
+        if (force) pendingForcedResample = true;
+        return;
+      }
       isSampling = true;
       clearAutoRefreshTimer();
       patchClasses(sampleBtn, { 'is-spinning': true });
       patchAttr(sampleBtn, 'disabled', true);
-      if (latestState) renderOverviewAndMemory(latestState);
+      renderOverviewAndMemory(latestState);
       try {
         const nowMs = Date.now();
         const shouldRecord =
@@ -27160,8 +27319,9 @@ const HostPerfView = defineComponent({
             record: shouldRecord ? 1 : 0,
             force: force ? 1 : 0,
           })}`,
-          { method: 'GET', cdpTimeoutMs: 18000 }
+          { method: 'GET', cdpTimeoutMs: 25000 }
         );
+        if (isDestroyed) return;
         if (shouldRecord && !res?.cached) {
           lastAutoRecordMs = Date.now();
         }
@@ -27171,6 +27331,7 @@ const HostPerfView = defineComponent({
           lastAutoRecordMs = 0;
         }
         await refreshStateOnly(false);
+        if (isDestroyed) return;
         if (!silent) {
           showUiToast({
             message: res?.cached ? t('hostPerf.sampleCooldown') : t('hostPerf.sampleDone'),
@@ -27179,36 +27340,33 @@ const HostPerfView = defineComponent({
           });
         }
       } catch (err) {
-        if (!silent) {
+        if (!isDestroyed && !silent) {
           showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
         }
       } finally {
         isSampling = false;
-        patchClasses(sampleBtn, { 'is-spinning': false });
-        patchAttr(sampleBtn, 'disabled', false);
-        if (latestState) renderOverviewAndMemory(latestState);
-        scheduleNextAutoRefresh();
+        if (!isDestroyed) {
+          patchClasses(sampleBtn, { 'is-spinning': false });
+          patchAttr(sampleBtn, 'disabled', false);
+          renderOverviewAndMemory(latestState);
+          if (pendingForcedResample) {
+            pendingForcedResample = false;
+            void runLiveSample({ silent: true, isAuto: false, force: true });
+          } else {
+            scheduleNextAutoRefresh();
+          }
+        }
       }
     }
 
     async function runHandoffNewSession() {
-      if (isRunningAction) return;
+      if (isDestroyed || isRunningAction) return;
       isRunningAction = true;
       try {
-        const tState = telemetryStore.getState();
-        const telemetry = tState?.telemetry || null;
-        const activeId =
-          tState?.selectedConversationId ||
-          telemetry?.selectedConversationId ||
-          telemetry?.currentConversation?.id ||
-          '';
-        const convList = Array.isArray(telemetry?.conversations) ? telemetry.conversations : [];
-        const curConv =
-          convList.find((c) => c?.id === activeId || c?.cascadeId === activeId) ||
-          telemetry?.currentConversation ||
-          null;
+        const { activeId, curConv } = getActiveConversationInfo();
         const res = await callSidecarApi('/api/host-perf/action', {
           method: 'POST',
+          cdpTimeoutMs: 25000,
           body: {
             kind: 'create_fresh_conversation',
             repo: workspaceRepo || undefined,
@@ -27218,6 +27376,7 @@ const HostPerfView = defineComponent({
             sourceSteps: Number(curConv?.stepCount ?? curConv?.step_count ?? 0) || undefined,
           },
         });
+        if (isDestroyed) return;
         if (res?.handoffPrompt) {
           copyTextToClipboard(res.handoffPrompt, t('hostPerf.handoffSessionDone'));
         } else {
@@ -27225,24 +27384,28 @@ const HostPerfView = defineComponent({
         }
         await refreshStateOnly(false);
       } catch (err) {
-        showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        if (!isDestroyed) {
+          showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        }
       } finally {
         isRunningAction = false;
       }
     }
 
     async function runNamedAction(kind, extraBody = {}, successMsg = '', resampleAfter = true) {
-      if (isRunningAction) return;
+      if (isDestroyed || isRunningAction) return;
       isRunningAction = true;
       try {
         await callSidecarApi('/api/host-perf/action', {
           method: 'POST',
+          cdpTimeoutMs: 25000,
           body: {
             kind,
             repo: workspaceRepo || undefined,
             ...extraBody,
           },
         });
+        if (isDestroyed) return;
         showUiToast({ message: successMsg || t('hostPerf.quickReleaseDone'), tone: 'ok' });
         if (resampleAfter) {
           await runLiveSample({ silent: true, isAuto: false, force: true });
@@ -27250,20 +27413,30 @@ const HostPerfView = defineComponent({
           await refreshStateOnly(false);
         }
       } catch (err) {
-        showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        if (!isDestroyed) {
+          showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        }
       } finally {
         isRunningAction = false;
       }
     }
 
     async function runPurgeKilledSubagents() {
-      if (isRunningAction) return;
+      if (isDestroyed || isRunningAction) return;
       isRunningAction = true;
       try {
+        const { activeId } = getActiveConversationInfo();
         const res = await callSidecarApi('/api/host-perf/action', {
           method: 'POST',
-          body: { kind: 'purge_killed_subagents', confirm: true, limit: 50 },
+          cdpTimeoutMs: 25000,
+          body: {
+            kind: 'purge_killed_subagents',
+            confirm: true,
+            limit: 50,
+            currentConversationId: activeId || undefined,
+          },
         });
+        if (isDestroyed) return;
         showUiToast({
           message: t('hostPerf.actPurgeKilledDone', {
             deleted: res?.deletedCount ?? 0,
@@ -27274,55 +27447,78 @@ const HostPerfView = defineComponent({
         });
         await runLiveSample({ silent: true, isAuto: false, force: true });
       } catch (err) {
-        showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        if (!isDestroyed) {
+          showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        }
       } finally {
         isRunningAction = false;
       }
     }
 
     async function runArchiveStaleSubagents() {
-      if (isRunningAction) return;
+      if (isDestroyed || isRunningAction) return;
       isRunningAction = true;
       try {
+        const { activeId } = getActiveConversationInfo();
         const res = await callSidecarApi('/api/host-perf/action', {
           method: 'POST',
-          body: { kind: 'archive_stale_subagents', limit: 30 },
+          cdpTimeoutMs: 25000,
+          body: {
+            kind: 'archive_stale_subagents',
+            limit: 30,
+            currentConversationId: activeId || undefined,
+          },
         });
+        if (isDestroyed) return;
         showUiToast({
           message: t('hostPerf.actArchiveStaleDone', { archived: res?.archivedCount ?? 0 }),
           tone: 'ok',
         });
         await runLiveSample({ silent: true, isAuto: false, force: true });
       } catch (err) {
-        showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        if (!isDestroyed) {
+          showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        }
       } finally {
         isRunningAction = false;
       }
     }
 
     async function runReleaseOrcaWorkers() {
-      if (isRunningAction) return;
+      if (isDestroyed || isRunningAction) return;
       isRunningAction = true;
       try {
         const res = await callSidecarApi('/api/host-perf/action', {
           method: 'POST',
+          cdpTimeoutMs: 25000,
           body: { kind: 'release_orca_workers' },
         });
+        if (isDestroyed) return;
         showUiToast({
           message: t('hostPerf.actReleaseOrcaDone', { released: res?.releasedCount ?? 0 }),
           tone: 'ok',
         });
         await runLiveSample({ silent: true, isAuto: false, force: true });
       } catch (err) {
-        showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        if (!isDestroyed) {
+          showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        }
       } finally {
         isRunningAction = false;
       }
     }
 
+    function setConfigSavingUi(saving) {
+      patchAttr(saveConfigBtn, 'disabled', saving);
+      patchAttr(resetConfigBtn, 'disabled', saving);
+    }
+
     async function applyPreventionPreset(presetKey) {
       const preset = PREVENTION_PRESETS[presetKey];
-      if (!preset) return;
+      if (!preset || isDestroyed || isSavingConfig) return;
+      const prevPreset = detectMatchingPreset(activeConfig);
+      isSavingConfig = true;
+      setConfigSavingUi(true);
       const allowCommands = allowCmdsInputEl.value
         .split(/\r?\n/)
         .map((line) => line.trim())
@@ -27330,15 +27526,23 @@ const HostPerfView = defineComponent({
       try {
         const res = await callSidecarApi('/api/host-perf/config', {
           method: 'POST',
+          cdpTimeoutMs: 25000,
           body: {
             config: {
+              ...(activeConfig || {}),
               ...preset,
               allowCommands,
               disableSelfMetrics: Boolean(disableMetricsInputEl.checked),
             },
           },
         });
-        renderConfigForm(res);
+        if (isDestroyed) return;
+        isConfigDirty = false;
+        renderConfigForm(res, { force: true });
+        if (latestState) {
+          latestState = { ...latestState, config: res };
+          renderOverviewAndMemory(latestState);
+        }
         const labelKey =
           presetKey === 'proactive'
             ? 'hostPerf.presetProactive'
@@ -27350,70 +27554,116 @@ const HostPerfView = defineComponent({
           tone: 'ok',
         });
       } catch (err) {
-        showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        if (!isDestroyed) {
+          activePreset = prevPreset;
+          presetControl.setProps({ modelValue: activePreset, options: getPresetOptions() });
+          showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        }
+      } finally {
+        isSavingConfig = false;
+        if (!isDestroyed) setConfigSavingUi(false);
       }
     }
 
     async function runFixPreview() {
+      if (isDestroyed || isRunningAction) return;
+      isRunningAction = true;
       try {
         lastFixPreview = await callSidecarApi(`/api/host-perf/fix-preview${buildRepoQuery()}`, {
           method: 'GET',
+          cdpTimeoutMs: 25000,
         });
+        if (isDestroyed) return;
         disarmKillBrowsers();
         renderFixPreviewBody();
         refreshScroll();
       } catch (err) {
-        showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        if (!isDestroyed) {
+          showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        }
+      } finally {
+        isRunningAction = false;
       }
     }
 
     async function runFixApply(confirmKillBrowsers) {
+      if (isDestroyed || isRunningAction) return;
+      isRunningAction = true;
       try {
         lastFixPreview = await callSidecarApi('/api/host-perf/fix-apply', {
           method: 'POST',
+          cdpTimeoutMs: 25000,
           body: {
             repo: workspaceRepo || undefined,
             confirmKillBrowsers: confirmKillBrowsers === true,
           },
         });
+        if (isDestroyed) return;
         renderFixPreviewBody();
         await runLiveSample({ silent: true, isAuto: false, force: true });
+        if (isDestroyed) return;
         showUiToast({
           message: confirmKillBrowsers ? t('hostPerf.fixBrowsersKilled') : t('hostPerf.fixApplied'),
           tone: 'ok',
         });
       } catch (err) {
-        showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        if (!isDestroyed) {
+          showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        }
+      } finally {
+        isRunningAction = false;
       }
     }
 
     async function runCachePreview() {
+      if (isDestroyed || isRunningAction) return;
+      isRunningAction = true;
       try {
-        lastCachePreview = await callSidecarApi('/api/host-perf/cache-preview', { method: 'GET' });
+        lastCachePreview = await callSidecarApi('/api/host-perf/cache-preview', {
+          method: 'GET',
+          cdpTimeoutMs: 25000,
+        });
+        if (isDestroyed) return;
         renderCachePreviewBody();
         refreshScroll();
       } catch (err) {
-        showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        if (!isDestroyed) {
+          showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        }
+      } finally {
+        isRunningAction = false;
       }
     }
 
     async function runLocksPurge() {
+      if (isDestroyed || isRunningAction) return;
+      isRunningAction = true;
       try {
-        const res = await callSidecarApi('/api/host-perf/locks-purge', { method: 'POST', body: {} });
+        const res = await callSidecarApi('/api/host-perf/locks-purge', {
+          method: 'POST',
+          cdpTimeoutMs: 25000,
+          body: {},
+        });
+        if (isDestroyed) return;
         await refreshStateOnly(false);
+        if (isDestroyed) return;
         showUiToast({
           message: t('hostPerf.locksPurged', { count: res?.removed?.length || 0 }),
           tone: 'ok',
         });
       } catch (err) {
-        showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        if (!isDestroyed) {
+          showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        }
+      } finally {
+        isRunningAction = false;
       }
     }
 
     async function handleSaveConfigSubmit() {
-      if (isSavingConfig) return;
+      if (isDestroyed || isSavingConfig) return;
       isSavingConfig = true;
-      patchAttr(saveConfigBtn, 'disabled', true);
+      setConfigSavingUi(true);
       try {
         const allowCommands = allowCmdsInputEl.value
           .split(/\r?\n/)
@@ -27422,16 +27672,24 @@ const HostPerfView = defineComponent({
         const stepsWarn = Number(cfgFields.sessionStepsWarn.inputEl.value);
         const stepsCrit = Number(cfgFields.sessionStepsCritical.inputEl.value);
         const dbWarn = Number(cfgFields.conversationDbWarnMb.inputEl.value);
+        const baseCfg = activeConfig || {};
+        const prevStepsAsk = Number(baseCfg.sessionStepsSubagentAsk);
+        const prevDbCrit = Number(baseCfg.conversationDbCriticalMb);
         const patch = {
+          ...baseCfg,
           testConcurrency: Number(cfgFields.testConcurrency.inputEl.value),
           playwrightWorkers: Number(cfgFields.playwrightWorkers.inputEl.value),
           sessionLowRamGb: Number(cfgFields.sessionLowRamGb.inputEl.value),
           criticalLowRamGb: Number(cfgFields.criticalLowRamGb.inputEl.value),
           sessionStepsWarn: stepsWarn,
           sessionStepsCritical: stepsCrit,
-          sessionStepsSubagentAsk: Math.max(stepsCrit, 2000),
+          sessionStepsSubagentAsk: Number.isFinite(prevStepsAsk) && prevStepsAsk > 0
+            ? Math.max(stepsCrit, prevStepsAsk)
+            : Math.max(stepsCrit, 2000),
           conversationDbWarnMb: dbWarn,
-          conversationDbCriticalMb: Math.max(dbWarn * 2, 100),
+          conversationDbCriticalMb: Number.isFinite(prevDbCrit) && prevDbCrit > 0
+            ? Math.max(dbWarn, prevDbCrit)
+            : Math.max(dbWarn * 2, 100),
           magpieUsageWarnMb: Number(cfgFields.magpieUsageWarnMb.inputEl.value),
           transcriptWarn5Mb: Number(cfgFields.transcriptWarn5Mb.inputEl.value),
           transcriptWarn10Mb: Number(cfgFields.transcriptWarn10Mb.inputEl.value),
@@ -27443,19 +27701,29 @@ const HostPerfView = defineComponent({
         };
         const res = await callSidecarApi('/api/host-perf/config', {
           method: 'POST',
+          cdpTimeoutMs: 25000,
           body: { config: patch },
         });
-        renderConfigForm(res);
+        if (isDestroyed) return;
+        isConfigDirty = false;
+        renderConfigForm(res, { force: true });
+        if (latestState) {
+          latestState = { ...latestState, config: res };
+          renderOverviewAndMemory(latestState);
+        }
         showUiToast({ message: t('hostPerf.configSaved'), tone: 'ok' });
       } catch (err) {
-        showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        if (!isDestroyed) {
+          showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        }
       } finally {
         isSavingConfig = false;
-        patchAttr(saveConfigBtn, 'disabled', false);
+        if (!isDestroyed) setConfigSavingUi(false);
       }
     }
 
     async function handleResetConfigClick() {
+      if (isDestroyed || isSavingConfig) return;
       if (!resetConfigArmed) {
         resetConfigArmed = true;
         patchText(resetConfigBtn, t('hostPerf.btnResetConfirm'));
@@ -27464,38 +27732,59 @@ const HostPerfView = defineComponent({
         return;
       }
       disarmResetConfig();
+      isSavingConfig = true;
+      setConfigSavingUi(true);
       try {
         const res = await callSidecarApi('/api/host-perf/config', {
           method: 'POST',
+          cdpTimeoutMs: 25000,
           body: { reset: true },
         });
-        renderConfigForm(res);
+        if (isDestroyed) return;
+        isConfigDirty = false;
+        renderConfigForm(res, { force: true });
+        if (latestState) {
+          latestState = { ...latestState, config: res };
+          renderOverviewAndMemory(latestState);
+        }
         showUiToast({ message: t('hostPerf.configReset'), tone: 'ok' });
       } catch (err) {
-        showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        if (!isDestroyed) {
+          showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        }
+      } finally {
+        isSavingConfig = false;
+        if (!isDestroyed) setConfigSavingUi(false);
       }
     }
 
     // -----------------------------------------------------------------------
     // Lifecycle & Visibility-Gated Auto-Refresh
     // -----------------------------------------------------------------------
+    let workspaceReadyPromise = Promise.resolve();
     if (typeof window !== 'undefined' && window.sidecar?.getWorkspaceUris) {
-      Promise.resolve(window.sidecar.getWorkspaceUris())
+      workspaceReadyPromise = Promise.resolve(window.sidecar.getWorkspaceUris())
         .then((uris) => {
-          if (Array.isArray(uris) && uris.length > 0) {
+          if (!isDestroyed && Array.isArray(uris) && uris.length > 0) {
             workspaceRepo = String(uris[0] || '');
           }
         })
         .catch(() => {});
-      window.sidecar.onWorkspaceChange?.((next) => {
+      const maybeUnsub = window.sidecar.onWorkspaceChange?.((next) => {
+        if (isDestroyed) return;
         if (Array.isArray(next) && next.length > 0) {
           workspaceRepo = String(next[0] || '');
+          lastFixPreview = null;
+          renderFixPreviewBody();
         }
       });
+      if (typeof maybeUnsub === 'function') {
+        unsubWorkspaceChange = maybeUnsub;
+      }
     }
 
     async function syncAutoRefreshLifecycle() {
-      if (!isTabActivelyVisible()) {
+      if (isDestroyed || !isTabActivelyVisible()) {
         clearAutoRefreshTimer();
         return;
       }
@@ -27504,8 +27793,13 @@ const HostPerfView = defineComponent({
       presetControl.refs?.refreshGlider?.();
       refreshScroll();
 
+      if (!hasLoadedOnce) {
+        await workspaceReadyPromise;
+        if (isDestroyed || !isTabActivelyVisible()) return;
+      }
+
       const data = hasLoadedOnce ? latestState : await refreshStateOnly(false);
-      if (!isTabActivelyVisible()) return;
+      if (isDestroyed || !isTabActivelyVisible()) return;
 
       const capturedAtMs = data?.snapshot?.capturedAt ? Date.parse(data.snapshot.capturedAt) : 0;
       const isStaleOrMissing = !capturedAtMs || Date.now() - capturedAtMs >= AUTO_REFRESH_INTERVAL_MS;
@@ -27526,8 +27820,10 @@ const HostPerfView = defineComponent({
       closeAllInfoBadges();
     };
     const onDocKeydownCloseInfo = (e) => {
-      if (e?.key === 'Escape') {
+      if (e?.key === 'Escape' && openInfoBadge) {
+        const triggerBtn = openInfoBadge.btnEl;
         closeAllInfoBadges();
+        triggerBtn?.focus?.();
       }
     };
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
@@ -27564,11 +27860,21 @@ const HostPerfView = defineComponent({
     void syncAutoRefreshLifecycle();
 
     onCleanup(() => {
+      isDestroyed = true;
       closeAllInfoBadges();
       clearAutoRefreshTimer();
+      clearInlineArmTimers();
       disarmKillBrowsers();
       disarmPurgeKilled();
       disarmResetConfig();
+      if (typeof unsubWorkspaceChange === 'function') {
+        try {
+          unsubWorkspaceChange();
+        } catch {
+          // ignore
+        }
+        unsubWorkspaceChange = null;
+      }
       if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
         document.removeEventListener('click', onDocClickCloseInfo);
@@ -27833,29 +28139,43 @@ const App = defineComponent({
       ]
     );
 
-    let latestHostStateAlert = { tone: 'none', count: 0, reason: '' };
-
     function getActiveConversationSteps(telemetry) {
-      const activeId = telemetryStore.getState().selectedConversationId || telemetry?.selectedConversationId || '';
+      const tState = telemetryStore.getState();
+      const activeId =
+        tState.selectedConversationId ||
+        tState.hostRouteConversationId ||
+        telemetry?.activeConversation?.cascadeId ||
+        '';
       const convs = Array.isArray(telemetry?.conversations) ? telemetry.conversations : [];
       const cur =
         convs.find((c) => c?.id === activeId || c?.cascadeId === activeId) ||
-        telemetry?.currentConversation ||
+        telemetry?.activeConversation ||
         null;
-      return Number(cur?.stepCount ?? cur?.step_count ?? telemetry?.stepCount ?? 0) || 0;
+      return (
+        Number(
+          cur?.stepCount ??
+            cur?.step_count ??
+            telemetry?.activeConversation?.stepCount ??
+            telemetry?.stepCount ??
+            0
+        ) || 0
+      );
     }
 
-    function syncCrossTabHostAlert(overrideHostAlert = null) {
-      if (overrideHostAlert) {
-        latestHostStateAlert = overrideHostAlert;
-      }
+    function syncCrossTabHostAlert() {
+      const hostStateAlert = uiStore.getState().hostStateAlert || {};
       const steps = getActiveConversationSteps(telemetryStore.getState().telemetry);
-      const stepTone = steps >= 1500 ? 'critical' : steps >= 800 ? 'warning' : 'none';
+      const stepsWarn = Number(hostStateAlert.stepsWarn) || 800;
+      const stepsCritical = Math.max(stepsWarn, Number(hostStateAlert.stepsCritical) || 1500);
+      const stepTone = steps >= stepsCritical ? 'critical' : steps >= stepsWarn ? 'warning' : 'none';
       const rank = { none: 0, warning: 1, critical: 2 };
-      const hostTone = latestHostStateAlert?.tone || 'none';
+      const hostTone =
+        hostStateAlert.tone === 'critical' || hostStateAlert.tone === 'warning'
+          ? hostStateAlert.tone
+          : 'none';
       const tone = rank[stepTone] > rank[hostTone] ? stepTone : hostTone;
       const count = Math.max(
-        Number(latestHostStateAlert?.count || 0),
+        Number(hostStateAlert.count || 0),
         stepTone !== 'none' ? 1 : 0
       );
       const title =
@@ -27864,8 +28184,8 @@ const App = defineComponent({
           : stepTone !== 'none' && rank[stepTone] >= rank[hostTone]
             ? t('hostPerf.alertDotSteps', { steps })
             : tone === 'critical'
-              ? t('hostPerf.alertDotCritical', { count })
-              : t('hostPerf.alertDotWarning', { count });
+              ? t('hostPerf.alertDotCritical', { count: Math.max(1, count) })
+              : t('hostPerf.alertDotWarning', { count: Math.max(1, count) });
       const prev = uiStore.getState().hostPerfAlert || {};
       if (prev.tone !== tone || prev.count !== count || prev.title !== title) {
         uiStore.setState({ hostPerfAlert: { tone, count, title } });
@@ -27926,6 +28246,8 @@ const App = defineComponent({
         windowBridge: st.telemetry?.windowBridge,
         hostPlatform: st.telemetry?.hostPlatform,
         selectedConversationId: st.selectedConversationId,
+        hostRouteConversationId: st.hostRouteConversationId,
+        activeCascadeId: st.telemetry?.activeConversation?.cascadeId || '',
         stepCount: getActiveConversationSteps(st.telemetry),
       }),
       () => {
@@ -27935,6 +28257,11 @@ const App = defineComponent({
       }
     );
 
+    const unsubHostStateAlert = uiStore.subscribe(
+      (st) => st.hostStateAlert,
+      () => syncCrossTabHostAlert()
+    );
+
     const unsubHostPerfAlert = uiStore.subscribe(
       (st) => st.hostPerfAlert,
       () => syncNavTabs()
@@ -27942,10 +28269,10 @@ const App = defineComponent({
 
     // One-shot non-blocking read of cached host-perf ledger/SQLite state so the tab dot reflects
     // existing anomalies immediately without running a live host snapshot or background polling.
-    callSidecarApi('/api/host-perf/state?window=10', { method: 'GET' })
+    callSidecarApi('/api/host-perf/state?window=10', { method: 'GET', cdpTimeoutMs: 25000 })
       .then((data) => {
         if (data?.alertSummary) {
-          syncCrossTabHostAlert(data.alertSummary);
+          uiStore.setState({ hostStateAlert: data.alertSummary });
         }
       })
       .catch(() => {});
@@ -27959,6 +28286,7 @@ const App = defineComponent({
     const unsubI18n = i18nStore.subscribe(
       (st) => st.locale,
       () => {
+        syncCrossTabHostAlert();
         syncNavTabs();
         globalBridgeNotice.refs.refreshLabels();
         patchAttr(bannerSlotEl, 'hidden', globalBridgeNotice.el.hasAttribute('hidden'));
@@ -27974,6 +28302,7 @@ const App = defineComponent({
       clearToastTimer();
       unsubUi();
       unsubStepCount();
+      unsubHostStateAlert();
       unsubHostPerfAlert();
       unsubToast();
       unsubI18n();

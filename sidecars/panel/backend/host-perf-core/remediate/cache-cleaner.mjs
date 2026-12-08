@@ -71,6 +71,7 @@ export function detectRunningAntigravityProcesses({
         execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], {
           encoding: 'utf8',
           timeout: 10_000,
+          windowsHide: true,
           stdio: ['ignore', 'pipe', 'ignore'],
         })
       )
@@ -157,6 +158,7 @@ export function probeLockedCacheFiles(
       execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], {
         encoding: 'utf8',
         timeout: 15_000,
+        windowsHide: true,
         stdio: ['ignore', 'pipe', 'ignore'],
       })
     )

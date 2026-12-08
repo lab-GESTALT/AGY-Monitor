@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { round1, toArray, sanitizePath, sanitizeCommandLine } from '../monitor/schema.mjs';
+import { parseJsoncObject } from '../monitor/fs-collector.mjs';
 import { resolveLockDir, purgeStaleLocks } from '../lock/resource-lock.mjs';
 
 const MIB = 1024 * 1024;
@@ -36,14 +37,24 @@ export function ensureWorkspaceVscodeSettings(
   const displayPath = sanitizePath(settingsPath, homeDir);
   let existing = {};
   const existed = fs.existsSync(settingsPath);
+  let prevRaw = '';
   if (existed) {
-    try {
-      existing = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-      if (!existing || typeof existing !== 'object' || Array.isArray(existing)) {
-        existing = {};
+    prevRaw = fs.readFileSync(settingsPath, 'utf8');
+    if (prevRaw.trim().length > 0) {
+      const parsed = parseJsoncObject(prevRaw);
+      if (!parsed.ok) {
+        return {
+          ok: false,
+          step: 'ensure-vscode-settings',
+          path: displayPath,
+          existed,
+          changed: false,
+          dryRun,
+          action: 'invalid-jsonc',
+          error: parsed.error || 'Unable to parse existing .vscode/settings.json',
+        };
       }
-    } catch {
-      existing = {};
+      existing = parsed.value;
     }
   }
 
@@ -57,15 +68,15 @@ export function ensureWorkspaceVscodeSettings(
       ...(existing['search.exclude'] || {}),
       ...RECOMMENDED_VSCODE_SETTINGS['search.exclude'],
     },
-    'workbench.reduceMotion': existing['workbench.reduceMotion'] || RECOMMENDED_VSCODE_SETTINGS['workbench.reduceMotion'],
+    'workbench.reduceMotion': RECOMMENDED_VSCODE_SETTINGS['workbench.reduceMotion'],
     'terminal.integrated.gpuAcceleration':
       existing['terminal.integrated.gpuAcceleration'] ||
       RECOMMENDED_VSCODE_SETTINGS['terminal.integrated.gpuAcceleration'],
   };
 
   const nextJson = `${JSON.stringify(merged, null, 2)}\n`;
-  const prevJson = existed ? fs.readFileSync(settingsPath, 'utf8').replace(/\r\n/g, '\n') : '';
-  const changed = prevJson !== nextJson;
+  const prevNormalized = existed ? `${JSON.stringify(existing, null, 2)}\n` : '';
+  const changed = !existed || prevNormalized !== nextJson;
 
   if (changed && !dryRun) {
     fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
@@ -73,6 +84,7 @@ export function ensureWorkspaceVscodeSettings(
   }
 
   return {
+    ok: true,
     step: 'ensure-vscode-settings',
     path: displayPath,
     existed,
@@ -161,6 +173,7 @@ export function reapOrphanHeadlessBrowsers({
       execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], {
         encoding: 'utf8',
         timeout: 10_000,
+        windowsHide: true,
         stdio: ['ignore', 'pipe', 'ignore'],
       })
     )
@@ -217,6 +230,7 @@ export function reapOrphanHeadlessBrowsers({
       execFileSync('taskkill', ['/F', '/T', '/PID', String(proc.pid)], {
         stdio: 'ignore',
         timeout: 8000,
+        windowsHide: true,
       });
       terminated.push(proc.pid);
     } catch {
@@ -269,6 +283,7 @@ export function collectHostManualDiagnostics({
       execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], {
         encoding: 'utf8',
         timeout: 10_000,
+        windowsHide: true,
         stdio: ['ignore', 'pipe', 'ignore'],
       })
     )

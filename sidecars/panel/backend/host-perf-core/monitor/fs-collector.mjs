@@ -136,6 +136,92 @@ export function collectOrcaTelemetry(homeDir = os.homedir()) {
   }
 }
 
+const MAGPIE_PRESET_RE = /^(?:\uFEFF)?preset[ \t]*:[ \t]*(['"]?)([a-zA-Z0-9_-]+)\1(?=[ \t]*(?:#.*)?(?:\r?$))/m;
+
+export function parseJsoncObject(raw) {
+  const input = String(raw ?? '').replace(/^\uFEFF/, '');
+  let stripped = '';
+  let inString = false;
+  let escape = false;
+  let i = 0;
+  while (i < input.length) {
+    const ch = input[i];
+    const next = input[i + 1];
+    if (inString) {
+      stripped += ch;
+      if (escape) {
+        escape = false;
+      } else if (ch === '\\') {
+        escape = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      stripped += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < input.length && input[i] !== '\n' && input[i] !== '\r') i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < input.length && !(input[i] === '*' && input[i + 1] === '/')) i += 1;
+      i += 2;
+      continue;
+    }
+    stripped += ch;
+    i += 1;
+  }
+
+  let cleaned = '';
+  inString = false;
+  escape = false;
+  for (let j = 0; j < stripped.length; j += 1) {
+    const ch = stripped[j];
+    if (inString) {
+      cleaned += ch;
+      if (escape) {
+        escape = false;
+      } else if (ch === '\\') {
+        escape = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      cleaned += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let k = j + 1;
+      while (k < stripped.length && /\s/.test(stripped[k])) k += 1;
+      if (stripped[k] === '}' || stripped[k] === ']') {
+        continue;
+      }
+    }
+    cleaned += ch;
+  }
+
+  try {
+    const parsed = JSON.parse(cleaned);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, error: 'Root JSONC value is not an object' };
+    }
+    return { ok: true, value: parsed };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 export function collectMagpieTelemetry(homeDir = os.homedir()) {
   const magpieDir = path.join(homeDir, '.config', 'magpie');
   if (!fs.existsSync(magpieDir)) {
@@ -152,8 +238,8 @@ export function collectMagpieTelemetry(homeDir = os.homedir()) {
   if (fs.existsSync(pluginsYml)) {
     try {
       const content = fs.readFileSync(pluginsYml, 'utf8');
-      const match = /^\s*preset\s*:\s*([a-zA-Z0-9_-]+)/m.exec(content);
-      if (match) preset = match[1];
+      const match = MAGPIE_PRESET_RE.exec(content);
+      if (match) preset = match[2];
     } catch {
       preset = null;
     }
@@ -273,7 +359,18 @@ function inspectWorkspaceDir(dir, homeDir) {
   }
 
   try {
-    const cfg = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+    const parsed = parseJsoncObject(fs.readFileSync(settingsPath, 'utf8'));
+    if (!parsed.ok) {
+      return {
+        path: displayPath,
+        exists: true,
+        configured: false,
+        watcherRules: 0,
+        isParentWithoutGit,
+        childRepos: childRepos.slice(0, 5),
+      };
+    }
+    const cfg = parsed.value;
     const w = cfg?.['files.watcherExclude'] || {};
     const configured = Boolean(
       w['**/node_modules/**'] && w['**/.git/objects/**'] && cfg?.['workbench.reduceMotion'] === 'on'

@@ -20,7 +20,7 @@ export function collectGpuTelemetry({ execFileSync = nodeExecFileSync } = {}) {
           '--query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw',
           '--format=csv,noheader,nounits',
         ],
-        { encoding: 'utf8', timeout: 4000, stdio: ['ignore', 'pipe', 'ignore'] }
+        { encoding: 'utf8', timeout: 4000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
       )
     ).trim();
     if (!out) return null;
@@ -139,6 +139,7 @@ export function collectWindowsProcessTelemetry(
     execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript], {
       encoding: 'utf8',
       timeout: (safeSample + 15) * 1000,
+      windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
   );

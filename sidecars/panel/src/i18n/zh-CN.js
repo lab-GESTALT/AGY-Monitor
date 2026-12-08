@@ -5,6 +5,7 @@
 
 export const I18N_MESSAGES_ZH_CN = Object.freeze({
   // Top Navigation
+  'nav.mainAria': '主功能视图分割导航',
   'nav.overview': '实时监控',
   'nav.consumption': '用量统计',
   'nav.hostPerf': '宿主机性能',
@@ -740,4 +741,18 @@ export const I18N_MESSAGES_ZH_CN = Object.freeze({
   'hostPerf.info.guard.how': '写入共享 config.json，供 host-perf-guard 插件的 PreToolUse / PreInvocation 热路径钩子即时读取并应用。',
   'hostPerf.info.guard.why': '相比卡顿后补救，在源头自动限流 node --test/playwright/vitest/jest 并发、拦截 SwiftShader/CPU libx265、纳入 swarm/workflow 门禁、检查跨宿主重锁，并在 800 步 / 50 MB .db 时提醒交接开新会话，能从根本上阻断整机冻结。',
   'hostPerf.info.guard.safety': '热路径零外部依赖且严格 fail-open（任何读写异常自动放行，绝不卡死正常会话），随时可一键恢复默认阈值。',
+  'hostPerf.vramUnavailable': '显存 --',
+  'hostPerf.lockBadgeStale': '陈旧',
+  'hostPerf.lockBadgeActive': '活跃',
+  'hostPerf.lockHostPrefix': '宿主',
+  'hostPerf.lockReasonPrefix': '原因',
+  'hostPerf.workerBadgeKilled': '已终止',
+  'hostPerf.workerBadgeOrphan': '孤儿',
+  'hostPerf.workerBadgeIdle': '闲置',
+  'hostPerf.spendBudgetPass': '达标',
+  'hostPerf.spendBudgetOver': '超预算',
+  'hostPerf.spendHooksSummary': '调用 {calls} 次 | p50 {p50}ms | p95 {p95}ms | p99 {p99}ms | 预算 {budget}',
+  'hostPerf.spendCurveMeta': '{kbPerTurn} KB/轮 · {mib} MiB · 子代理 {subs}',
+  'hostPerf.workerSampleMeta': '{mb} MB · {steps} 步 · {hours}h',
+  'hostPerf.remoteReadonlyNotice': '当前连接到远程 SSH 端点，宿主机性能变更操作仅限本地主机。',
 });

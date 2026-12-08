@@ -6,8 +6,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import {
+  buildHandoffSummary,
   createHostPerfController,
   resolveHostPerfDataDir,
+  switchMagpiePresetEssentials,
 } from '../backend/host-perf-actions.mjs';
 import { dispatchBridgeApiRequest } from '../backend/api-actions.mjs';
 import { SCHEMA_VERSION } from '../backend/host-perf-core/monitor/schema.mjs';
@@ -579,6 +581,165 @@ test('create_fresh_conversation builds sanitized handoffPrompt, getStatePayload 
     // Local-lag remediation copy never mis-recommends /compact to free Renderer RAM
     assert.match(I18N_MESSAGES_ZH_CN['hostPerf.f.antigravity-renderer-ram-bloat.action'], /交接开新会话/);
     assert.match(I18N_MESSAGES_EN_US['hostPerf.f.antigravity-renderer-ram-bloat.action'], /Handoff New Session/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('pstack hardening: JSON-array workspace_uris, UTF-8 tail slicing, CRLF Magpie YAML, 409 mutex, SSH guard, and UI/CSS invariants', async () => {
+  const dir = makeTempDir();
+  try {
+    const fakeHome = path.join(dir, 'home-secret-pstack');
+    const agyDir = path.join(fakeHome, '.gemini', 'antigravity');
+    const convId = 'eeeeeeee-1111-4222-8333-444444444444';
+    const killedId = 'ffffffff-1111-4222-8333-444444444444';
+    const rootId = '11111111-2222-4333-8444-555555555555';
+    const txDir = path.join(agyDir, 'brain', convId, '.system_generated', 'logs');
+    fs.mkdirSync(txDir, { recursive: true });
+
+    // Create > 65 KiB transcript with multi-byte UTF-8 Chinese characters across the tail boundary
+    const padLine = `${JSON.stringify({ type: 'ASSISTANT', content: '中文填充数据'.repeat(120) })}\n`;
+    const bigPrefix = padLine.repeat(60);
+    const tailUserLine = `${JSON.stringify({ type: 'USER_INPUT', content: `检查 ${fakeHome}\\secret-proj 的进度` })}\n`;
+    fs.writeFileSync(path.join(txDir, 'transcript.jsonl'), bigPrefix + tailUserLine, 'utf8');
+
+    const req = createRequire(import.meta.url);
+    const { DatabaseSync } = req('node:sqlite');
+    const summaryDbPath = path.join(agyDir, 'conversation_summaries.db');
+    const db = new DatabaseSync(summaryDbPath);
+    db.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        title TEXT,
+        status TEXT,
+        source INTEGER,
+        parent_conversation_id TEXT,
+        nesting_depth INTEGER,
+        agent_name TEXT,
+        not_fully_idle INTEGER,
+        killed INTEGER,
+        step_count INTEGER,
+        last_modified_time TEXT,
+        workspace_uris TEXT
+      )
+    `);
+    const wsUri = `file:///${path.join(fakeHome, 'my-workspace').replace(/\\/g, '/')}`;
+    const ins = db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    ins.run(convId, `Task in ${fakeHome}\\repo`, 'CASCADE_RUN_STATUS_IDLE', 1, '', 0, '', 0, 0, 910, '2026-12-08T12:00:00.000Z', JSON.stringify([wsUri]));
+    ins.run(rootId, 'Root', 'CASCADE_RUN_STATUS_IDLE', 1, '', 0, '', 0, 0, 10, '2026-12-08T12:00:00.000Z', '');
+    ins.run(killedId, 'Killed Child', 'CASCADE_RUN_STATUS_IDLE', 16, rootId, 1, 'self', 0, 1, 20, '2026-12-06T12:00:00.000Z', '');
+    db.close();
+
+    // 1. buildHandoffSummary parses JSON-array workspace_uris and sanitizes homeDir in workspace, title & goals
+    const handoff = buildHandoffSummary({ homeDir: fakeHome, conversationId: convId });
+    assert.equal(handoff.sourceMetrics.workspace, '~/my-workspace');
+    assert.equal(handoff.handoffPrompt.includes(fakeHome), false);
+    assert.match(handoff.handoffPrompt, /~\/my-workspace/);
+    assert.match(handoff.handoffPrompt, /检查 ~[\\/]secret-proj 的进度/);
+
+    // 2. switchMagpiePresetEssentials ignores empty CRLF preset & nested keys, updates quoted top-level preset
+    const magpieDir = path.join(fakeHome, '.config', 'magpie');
+    fs.mkdirSync(magpieDir, { recursive: true });
+    const ymlPath = path.join(magpieDir, 'plugins.yml');
+    fs.writeFileSync(ymlPath, 'preset:\r\n  nested: foo\r\nservers:\r\n  preset: all\r\n', 'utf8');
+    const noMatch = switchMagpiePresetEssentials(fakeHome);
+    assert.equal(noMatch.changed, false);
+    assert.equal(noMatch.action, 'no-preset-key');
+
+    fs.writeFileSync(ymlPath, 'preset: "all" # comment\r\nservers:\r\n  preset: all\r\n', 'utf8');
+    const switched = switchMagpiePresetEssentials(fakeHome);
+    assert.equal(switched.changed, true);
+    assert.equal(switched.previousPreset, 'all');
+    const ymlAfter = fs.readFileSync(ymlPath, 'utf8');
+    assert.match(ymlAfter, /^preset: "essentials" # comment/m);
+
+    // 3. Remote SSH endpoint blocks mutating POSTs (400) while allowing GET state with meta.isRemoteEndpoint=true
+    let releaseFirstDelete;
+    let deleteCallNum = 0;
+    const controller = createHostPerfController({
+      homeDir: fakeHome,
+      dataDir: path.join(fakeHome, 'data'),
+      lockDir: path.join(fakeHome, 'locks'),
+      repoRoot: dir,
+      collectHostSnapshot: () => makeFakeSnapshot(10240),
+      callConversationService: async (method) => {
+        if (method === 'DeleteConversation') {
+          deleteCallNum += 1;
+          if (deleteCallNum === 1) {
+            await new Promise((resolve) => {
+              releaseFirstDelete = resolve;
+            });
+          }
+          throw new Error('simulated RPC error');
+        }
+        return { conversation: { id: 'new-1' } };
+      },
+    });
+
+    const remoteState = await dispatchBridgeApiRequest(
+      '/api/host-perf/state',
+      'GET',
+      {},
+      { hostPerfController: controller, endpointId: 'ssh:prod' }
+    );
+    assert.equal(remoteState.status, 200);
+    assert.equal(JSON.parse(remoteState.body).meta.isRemoteEndpoint, true);
+
+    const remotePost = await dispatchBridgeApiRequest(
+      '/api/host-perf/action',
+      'POST',
+      { kind: 'quick_release' },
+      { hostPerfController: controller, endpointId: 'ssh:prod' }
+    );
+    assert.equal(remotePost.status, 400);
+    assert.equal(JSON.parse(remotePost.body).ok, false);
+
+    // 4. Concurrent destructive mutations return HTTP 409; all-failed purge returns HTTP 500 ok:false
+    const p1 = dispatchBridgeApiRequest(
+      '/api/host-perf/action',
+      'POST',
+      { kind: 'purge_killed_subagents', confirm: true },
+      { hostPerfController: controller }
+    );
+    // Allow p1 to acquire mutex and enter DeleteConversation
+    await new Promise((r) => setTimeout(r, 15));
+    const p2 = await dispatchBridgeApiRequest(
+      '/api/host-perf/action',
+      'POST',
+      { kind: 'purge_killed_subagents', confirm: true },
+      { hostPerfController: controller }
+    );
+    assert.equal(p2.status, 409);
+    releaseFirstDelete();
+    const res1 = await p1;
+    assert.equal(res1.status, 500);
+    const body1 = JSON.parse(res1.body);
+    assert.equal(body1.ok, false);
+    assert.equal(body1.failedCount, 1);
+
+    // 5. Static UI/CSS/i18n invariants
+    const viewSrc = fs.readFileSync(path.join(PANEL_DIR, 'src', 'views', 'HostPerfView.js'), 'utf8');
+    assert.equal(viewSrc.includes('GWCtlSrv'), false, 'HostPerfView must use GlassWire, never GWCtlSrv');
+    assert.match(viewSrc, /Stop-Service -Name GlassWire/);
+    assert.equal(viewSrc.includes('setInterval('), false, 'HostPerfView must never use setInterval');
+    assert.equal(
+      viewSrc.includes('uiStore.setState({ hostPerfAlert:'),
+      false,
+      'HostPerfView must write hostStateAlert, leaving hostPerfAlert exclusively to App.js'
+    );
+    assert.match(viewSrc, /hostStateAlert/);
+
+    const cssSrc = fs.readFileSync(path.join(PANEL_DIR, 'src', 'styles', 'views-host-perf.css'), 'utf8');
+    assert.equal(/font-size\s*:\s*\d+(?:\.\d+)?px/i.test(cssSrc), false, 'No hardcoded px font-size in views-host-perf.css');
+    assert.match(cssSrc, /@container agy-panel \(max-width:\s*420px\)/);
+    assert.match(cssSrc, /--hp-pop-x/);
+    assert.match(cssSrc, /\.wm-popover-panel \.host-perf-info-popover/);
+    assert.match(cssSrc, /\[data-ui-theme="liquid-glass"\] \.status-tag\.state-danger/);
+    assert.match(cssSrc, /\.is-armed:hover:not\(:disabled\)/);
+
+    const zhKeys = Object.keys(I18N_MESSAGES_ZH_CN).sort();
+    const enKeys = Object.keys(I18N_MESSAGES_EN_US).sort();
+    assert.deepEqual(zhKeys, enKeys, 'zh-CN and en-US must have 100% key parity');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

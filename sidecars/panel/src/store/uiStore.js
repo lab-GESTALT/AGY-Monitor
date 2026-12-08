@@ -62,6 +62,7 @@ export const uiStore = createReactiveStore({
   stepsViewMode: loadInitialStepsViewMode(), // 'table' | 'dots' | 'curve'
   selectedAgentScope: 'all', // 'all' | 'main' | <subagent cascadeId>
   ctxInspectorAgentId: 'main', // 'main' | 'auto' | <subagent cascadeId>
+  hostStateAlert: { tone: 'none', count: 0, reason: '', stepsWarn: 800, stepsCritical: 1500 },
   hostPerfAlert: { tone: 'none', count: 0, title: '' },
   toast: null, // { id, message, detail, actionLabel, onAction, tone, durationMs }
 });

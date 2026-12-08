@@ -271,7 +271,6 @@ export async function callSidecarApi(path, { method = 'GET', body, abortKey = ''
       // 但若端点已切换（例如本地 <-> SSH），绝不将旧端点请求重放至新端点
       const latestBridge = getWindowBridgeConfig() || initialBridge;
       ensureEndpointUnchanged(latestBridge);
-      latestBridge.transportMode = 'http';
       return execHttpOnce(latestBridge);
     }
   };

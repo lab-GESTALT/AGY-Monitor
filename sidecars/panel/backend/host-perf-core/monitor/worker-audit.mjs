@@ -82,6 +82,104 @@ function measureSubagentDiskBytes(id, brainDir, convDir) {
   return { bytes, diskMb: round1(bytes / MIB), hasBrain, hasConv };
 }
 
+function isSqliteHeaderReady(dbPath) {
+  try {
+    const st = fs.statSync(dbPath);
+    if (!st.isFile() || st.size < 100) return false;
+    const fd = fs.openSync(dbPath, 'r');
+    try {
+      const hdr = Buffer.alloc(16);
+      const read = fs.readSync(fd, hdr, 0, 16, 0);
+      return read === 16 && hdr.toString('ascii') === 'SQLite format 3\0';
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+function readVarint(buf, state, end) {
+  let result = 0n;
+  let shift = 0n;
+  while (state.off < end && shift < 64n) {
+    const byte = buf[state.off];
+    state.off += 1;
+    result |= BigInt(byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) return result;
+    shift += 7n;
+  }
+  return result;
+}
+
+function skipWireField(buf, state, wireType, end) {
+  if (wireType === 0) {
+    readVarint(buf, state, end);
+  } else if (wireType === 1) {
+    state.off = Math.min(end, state.off + 8);
+  } else if (wireType === 2) {
+    const len = Number(readVarint(buf, state, end));
+    state.off = Math.min(end, state.off + Math.max(0, len));
+  } else if (wireType === 5) {
+    state.off = Math.min(end, state.off + 4);
+  } else {
+    state.off = end;
+  }
+}
+
+export function isRawSummaryArchived(rawBlob) {
+  if (!rawBlob) return false;
+  const buf =
+    Buffer.isBuffer(rawBlob)
+      ? rawBlob
+      : rawBlob instanceof Uint8Array
+        ? Buffer.from(rawBlob.buffer, rawBlob.byteOffset, rawBlob.byteLength)
+        : null;
+  if (!buf || buf.length === 0) return false;
+  const state = { off: 0 };
+  const end = buf.length;
+  try {
+    while (state.off < end) {
+      const tag = Number(BigInt.asUintN(32, readVarint(buf, state, end)));
+      const fn = tag >>> 3;
+      const wt = tag & 7;
+      if (fn === 0) break;
+      if (fn === 15 && wt === 2) {
+        const len = Number(readVarint(buf, state, end));
+        const annEnd = Math.min(end, state.off + Math.max(0, len));
+        while (state.off < annEnd) {
+          const aTag = Number(BigInt.asUintN(32, readVarint(buf, state, annEnd)));
+          const aFn = aTag >>> 3;
+          const aWt = aTag & 7;
+          if (aFn === 0) break;
+          if (aFn === 4 && aWt === 0) {
+            if (readVarint(buf, state, annEnd) !== 0n) return true;
+          } else {
+            skipWireField(buf, state, aWt, annEnd);
+          }
+        }
+        state.off = annEnd;
+      } else {
+        skipWireField(buf, state, wt, end);
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function isPbtxtArchived(annotationsDir, id) {
+  try {
+    const p = path.join(annotationsDir, `${id}.pbtxt`);
+    if (!fs.existsSync(p)) return false;
+    const raw = fs.readFileSync(p, 'utf8');
+    return /^\s*archived\s*:\s*true\b/m.test(raw);
+  } catch {
+    return false;
+  }
+}
+
 function parseIsoMs(raw) {
   if (!raw) return 0;
   if (typeof raw === 'number' && Number.isFinite(raw)) {
@@ -101,6 +199,7 @@ export function collectSubagentResidue({
   const dbPath = path.join(agyDir, 'conversation_summaries.db');
   const brainDir = path.join(agyDir, 'brain');
   const convDir = path.join(agyDir, 'conversations');
+  const annotationsDir = path.join(agyDir, 'annotations');
   const swarmEventsDir = path.join(agyDir, 'sidecar_data', 'swarm', 'swarm_board', 'events');
 
   const swarmStats = measureDirBytesBounded(swarmEventsDir, 2, 5000);
@@ -125,7 +224,7 @@ export function collectSubagentResidue({
     samples: [],
   };
 
-  if (!fs.existsSync(dbPath)) {
+  if (!fs.existsSync(dbPath) || (!sqliteModule && !isSqliteHeaderReady(dbPath))) {
     return empty;
   }
 
@@ -136,32 +235,72 @@ export function collectSubagentResidue({
 
   let rows = [];
   let db = null;
-  try {
-    db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
-    rows = db
-      .prepare(
-        `SELECT
-           conversation_id,
-           title,
-           status,
-           source,
-           parent_conversation_id,
-           nesting_depth,
-           agent_name,
-           not_fully_idle,
-           killed,
-           step_count,
-           last_modified_time
-         FROM conversation_summaries`
-      )
-      .all();
-  } catch {
-    return empty;
-  } finally {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      db?.close?.();
-    } catch {
-      // ignore close error
+      db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+      try {
+        db.exec?.('PRAGMA busy_timeout = 1000');
+      } catch {
+        // ignore if mock DatabaseSync has no exec
+      }
+      try {
+        rows = db
+          .prepare(
+            `SELECT
+               conversation_id,
+               title,
+               status,
+               source,
+               parent_conversation_id,
+               nesting_depth,
+               agent_name,
+               not_fully_idle,
+               killed,
+               step_count,
+               last_modified_time,
+               raw_summary
+             FROM conversation_summaries`
+          )
+          .all();
+      } catch {
+        rows = db
+          .prepare(
+            `SELECT
+               conversation_id,
+               title,
+               status,
+               source,
+               parent_conversation_id,
+               nesting_depth,
+               agent_name,
+               not_fully_idle,
+               killed,
+               step_count,
+               last_modified_time
+             FROM conversation_summaries`
+          )
+          .all();
+      }
+      break;
+    } catch (err) {
+      const msg = String(err?.message || '');
+      if (attempt === 0 && /locked|busy/i.test(msg)) {
+        try {
+          db?.close?.();
+        } catch {
+          // ignore
+        }
+        db = null;
+        continue;
+      }
+      return empty;
+    } finally {
+      try {
+        db?.close?.();
+      } catch {
+        // ignore close error
+      }
+      db = null;
     }
   }
 
@@ -222,6 +361,9 @@ export function collectSubagentResidue({
         parentExists,
       });
     } else if (ageHours >= staleHours || !parentExists) {
+      if (isRawSummaryArchived(r?.raw_summary) || isPbtxtArchived(annotationsDir, id)) {
+        continue;
+      }
       const disk = measureSubagentDiskBytes(id, brainDir, convDir);
       staleIdleBytes += disk.bytes;
       staleIdleEntries.push({

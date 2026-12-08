@@ -141,6 +141,8 @@ export function saveGuardConfig(patch, customDeps = {}) {
 
   const mkdirSync = customDeps.mkdirSync || fs.mkdirSync;
   const writeFileSync = customDeps.writeFileSync || fs.writeFileSync;
+  const readFileSync = customDeps.readFileSync || fs.readFileSync;
+  const renameSync = customDeps.renameSync || fs.renameSync;
   const rmSync = customDeps.rmSync || fs.rmSync;
   const existsSync = customDeps.existsSync || fs.existsSync;
 
@@ -151,12 +153,34 @@ export function saveGuardConfig(patch, customDeps = {}) {
     return { ok: true, reset: true, configPath, config: DEFAULT_GUARD_CONFIG };
   }
 
-  const normalized = normalizeGuardConfig(patch);
+  let base = {};
+  if (customDeps.replace !== true && existsSync(configPath)) {
+    try {
+      const existingRaw = readFileSync(configPath, 'utf8');
+      const existingParsed = JSON.parse(String(existingRaw).replace(/^\uFEFF/, ''));
+      if (existingParsed && typeof existingParsed === 'object' && !Array.isArray(existingParsed)) {
+        base = existingParsed;
+      }
+    } catch {
+      base = {};
+    }
+  }
+
+  const mergedInput =
+    patch && typeof patch === 'object' && !Array.isArray(patch) ? { ...base, ...patch } : base;
+  const normalized = normalizeGuardConfig(mergedInput);
   const plain = {
     ...normalized,
     allowCommands: [...normalized.allowCommands],
   };
+  const serialized = `${JSON.stringify(plain, null, 2)}\n`;
   mkdirSync(path.dirname(configPath), { recursive: true });
-  writeFileSync(configPath, `${JSON.stringify(plain, null, 2)}\n`, 'utf8');
+  const tmpPath = `${configPath}.${process.pid}.tmp`;
+  if (typeof renameSync === 'function' && !customDeps.writeFileSync) {
+    writeFileSync(tmpPath, serialized, 'utf8');
+    renameSync(tmpPath, configPath);
+  } else {
+    writeFileSync(configPath, serialized, 'utf8');
+  }
   return { ok: true, reset: false, configPath, config: normalized };
 }

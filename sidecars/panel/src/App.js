@@ -249,29 +249,43 @@ export const App = defineComponent({
       ]
     );
 
-    let latestHostStateAlert = { tone: 'none', count: 0, reason: '' };
-
     function getActiveConversationSteps(telemetry) {
-      const activeId = telemetryStore.getState().selectedConversationId || telemetry?.selectedConversationId || '';
+      const tState = telemetryStore.getState();
+      const activeId =
+        tState.selectedConversationId ||
+        tState.hostRouteConversationId ||
+        telemetry?.activeConversation?.cascadeId ||
+        '';
       const convs = Array.isArray(telemetry?.conversations) ? telemetry.conversations : [];
       const cur =
         convs.find((c) => c?.id === activeId || c?.cascadeId === activeId) ||
-        telemetry?.currentConversation ||
+        telemetry?.activeConversation ||
         null;
-      return Number(cur?.stepCount ?? cur?.step_count ?? telemetry?.stepCount ?? 0) || 0;
+      return (
+        Number(
+          cur?.stepCount ??
+            cur?.step_count ??
+            telemetry?.activeConversation?.stepCount ??
+            telemetry?.stepCount ??
+            0
+        ) || 0
+      );
     }
 
-    function syncCrossTabHostAlert(overrideHostAlert = null) {
-      if (overrideHostAlert) {
-        latestHostStateAlert = overrideHostAlert;
-      }
+    function syncCrossTabHostAlert() {
+      const hostStateAlert = uiStore.getState().hostStateAlert || {};
       const steps = getActiveConversationSteps(telemetryStore.getState().telemetry);
-      const stepTone = steps >= 1500 ? 'critical' : steps >= 800 ? 'warning' : 'none';
+      const stepsWarn = Number(hostStateAlert.stepsWarn) || 800;
+      const stepsCritical = Math.max(stepsWarn, Number(hostStateAlert.stepsCritical) || 1500);
+      const stepTone = steps >= stepsCritical ? 'critical' : steps >= stepsWarn ? 'warning' : 'none';
       const rank = { none: 0, warning: 1, critical: 2 };
-      const hostTone = latestHostStateAlert?.tone || 'none';
+      const hostTone =
+        hostStateAlert.tone === 'critical' || hostStateAlert.tone === 'warning'
+          ? hostStateAlert.tone
+          : 'none';
       const tone = rank[stepTone] > rank[hostTone] ? stepTone : hostTone;
       const count = Math.max(
-        Number(latestHostStateAlert?.count || 0),
+        Number(hostStateAlert.count || 0),
         stepTone !== 'none' ? 1 : 0
       );
       const title =
@@ -280,8 +294,8 @@ export const App = defineComponent({
           : stepTone !== 'none' && rank[stepTone] >= rank[hostTone]
             ? t('hostPerf.alertDotSteps', { steps })
             : tone === 'critical'
-              ? t('hostPerf.alertDotCritical', { count })
-              : t('hostPerf.alertDotWarning', { count });
+              ? t('hostPerf.alertDotCritical', { count: Math.max(1, count) })
+              : t('hostPerf.alertDotWarning', { count: Math.max(1, count) });
       const prev = uiStore.getState().hostPerfAlert || {};
       if (prev.tone !== tone || prev.count !== count || prev.title !== title) {
         uiStore.setState({ hostPerfAlert: { tone, count, title } });
@@ -342,6 +356,8 @@ export const App = defineComponent({
         windowBridge: st.telemetry?.windowBridge,
         hostPlatform: st.telemetry?.hostPlatform,
         selectedConversationId: st.selectedConversationId,
+        hostRouteConversationId: st.hostRouteConversationId,
+        activeCascadeId: st.telemetry?.activeConversation?.cascadeId || '',
         stepCount: getActiveConversationSteps(st.telemetry),
       }),
       () => {
@@ -351,6 +367,11 @@ export const App = defineComponent({
       }
     );
 
+    const unsubHostStateAlert = uiStore.subscribe(
+      (st) => st.hostStateAlert,
+      () => syncCrossTabHostAlert()
+    );
+
     const unsubHostPerfAlert = uiStore.subscribe(
       (st) => st.hostPerfAlert,
       () => syncNavTabs()
@@ -358,10 +379,10 @@ export const App = defineComponent({
 
     // One-shot non-blocking read of cached host-perf ledger/SQLite state so the tab dot reflects
     // existing anomalies immediately without running a live host snapshot or background polling.
-    callSidecarApi('/api/host-perf/state?window=10', { method: 'GET' })
+    callSidecarApi('/api/host-perf/state?window=10', { method: 'GET', cdpTimeoutMs: 25000 })
       .then((data) => {
         if (data?.alertSummary) {
-          syncCrossTabHostAlert(data.alertSummary);
+          uiStore.setState({ hostStateAlert: data.alertSummary });
         }
       })
       .catch(() => {});
@@ -375,6 +396,7 @@ export const App = defineComponent({
     const unsubI18n = i18nStore.subscribe(
       (st) => st.locale,
       () => {
+        syncCrossTabHostAlert();
         syncNavTabs();
         globalBridgeNotice.refs.refreshLabels();
         patchAttr(bannerSlotEl, 'hidden', globalBridgeNotice.el.hasAttribute('hidden'));
@@ -390,6 +412,7 @@ export const App = defineComponent({
       clearToastTimer();
       unsubUi();
       unsubStepCount();
+      unsubHostStateAlert();
       unsubHostPerfAlert();
       unsubToast();
       unsubI18n();

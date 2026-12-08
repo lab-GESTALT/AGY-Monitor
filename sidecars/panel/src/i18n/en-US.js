@@ -5,6 +5,7 @@
 
 export const I18N_MESSAGES_EN_US = Object.freeze({
   // Top Navigation
+  'nav.mainAria': 'Primary monitor views',
   'nav.overview': 'Live',
   'nav.consumption': 'Usage',
   'nav.hostPerf': 'Host Perf',
@@ -740,4 +741,18 @@ export const I18N_MESSAGES_EN_US = Object.freeze({
   'hostPerf.info.guard.how': 'Writes shared config.json consumed live by host-perf-guard PreToolUse and PreInvocation lifecycle hooks.',
   'hostPerf.info.guard.why': 'Capping node --test/playwright/vitest/jest concurrency, blocking SwiftShader/CPU libx265, gating swarm/workflow fan-out, checking cross-host locks, and prompting fresh handoff at 800 steps / 50 MB .db stops freezes before they occur.',
   'hostPerf.info.guard.safety': 'Zero-dependency hot path with strict fail-open semantics (any I/O error allows execution cleanly) and one-click reset to defaults.',
+  'hostPerf.vramUnavailable': 'VRAM --',
+  'hostPerf.lockBadgeStale': 'STALE',
+  'hostPerf.lockBadgeActive': 'ACTIVE',
+  'hostPerf.lockHostPrefix': 'host',
+  'hostPerf.lockReasonPrefix': 'reason',
+  'hostPerf.workerBadgeKilled': 'KILLED',
+  'hostPerf.workerBadgeOrphan': 'ORPHAN',
+  'hostPerf.workerBadgeIdle': 'IDLE',
+  'hostPerf.spendBudgetPass': 'PASS',
+  'hostPerf.spendBudgetOver': 'OVER',
+  'hostPerf.spendHooksSummary': 'calls={calls} | p50={p50}ms | p95={p95}ms | p99={p99}ms | budget={budget}',
+  'hostPerf.spendCurveMeta': '{kbPerTurn} KB/turn · {mib} MiB · sub={subs}',
+  'hostPerf.workerSampleMeta': '{mb} MB · {steps} steps · {hours}h',
+  'hostPerf.remoteReadonlyNotice': 'Connected to a remote SSH endpoint; host remediation mutations are local-only.',
 });
