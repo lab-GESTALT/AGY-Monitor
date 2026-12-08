@@ -142,4 +142,9 @@ export const SVG_ICON_DEFS = Object.freeze({
     { tag: 'path', attrs: { d: 'M8 2.2l5 2v3.7c0 3.3-2.1 5.4-5 6.3-2.9-.9-5-3-5-6.3V4.2l5-2z' } },
     { tag: 'path', attrs: { d: 'M5.8 8.2l1.5 1.5 3-3' } },
   ],
+  info: [
+    { tag: 'circle', attrs: { cx: '8', cy: '8', r: '6' } },
+    { tag: 'path', attrs: { d: 'M8 7.4v3.4' } },
+    { tag: 'circle', attrs: { cx: '8', cy: '5.1', r: '0.65', fill: 'currentColor', stroke: 'none' } },
+  ],
 });

@@ -57,6 +57,8 @@ const PREVENTION_PRESETS = Object.freeze({
 });
 
 const FINDING_ACTION_TIER = Object.freeze({
+  'killed-orphan-subagents-bloat': 0,
+  'orca-unreleased-workers': 0,
   'headless-chromium-leak': 0,
   'missing-workspace-watcher-excludes': 0,
   'magpie-background-io-burn': 0,
@@ -162,6 +164,7 @@ function getSubTabOptions() {
 
 function getMaintOptions() {
   return [
+    { value: 'workers', label: t('hostPerf.maintWorkers') },
     { value: 'fix', label: t('hostPerf.maintFix') },
     { value: 'cache', label: t('hostPerf.maintCache') },
     { value: 'locks', label: t('hostPerf.maintLocks') },
@@ -219,6 +222,13 @@ function localizeFinding(f) {
     sizeMb: ev.sizeMb ?? 0,
     files: ev.files ?? 0,
     conversationCount: ev.conversationCount ?? 0,
+    killedCount: ev.killedCount ?? 0,
+    killedDiskMb: ev.killedDiskMb ?? 0,
+    staleIdleCount: ev.staleIdleCount ?? 0,
+    staleIdleDiskMb: ev.staleIdleDiskMb ?? 0,
+    orphanParentCount: ev.orphanParentCount ?? 0,
+    swarmEventFiles: ev.swarmEventFiles ?? 0,
+    unreleasedCount: ev.unreleasedCount ?? 0,
   };
   const titleKey = `hostPerf.f.${id}.title`;
   const actionKey = `hostPerf.f.${id}.action`;
@@ -247,7 +257,7 @@ export const HostPerfView = defineComponent({
   setup({ onCleanup }) {
     let viewScrollbar = null;
     let activeSubTab = 'health';
-    let activeMaintTab = 'fix';
+    let activeMaintTab = 'workers';
     let activePreset = 'standard';
     let autoRefreshEnabled = loadAutoRefreshPreference();
     let recordEnabled = true;
@@ -264,8 +274,122 @@ export const HostPerfView = defineComponent({
     let autoRefreshTimer = null;
     let killBrowsersArmed = false;
     let killBrowsersTimer = null;
+    let purgeKilledArmed = false;
+    let purgeKilledTimer = null;
     let resetConfigArmed = false;
     let resetConfigTimer = null;
+    const infoBadges = [];
+    let openInfoBadge = null;
+
+    function closeAllInfoBadges() {
+      if (!openInfoBadge) return;
+      openInfoBadge.close();
+      openInfoBadge = null;
+    }
+
+    function createInfoBadge(topicKey) {
+      const titleEl = h('div', { className: 'host-perf-info-title', text: t(`hostPerf.info.${topicKey}.title`) });
+      const howLabelEl = h('span', { className: 'host-perf-info-k', text: t('hostPerf.infoHowLabel') });
+      const howValEl = h('p', { className: 'host-perf-info-v', text: t(`hostPerf.info.${topicKey}.how`) });
+      const whyLabelEl = h('span', { className: 'host-perf-info-k', text: t('hostPerf.infoWhyLabel') });
+      const whyValEl = h('p', { className: 'host-perf-info-v', text: t(`hostPerf.info.${topicKey}.why`) });
+      const safetyLabelEl = h('span', { className: 'host-perf-info-k', text: t('hostPerf.infoSafetyLabel') });
+      const safetyValEl = h('p', { className: 'host-perf-info-v', text: t(`hostPerf.info.${topicKey}.safety`) });
+
+      const popoverEl = h(
+        'div',
+        {
+          className: 'host-perf-info-popover',
+          role: 'dialog',
+          hidden: true,
+          onClick: (e) => e.stopPropagation(),
+        },
+        [
+          titleEl,
+          h('div', { className: 'host-perf-info-sec' }, [howLabelEl, howValEl]),
+          h('div', { className: 'host-perf-info-sec' }, [whyLabelEl, whyValEl]),
+          h('div', { className: 'host-perf-info-sec is-safety' }, [safetyLabelEl, safetyValEl]),
+        ]
+      );
+
+      let isOpen = false;
+      const btnEl = h(
+        'button',
+        {
+          type: 'button',
+          className: 'host-perf-info-btn',
+          'aria-label': t('hostPerf.infoAria'),
+          title: t(`hostPerf.info.${topicKey}.title`),
+          'aria-expanded': 'false',
+          'aria-haspopup': 'dialog',
+          onClick: (e) => {
+            e.stopPropagation();
+            if (isOpen) {
+              close();
+              if (openInfoBadge === badge) openInfoBadge = null;
+              return;
+            }
+            closeAllInfoBadges();
+            open();
+            openInfoBadge = badge;
+          },
+        },
+        [createSvgIcon('info', { size: 12 })]
+      );
+
+      const wrapEl = h('span', { className: 'host-perf-info-wrap' }, [btnEl, popoverEl]);
+
+      function open() {
+        isOpen = true;
+        patchAttr(btnEl, 'aria-expanded', 'true');
+        patchClasses(wrapEl, { 'is-open': true });
+        patchClasses(popoverEl, { 'align-right': false, 'is-above': false });
+        patchAttr(popoverEl, 'hidden', false);
+        try {
+          if (typeof window !== 'undefined' && typeof btnEl.getBoundingClientRect === 'function') {
+            const btnRect = btnEl.getBoundingClientRect();
+            const vw = window.innerWidth || 460;
+            const vh = window.innerHeight || 860;
+            const alignRight = btnRect.left > vw * 0.45;
+            const isAbove = btnRect.bottom + 210 > vh && btnRect.top > 200;
+            patchClasses(popoverEl, { 'align-right': alignRight, 'is-above': isAbove });
+          }
+        } catch {
+          // ignore headless mock DOM
+        }
+      }
+
+      function close() {
+        isOpen = false;
+        patchAttr(btnEl, 'aria-expanded', 'false');
+        patchClasses(wrapEl, { 'is-open': false });
+        patchAttr(popoverEl, 'hidden', true);
+      }
+
+      function refreshLabels() {
+        patchAttr(btnEl, 'aria-label', t('hostPerf.infoAria'));
+        patchAttr(btnEl, 'title', t(`hostPerf.info.${topicKey}.title`));
+        patchText(titleEl, t(`hostPerf.info.${topicKey}.title`));
+        patchText(howLabelEl, t('hostPerf.infoHowLabel'));
+        patchText(howValEl, t(`hostPerf.info.${topicKey}.how`));
+        patchText(whyLabelEl, t('hostPerf.infoWhyLabel'));
+        patchText(whyValEl, t(`hostPerf.info.${topicKey}.why`));
+        patchText(safetyLabelEl, t('hostPerf.infoSafetyLabel'));
+        patchText(safetyValEl, t(`hostPerf.info.${topicKey}.safety`));
+      }
+
+      const badge = { el: wrapEl, btnEl, popoverEl, open, close, refreshLabels };
+      infoBadges.push(badge);
+      return badge;
+    }
+
+    function disarmPurgeKilled() {
+      purgeKilledArmed = false;
+      if (purgeKilledTimer) {
+        clearTimeout(purgeKilledTimer);
+        purgeKilledTimer = null;
+      }
+    }
 
     const refreshScroll = () => {
       if (viewScrollbar) {
@@ -409,11 +533,13 @@ export const HostPerfView = defineComponent({
     );
     patchStyleVar(matrixEl, '--matrix-cols', '4');
 
+    const overviewInfoBadge = createInfoBadge('overview');
     const overviewCard = h('section', { className: 'panel session-summary-panel host-perf-summary-panel' }, [
       h('div', { className: 'panel-header' }, [
         h('span', { className: 'panel-title' }, [
           createSvgIcon('shield', { size: 13 }),
           overviewTitleText,
+          overviewInfoBadge.el,
           statusTagEl,
         ]),
         h('div', { className: 'panel-meta host-perf-header-actions' }, [
@@ -471,11 +597,13 @@ export const HostPerfView = defineComponent({
       diskCacheLineEl,
     ]);
 
+    const memoryInfoBadge = createInfoBadge('memory');
     const memoryCard = h('section', { className: 'panel host-perf-memory-panel' }, [
       h('div', { className: 'panel-header' }, [
         h('span', { className: 'panel-title' }, [
           createSvgIcon('layers', { size: 13 }),
           memoryTitleText,
+          memoryInfoBadge.el,
         ]),
         memoryMetaEl,
       ]),
@@ -542,19 +670,26 @@ export const HostPerfView = defineComponent({
       },
       [t('hostPerf.guardActiveChip', { total: 0, guarded: 0 })]
     );
+    const quickActionsInfoBadge = createInfoBadge('quickActions');
     const quickBarEl = h('div', { className: 'host-perf-quick-bar' }, [
-      h('div', { className: 'host-perf-action-row' }, [
-        quickReleaseBtn,
-        quickCompactBtn,
-        quickNewSessionBtn,
+      h('div', { className: 'host-perf-quick-top' }, [
+        h('div', { className: 'host-perf-action-row' }, [
+          quickReleaseBtn,
+          quickCompactBtn,
+          quickNewSessionBtn,
+        ]),
+        quickActionsInfoBadge.el,
       ]),
       guardDefenseChipBtn,
     ]);
 
+    const findingsInfoBadge = createInfoBadge('findings');
     const findingsTitleEl = h('span', { className: 'host-perf-sub-heading', text: t('hostPerf.findingsTitle') });
     const findingsCountEl = h('span', { className: 'host-perf-count-pill text-mono', text: '0' });
     const findingsListEl = h('div', { className: 'host-perf-stack' });
 
+    const maintInfoBadge = createInfoBadge('maintenance');
+    const workersInfoBadge = createInfoBadge('workers');
     const maintTitleEl = h('span', { className: 'host-perf-sub-heading', text: t('hostPerf.maintTitle') });
     const maintControl = SegmentedControl({
       modelValue: activeMaintTab,
@@ -563,9 +698,19 @@ export const HostPerfView = defineComponent({
       onUpdateModelValue: (nextMaint) => {
         activeMaintTab = nextMaint;
         disarmKillBrowsers();
+        disarmPurgeKilled();
         syncMaintVisibility();
       },
     });
+
+    const workersBodyEl = h('div', { className: 'host-perf-maint-body' });
+    const maintWorkersPane = h('div', { className: 'host-perf-maint-pane' }, [
+      h('div', { className: 'host-perf-workers-head' }, [
+        h('span', { className: 'host-perf-field-label', text: t('hostPerf.info.workers.title') }),
+        workersInfoBadge.el,
+      ]),
+      workersBodyEl,
+    ]);
 
     const fixPreviewBtn = h(
       'button',
@@ -579,7 +724,7 @@ export const HostPerfView = defineComponent({
       [t('hostPerf.btnFixPreview')]
     );
     const fixBodyEl = h('div', { className: 'host-perf-maint-body' });
-    const maintFixPane = h('div', { className: 'host-perf-maint-pane' }, [
+    const maintFixPane = h('div', { className: 'host-perf-maint-pane', hidden: true }, [
       h('div', { className: 'host-perf-action-row' }, [fixPreviewBtn]),
       fixBodyEl,
     ]);
@@ -620,19 +765,24 @@ export const HostPerfView = defineComponent({
 
     const subPaneHealth = h('div', { className: 'host-perf-subpane' }, [
       quickBarEl,
-      h('div', { className: 'host-perf-sub-header' }, [findingsTitleEl, findingsCountEl]),
+      h('div', { className: 'host-perf-sub-header' }, [
+        h('span', { className: 'host-perf-heading-group' }, [findingsTitleEl, findingsInfoBadge.el]),
+        findingsCountEl,
+      ]),
       findingsListEl,
       h('div', { className: 'host-perf-divider' }),
       h('div', { className: 'host-perf-sub-header host-perf-maint-header' }, [
-        maintTitleEl,
+        h('span', { className: 'host-perf-heading-group' }, [maintTitleEl, maintInfoBadge.el]),
         maintControl.el,
       ]),
+      maintWorkersPane,
       maintFixPane,
       maintCachePane,
       maintLocksPane,
     ]);
 
     // --- Sub-pane 2: Spend Attribution (Hooks + Curves + Process Deltas) ---
+    const spendInfoBadge = createInfoBadge('spend');
     const spendHooksTitleEl = h('span', { className: 'host-perf-sub-heading', text: t('hostPerf.spendHooksTitle') });
     const refreshLedgerBtn = h(
       'button',
@@ -665,7 +815,10 @@ export const HostPerfView = defineComponent({
     ]);
 
     const subPaneSpend = h('div', { className: 'host-perf-subpane', hidden: true }, [
-      h('div', { className: 'host-perf-sub-header' }, [spendHooksTitleEl, refreshLedgerBtn]),
+      h('div', { className: 'host-perf-sub-header' }, [
+        h('span', { className: 'host-perf-heading-group' }, [spendHooksTitleEl, spendInfoBadge.el]),
+        refreshLedgerBtn,
+      ]),
       hooksSummaryEl,
       h('div', { className: 'host-perf-sub-header' }, [curvesTitleEl]),
       curvesListEl,
@@ -674,6 +827,7 @@ export const HostPerfView = defineComponent({
     ]);
 
     // --- Sub-pane 3: Guard Settings & Proactive Prevention Presets ---
+    const guardInfoBadge = createInfoBadge('guard');
     const presetTitleEl = h('span', { className: 'host-perf-sub-heading', text: t('hostPerf.presetTitle') });
     const presetControl = SegmentedControl({
       modelValue: activePreset,
@@ -771,7 +925,10 @@ export const HostPerfView = defineComponent({
     );
 
     const subPaneGuard = h('div', { className: 'host-perf-subpane', hidden: true }, [
-      h('div', { className: 'host-perf-sub-header' }, [presetTitleEl, presetControl.el]),
+      h('div', { className: 'host-perf-sub-header' }, [
+        h('span', { className: 'host-perf-heading-group' }, [presetTitleEl, guardInfoBadge.el]),
+        presetControl.el,
+      ]),
       h('div', { className: 'host-perf-defense-box' }, [
         activeDefensesTitleEl,
         activeDefensesListEl,
@@ -805,11 +962,15 @@ export const HostPerfView = defineComponent({
     // Rendering Helpers
     // -----------------------------------------------------------------------
     function syncSubTabVisibility() {
+      closeAllInfoBadges();
       patchAttr(subPaneHealth, 'hidden', activeSubTab !== 'health');
       patchAttr(subPaneSpend, 'hidden', activeSubTab !== 'spend');
       patchAttr(subPaneGuard, 'hidden', activeSubTab !== 'guard');
       if (activeSubTab !== 'guard') disarmResetConfig();
-      if (activeSubTab !== 'health') disarmKillBrowsers();
+      if (activeSubTab !== 'health') {
+        disarmKillBrowsers();
+        disarmPurgeKilled();
+      }
       subTabControl.refs?.refreshGlider?.();
       if (activeSubTab === 'health') {
         maintControl.refs?.refreshGlider?.();
@@ -820,6 +981,8 @@ export const HostPerfView = defineComponent({
     }
 
     function syncMaintVisibility() {
+      closeAllInfoBadges();
+      patchAttr(maintWorkersPane, 'hidden', activeMaintTab !== 'workers');
       patchAttr(maintFixPane, 'hidden', activeMaintTab !== 'fix');
       patchAttr(maintCachePane, 'hidden', activeMaintTab !== 'cache');
       patchAttr(maintLocksPane, 'hidden', activeMaintTab !== 'locks');
@@ -1042,7 +1205,45 @@ export const HostPerfView = defineComponent({
           [label]
         );
 
-      if (id === 'missing-workspace-watcher-excludes') {
+      if (id === 'killed-orphan-subagents-bloat') {
+        const kCount = Number(ev.killedCount || 0);
+        const sCount = Number(ev.staleIdleCount || 0);
+        if (kCount > 0) {
+          let armed = false;
+          let armTimer = null;
+          const purgeBtn = mkBtn(t('hostPerf.btnPurgeKilledSubs', { count: kCount }), true, () => {
+            if (!armed) {
+              armed = true;
+              patchText(purgeBtn, t('hostPerf.btnPurgeKilledSubsConfirm'));
+              patchClasses(purgeBtn, { 'is-armed': true });
+              armTimer = setTimeout(() => {
+                armed = false;
+                patchText(purgeBtn, t('hostPerf.btnPurgeKilledSubs', { count: kCount }));
+                patchClasses(purgeBtn, { 'is-armed': false });
+              }, 4000);
+              return;
+            }
+            if (armTimer) clearTimeout(armTimer);
+            armed = false;
+            void runPurgeKilledSubagents();
+          });
+          buttons.push(purgeBtn);
+        }
+        if (sCount > 0) {
+          buttons.push(
+            mkBtn(t('hostPerf.btnArchiveStaleSubs', { count: sCount }), false, () => {
+              void runArchiveStaleSubagents();
+            })
+          );
+        }
+      } else if (id === 'orca-unreleased-workers') {
+        const uCount = Number(ev.unreleasedCount || 0);
+        buttons.push(
+          mkBtn(t('hostPerf.btnReleaseOrcaWorkers', { count: uCount }), true, () => {
+            void runReleaseOrcaWorkers();
+          })
+        );
+      } else if (id === 'missing-workspace-watcher-excludes') {
         buttons.push(
           mkBtn(t('hostPerf.btnFixVscode'), true, () => {
             void runNamedAction('fix_vscode', {}, t('hostPerf.actVscodeDone'));
@@ -1559,6 +1760,145 @@ export const HostPerfView = defineComponent({
       renderActiveDefenses(cfg);
     }
 
+    function renderWorkersBody(state) {
+      clearElement(workersBodyEl);
+      const workers = state?.workers || state?.snapshot?.filesystem?.workers || null;
+      const aw = workers?.antigravity || null;
+      const ow = workers?.orca || null;
+
+      if (!aw?.sqliteAvailable && !ow?.available) {
+        workersBodyEl.appendChild(
+          h('p', { className: 'host-perf-empty-text', text: t('hostPerf.workersEmpty') })
+        );
+        return;
+      }
+
+      if (aw?.sqliteAvailable) {
+        workersBodyEl.appendChild(
+          h('div', {
+            className: 'host-perf-summary-strip text-mono',
+            text: t('hostPerf.workersAgySummary', {
+              killed: aw.killedCount ?? 0,
+              killedMb: aw.killedDiskMb ?? 0,
+              stale: aw.staleIdleCount ?? 0,
+              staleMb: aw.staleIdleDiskMb ?? 0,
+              active: aw.activeSubagents ?? 0,
+              swarm: aw.swarmEventFiles ?? 0,
+            }),
+          })
+        );
+      }
+
+      workersBodyEl.appendChild(
+        h('div', {
+          className: 'host-perf-summary-strip text-mono',
+          text: ow?.available
+            ? t('hostPerf.workersOrcaSummary', {
+                live: ow.liveCount ?? 0,
+                unreleased: ow.unreleasedCount ?? 0,
+                released: ow.releasedCount ?? 0,
+              })
+            : t('hostPerf.workersOrcaOffline'),
+        })
+      );
+
+      const actionBtns = [];
+      const kCount = Number(aw?.killedCount || 0);
+      const sCount = Number(aw?.staleIdleCount || 0);
+      const uCount = Number(ow?.unreleasedCount || 0);
+
+      if (kCount > 0) {
+        const purgeBtn = h(
+          'button',
+          {
+            type: 'button',
+            className: purgeKilledArmed ? 'btn-primary host-perf-btn is-armed' : 'btn-primary host-perf-btn',
+            onClick: () => {
+              if (!purgeKilledArmed) {
+                purgeKilledArmed = true;
+                patchText(purgeBtn, t('hostPerf.btnPurgeKilledSubsConfirm'));
+                patchClasses(purgeBtn, { 'is-armed': true });
+                purgeKilledTimer = setTimeout(() => {
+                  disarmPurgeKilled();
+                  renderWorkersBody(latestState);
+                }, 4000);
+                return;
+              }
+              disarmPurgeKilled();
+              void runPurgeKilledSubagents();
+            },
+          },
+          [
+            purgeKilledArmed
+              ? t('hostPerf.btnPurgeKilledSubsConfirm')
+              : t('hostPerf.btnPurgeKilledSubs', { count: kCount }),
+          ]
+        );
+        actionBtns.push(purgeBtn);
+      }
+
+      if (sCount > 0) {
+        actionBtns.push(
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'btn-secondary host-perf-btn',
+              onClick: () => {
+                void runArchiveStaleSubagents();
+              },
+            },
+            [t('hostPerf.btnArchiveStaleSubs', { count: sCount })]
+          )
+        );
+      }
+
+      if (uCount > 0) {
+        actionBtns.push(
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'btn-secondary host-perf-btn',
+              onClick: () => {
+                void runReleaseOrcaWorkers();
+              },
+            },
+            [t('hostPerf.btnReleaseOrcaWorkers', { count: uCount })]
+          )
+        );
+      }
+
+      if (actionBtns.length > 0) {
+        workersBodyEl.appendChild(h('div', { className: 'host-perf-action-row' }, actionBtns));
+      }
+
+      const samples = Array.isArray(aw?.samples) ? aw.samples.slice(0, 6) : [];
+      if (samples.length === 0 && uCount === 0) {
+        workersBodyEl.appendChild(
+          h('p', { className: 'host-perf-empty-text', text: t('hostPerf.workersEmpty') })
+        );
+        return;
+      }
+
+      for (const s of samples) {
+        const badgeText = s.kind === 'killed' ? 'KILLED' : s.kind === 'orphan-parent' ? 'ORPHAN' : 'IDLE';
+        const badgeCls = s.kind === 'killed' ? 'sev-critical' : 'sev-warning';
+        workersBodyEl.appendChild(
+          h('div', { className: 'host-perf-row-card host-perf-curve-row text-mono' }, [
+            h('span', { className: 'host-perf-finding-top' }, [
+              h('span', { className: `host-perf-sev-pill ${badgeCls}`, text: badgeText }),
+              h('span', { className: 'host-perf-finding-title', text: `${s.shortId} · ${s.agentName}` }),
+            ]),
+            h('span', {
+              className: 'host-perf-finding-detail',
+              text: `${s.diskMb} MB · ${s.steps} steps · ${Math.round(s.ageHours)}h`,
+            }),
+          ])
+        );
+      }
+    }
+
     function renderAll(state) {
       latestState = state;
       if (state?.analysis?.status) {
@@ -1566,6 +1906,7 @@ export const HostPerfView = defineComponent({
       }
       renderOverviewAndMemory(state);
       renderFindings(state);
+      renderWorkersBody(state);
       renderFixPreviewBody();
       renderCachePreviewBody();
       renderLocksBody(state);
@@ -1626,10 +1967,14 @@ export const HostPerfView = defineComponent({
       subTabControl.setProps({ modelValue: activeSubTab, options: getSubTabOptions(), ariaLabel: t('hostPerf.subAria') });
       maintControl.setProps({ modelValue: activeMaintTab, options: getMaintOptions(), ariaLabel: t('hostPerf.maintAria') });
       presetControl.setProps({ modelValue: activePreset, options: getPresetOptions(), ariaLabel: t('hostPerf.presetAria') });
+      for (const badge of infoBadges) {
+        badge.refreshLabels();
+      }
       if (latestState) {
         renderAll(latestState);
       } else {
         renderActiveDefenses(null);
+        renderWorkersBody(null);
         renderFixPreviewBody();
         renderCachePreviewBody();
       }
@@ -1736,6 +2081,70 @@ export const HostPerfView = defineComponent({
         } else {
           await refreshStateOnly(false);
         }
+      } catch (err) {
+        showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+      } finally {
+        isRunningAction = false;
+      }
+    }
+
+    async function runPurgeKilledSubagents() {
+      if (isRunningAction) return;
+      isRunningAction = true;
+      try {
+        const res = await callSidecarApi('/api/host-perf/action', {
+          method: 'POST',
+          body: { kind: 'purge_killed_subagents', confirm: true, limit: 50 },
+        });
+        showUiToast({
+          message: t('hostPerf.actPurgeKilledDone', {
+            deleted: res?.deletedCount ?? 0,
+            freedMb: res?.freedMb ?? 0,
+            remaining: res?.remainingKilledCount ?? 0,
+          }),
+          tone: 'ok',
+        });
+        await runLiveSample({ silent: true, isAuto: false, force: true });
+      } catch (err) {
+        showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+      } finally {
+        isRunningAction = false;
+      }
+    }
+
+    async function runArchiveStaleSubagents() {
+      if (isRunningAction) return;
+      isRunningAction = true;
+      try {
+        const res = await callSidecarApi('/api/host-perf/action', {
+          method: 'POST',
+          body: { kind: 'archive_stale_subagents', limit: 30 },
+        });
+        showUiToast({
+          message: t('hostPerf.actArchiveStaleDone', { archived: res?.archivedCount ?? 0 }),
+          tone: 'ok',
+        });
+        await runLiveSample({ silent: true, isAuto: false, force: true });
+      } catch (err) {
+        showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+      } finally {
+        isRunningAction = false;
+      }
+    }
+
+    async function runReleaseOrcaWorkers() {
+      if (isRunningAction) return;
+      isRunningAction = true;
+      try {
+        const res = await callSidecarApi('/api/host-perf/action', {
+          method: 'POST',
+          body: { kind: 'release_orca_workers' },
+        });
+        showUiToast({
+          message: t('hostPerf.actReleaseOrcaDone', { released: res?.releasedCount ?? 0 }),
+          tone: 'ok',
+        });
+        await runLiveSample({ silent: true, isAuto: false, force: true });
       } catch (err) {
         showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
       } finally {
@@ -1932,13 +2341,24 @@ export const HostPerfView = defineComponent({
     const onVisibilityChange = () => {
       void syncAutoRefreshLifecycle();
     };
+    const onDocClickCloseInfo = () => {
+      closeAllInfoBadges();
+    };
+    const onDocKeydownCloseInfo = (e) => {
+      if (e?.key === 'Escape') {
+        closeAllInfoBadges();
+      }
+    };
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('visibilitychange', onVisibilityChange);
+      document.addEventListener('click', onDocClickCloseInfo);
+      document.addEventListener('keydown', onDocKeydownCloseInfo);
     }
 
     const unsubUi = uiStore.subscribe(
       (st) => getVisibleMonitorView(st),
       () => {
+        closeAllInfoBadges();
         void syncAutoRefreshLifecycle();
       }
     );
@@ -1953,6 +2373,7 @@ export const HostPerfView = defineComponent({
 
     renderActiveDefenses(null);
     renderFindings(null);
+    renderWorkersBody(null);
     renderFixPreviewBody();
     renderCachePreviewBody();
     renderLocksBody(null);
@@ -1962,11 +2383,15 @@ export const HostPerfView = defineComponent({
     void syncAutoRefreshLifecycle();
 
     onCleanup(() => {
+      closeAllInfoBadges();
       clearAutoRefreshTimer();
       disarmKillBrowsers();
+      disarmPurgeKilled();
       disarmResetConfig();
       if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
+        document.removeEventListener('click', onDocClickCloseInfo);
+        document.removeEventListener('keydown', onDocKeydownCloseInfo);
       }
       unsubUi();
       unsubI18n();

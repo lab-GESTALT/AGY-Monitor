@@ -172,7 +172,11 @@ export function collectHostSnapshot({
   execFileSync = nodeExecFileSync,
 } = {}) {
   const safeSample = Math.max(1, Math.min(10, Math.round(sampleSec)));
-  const filesystem = collectFilesystemTelemetry(homeDir, repoRoot, { platform });
+  const filesystem = collectFilesystemTelemetry(homeDir, repoRoot, {
+    platform,
+    execFileSync,
+    includeOrcaCli: true,
+  });
   const gpu = collectGpuTelemetry({ execFileSync });
 
   if (platform === 'win32') {

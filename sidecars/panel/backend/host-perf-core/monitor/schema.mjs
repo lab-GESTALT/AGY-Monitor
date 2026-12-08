@@ -38,6 +38,10 @@ export const DEFAULT_THRESHOLDS = Object.freeze({
   glasswireReadMb: 100_000,
   glasswireOneCorePct: 15,
   maxDisplayAdapters: 2,
+  killedSubagentsWarnCount: 25,
+  killedSubagentsWarnMb: 100,
+  staleIdleSubagentsWarnCount: 20,
+  orcaUnreleasedWorkersWarnCount: 1,
 });
 
 export const WATCHED_PROCESS_REGEX_PS =

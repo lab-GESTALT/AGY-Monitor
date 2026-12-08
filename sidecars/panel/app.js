@@ -1011,6 +1011,11 @@ const SVG_ICON_DEFS = Object.freeze({
     { tag: 'path', attrs: { d: 'M8 2.2l5 2v3.7c0 3.3-2.1 5.4-5 6.3-2.9-.9-5-3-5-6.3V4.2l5-2z' } },
     { tag: 'path', attrs: { d: 'M5.8 8.2l1.5 1.5 3-3' } },
   ],
+  info: [
+    { tag: 'circle', attrs: { cx: '8', cy: '8', r: '6' } },
+    { tag: 'path', attrs: { d: 'M8 7.4v3.4' } },
+    { tag: 'circle', attrs: { cx: '8', cy: '5.1', r: '0.65', fill: 'currentColor', stroke: 'none' } },
+  ],
 });
 return { SVG_ICON_DEFS };
 })();
@@ -1956,6 +1961,58 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
   'hostPerf.f.headless-chromium-leak.action': '点击下方按钮经二次确认即可直接释放残留无头浏览器内存。',
   'hostPerf.f.antigravity-brain-conversation-bloat.title': '检测到超大 Antigravity 会话目录（{shortId}：{sizeMb} MB，{files} 个文件；共 {conversationCount} 个会话）',
   'hostPerf.f.antigravity-brain-conversation-bloat.action': '可直接一键归档该超大旧会话（可恢复），并复制 /compact 压缩当前活跃会话。',
+  'hostPerf.f.killed-orphan-subagents-bloat.title': '检测到 {killedCount} 个已终止子代理残留（占 {killedDiskMb} MB）与 {staleIdleCount} 个闲置旧子代理（占 {staleIdleDiskMb} MB）',
+  'hostPerf.f.killed-orphan-subagents-bloat.action': '已终止（killed）的子代理无法再唤醒，但其 brain/ 目录与索引仍在拖慢扫描；可分批安全清理已终止孤儿，并将闲置旧子代理归档。',
+  'hostPerf.f.orca-unreleased-workers.title': '检测到 {unreleasedCount} 个已完工但未释放终端的 Orca Orchestration Worker',
+  'hostPerf.f.orca-unreleased-workers.action': '点击下方按钮调用 orca orchestration worker-release 释放其占用的终端与内存。',
+  'hostPerf.maintWorkers': '孤儿代理',
+  'hostPerf.workersAgySummary': 'Antigravity：已终止 {killed} 个 ({killedMb} MB) · 闲置旧子代理 {stale} 个 ({staleMb} MB) · 运行中 {active} 个 · Swarm 事件 {swarm} 个',
+  'hostPerf.workersOrcaSummary': 'Orca Orchestration：运行中 {live} 个 · 未释放完工 {unreleased} 个 · 已释放历史 {released} 个',
+  'hostPerf.workersOrcaOffline': 'Orca Orchestration：当前未检测到运行中的本地 Orca 实例或未安装 CLI',
+  'hostPerf.workersEmpty': '当前未检测到需要清理的已终止孤儿或闲置旧子代理。',
+  'hostPerf.btnPurgeKilledSubs': '清理已终止孤儿 ({count})',
+  'hostPerf.btnPurgeKilledSubsConfirm': '再次点击确认分批清理 (最多50个)',
+  'hostPerf.btnArchiveStaleSubs': '归档闲置旧子代理 ({count})',
+  'hostPerf.btnReleaseOrcaWorkers': '释放 Orca 未释放终端 ({count})',
+  'hostPerf.actPurgeKilledDone': '已清理 {deleted} 个已终止孤儿，释放约 {freedMb} MB（剩余 {remaining} 个）',
+  'hostPerf.actArchiveStaleDone': '已归档 {archived} 个闲置旧子代理（可恢复）',
+  'hostPerf.actReleaseOrcaDone': '已释放 {released} 个已完工 Orca Worker 终端',
+  'hostPerf.infoAria': '查看原理与安全边界说明',
+  'hostPerf.infoHowLabel': '工作原理',
+  'hostPerf.infoWhyLabel': '前因后果',
+  'hostPerf.infoSafetyLabel': '安全边界',
+  'hostPerf.info.overview.title': '宿主机总览 · 双平面低开销观测',
+  'hostPerf.info.overview.how': '采样通过独立后台 Worker 线程异步执行，不阻塞「实时监控」2 秒 LLM 遥测；「自动 15s」仅在当前页可见时生效，切走标签或隐藏面板立即停止。',
+  'hostPerf.info.overview.why': '多 Agent 并行时卡顿往往源于内存耗尽、Electron 渲染重绘或后台服务抢占，而非模型推理慢；钩子 p95 < 25ms 证明防卡顿守卫本身不会拖慢对话。',
+  'hostPerf.info.overview.safety': '总览只读宿主机指标与共享账本，不修改系统设置、不注入主进程，所有路径均脱敏为 ~。',
+  'hostPerf.info.memory.title': '内存与渲染显存 · 为何不能在线删缓存',
+  'hostPerf.info.memory.how': '按进程角色拆分 Antigravity Renderer 内存、GPU 进程内存、专用显存（Windows GPU Counter）与磁盘缓存体积。',
+  'hostPerf.info.memory.why': '长对话与未回收子代理会持续撑大 Electron DOM/V8 堆与 GPU 纹理缓冲，引发 DWM 与界面重绘掉帧。',
+  'hostPerf.info.memory.safety': '运行中 Chromium 独占锁定 GPUCache / Cache_Data；本面板绝不在线强删缓存、也不强杀 gpu-process（否则会触发 SwiftShader 软件渲染降级）。',
+  'hostPerf.info.quickActions.title': '快捷释放与 /compact 双轨交互',
+  'hostPerf.info.quickActions.how': '「一键安全释放」只执行幂等低风险加固；「开新会话」调用 Antigravity 官方 ConversationService/CreateConversation 创建干净对话。',
+  'hostPerf.info.quickActions.why': 'Antigravity 官方未开放远程触发当前对话 /compact 的 RPC（/compact 为输入框用户专属斜杠命令），因此提供一键复制 `/compact` 与开新会话组合减压。',
+  'hostPerf.info.quickActions.safety': '一键安全释放仅合并 .vscode/settings.json 排除项、gzip 归档超大 Magpie 日志、清理死 PID 锁；绝不改动业务代码、不删聊天记录、不强杀浏览器。',
+  'hostPerf.info.findings.title': '异常检测 · 按可操作性优先排序',
+  'hostPerf.info.findings.how': '自动将异常按「可直接一键修复/释放 -> 会话减压 -> 跨宿主/离线建议」分层排序，并在每张卡片底部给出直接动作按钮。',
+  'hostPerf.info.findings.why': '传统监控只抛一堆红色告警却无法下手；按可操作性排序让你先解决最安全、见效最快的根因项。',
+  'hostPerf.info.findings.safety': '所有带删除或终止进程语义的操作均强制二次点击确认，涉及系统驱动/服务的条目仅提供可复制的可逆命令。',
+  'hostPerf.info.workers.title': '孤儿 Subagents 与旧 Workers 审计',
+  'hostPerf.info.workers.how': '只读查询 Antigravity conversation_summaries.db 识别 killed=1 的已终止子代理、超 24 小时闲置子代理与 Swarm 事件，并可选查询本地 Orca orchestration worker-list。',
+  'hostPerf.info.workers.why': '子代理被 kill 后虽不再运行，但其 brain/ 目录与 SQLite 摘要会长期累积（常达数百 MB），放大文件监听与会话扫描耗时；Orca 未释放终端则会持续占内存。',
+  'hostPerf.info.workers.safety': '清理已终止孤儿严格校验「必须是子代理且 killed=1 且非运行中」并经官方 DeleteConversation 分批执行，绝不触碰任何主会话或运行中任务；旧子代理仅做可逆归档。',
+  'hostPerf.info.maintenance.title': '受控维护 · 预览先行与跨宿主锁',
+  'hostPerf.info.maintenance.how': '集成孤儿代理清理、自愈干跑预览（dry-run）、离线缓存锁检测与跨宿主资源锁查看四个维护视图。',
+  'hostPerf.info.maintenance.why': '同一台机器并行跑 Antigravity / Codex / Orca 时，重复重构建与未轮转日志会叠加 I/O 踩踏；先预览再执行可杜绝误操作。',
+  'hostPerf.info.maintenance.safety': '所有预览零磁盘写入；离线缓存检测在客户端运行中一律拒绝删文件；陈旧锁仅清理 PID 已退出的失效锁文件。',
+  'hostPerf.info.spend.title': '开支归因 · 有界轮转账本与时间片增量',
+  'hostPerf.info.spend.how': '读取共享目录的 hook-overhead.jsonl 与 host-snapshots.jsonl，计算钩子 p50/p95/p99 延迟、单会话 KB/turn 增长曲线与进程 CPU/RAM/I/O 增量。',
+  'hostPerf.info.spend.why': '单次快照只能看瞬时值，跨时间片增量才能揪出持续写盘或内存泄漏的真正元凶。',
+  'hostPerf.info.spend.safety': '两个账本均强制体积封顶与自动轮转压缩（单文件 <= 2 MiB，最多保留 5 份归档），从架构上杜绝监控工具自身日志膨胀。',
+  'hostPerf.info.guard.title': '守卫设置 · 事前主动预防机制',
+  'hostPerf.info.guard.how': '写入共享 config.json，供 host-perf-guard 插件的 PreToolUse / PreInvocation 热路径钩子即时读取并应用。',
+  'hostPerf.info.guard.why': '相比卡顿后补救，在源头自动限流 node --test 并发、拦截 SwiftShader/CPU libx265、提前在 3-5 MiB 提醒 /compact 与低内存门禁子代理能从根本上避免冻结。',
+  'hostPerf.info.guard.safety': '热路径零外部依赖且严格 fail-open（任何读写异常自动放行，绝不卡死正常会话），随时可一键恢复默认阈值。',
 });
 return { I18N_MESSAGES_ZH_CN };
 })();
@@ -2639,6 +2696,58 @@ const I18N_MESSAGES_EN_US = Object.freeze({
   'hostPerf.f.headless-chromium-leak.action': 'Click below with two-step confirmation to terminate leaked headless browsers and free RAM.',
   'hostPerf.f.antigravity-brain-conversation-bloat.title': 'Oversized Antigravity conversation folder ({shortId}: {sizeMb} MB, {files} files; {conversationCount} total)',
   'hostPerf.f.antigravity-brain-conversation-bloat.action': 'Archive this bloated conversation (reversible) directly below, or copy /compact for the active session.',
+  'hostPerf.f.killed-orphan-subagents-bloat.title': '{killedCount} killed subagent residues ({killedDiskMb} MB) and {staleIdleCount} stale idle subagents ({staleIdleDiskMb} MB)',
+  'hostPerf.f.killed-orphan-subagents-bloat.action': 'Killed subagents cannot be revived yet their brain/ folders and SQLite rows still slow down scans. Safely purge killed orphans in batches or archive stale subagents.',
+  'hostPerf.f.orca-unreleased-workers.title': '{unreleasedCount} settled Orca Orchestration workers still holding unreleased terminals',
+  'hostPerf.f.orca-unreleased-workers.action': 'Click below to run orca orchestration worker-release and reclaim held terminals and memory.',
+  'hostPerf.maintWorkers': 'Orphan Agents',
+  'hostPerf.workersAgySummary': 'Antigravity: {killed} killed ({killedMb} MB) · {stale} stale idle ({staleMb} MB) · {active} active · {swarm} Swarm events',
+  'hostPerf.workersOrcaSummary': 'Orca Orchestration: {live} live · {unreleased} unreleased · {released} released history',
+  'hostPerf.workersOrcaOffline': 'Orca Orchestration: no active local Orca runtime or CLI detected',
+  'hostPerf.workersEmpty': 'No killed orphan subagents or stale idle workers need cleanup.',
+  'hostPerf.btnPurgeKilledSubs': 'Purge Killed Orphans ({count})',
+  'hostPerf.btnPurgeKilledSubsConfirm': 'Click again to purge batch (max 50)',
+  'hostPerf.btnArchiveStaleSubs': 'Archive Stale Subagents ({count})',
+  'hostPerf.btnReleaseOrcaWorkers': 'Release Orca Terminals ({count})',
+  'hostPerf.actPurgeKilledDone': 'Purged {deleted} killed orphans, freed ~{freedMb} MB ({remaining} remaining)',
+  'hostPerf.actArchiveStaleDone': 'Archived {archived} stale idle subagents (reversible)',
+  'hostPerf.actReleaseOrcaDone': 'Released {released} settled Orca worker terminals',
+  'hostPerf.infoAria': 'View architecture principles and safety boundaries',
+  'hostPerf.infoHowLabel': 'How It Works',
+  'hostPerf.infoWhyLabel': 'Why It Matters',
+  'hostPerf.infoSafetyLabel': 'Safety Boundary',
+  'hostPerf.info.overview.title': 'Host Overview · Dual-Plane Low-Overhead Telemetry',
+  'hostPerf.info.overview.how': 'Host sampling runs asynchronously in a dedicated Worker thread so AGY Monitor 2s LLM telemetry never stalls. Auto 15s runs only while this tab is visible and stops immediately when hidden.',
+  'hostPerf.info.overview.why': 'Multi-agent stalls usually stem from RAM exhaustion, Electron GPU/DWM repaints, or background I/O storms rather than slow LLM streaming. Hook p95 < 25ms proves the guard itself adds negligible latency.',
+  'hostPerf.info.overview.safety': 'Read-only telemetry and shared ledgers only; zero host process injection and all home paths are redacted to ~.',
+  'hostPerf.info.memory.title': 'Memory & Render VRAM · Why Cache Is Offline-Only',
+  'hostPerf.info.memory.how': 'Splits Antigravity Renderer RAM, GPU process RAM, dedicated VRAM (Windows GPU counters), and allowlisted Chromium disk cache size.',
+  'hostPerf.info.memory.why': 'Long sessions and uncollected subagents bloat Electron DOM/V8 heaps and GPU textures, triggering DWM compositor stalls.',
+  'hostPerf.info.memory.safety': 'Chromium holds exclusive OS locks on GPUCache/Cache_Data while running. We never delete live caches or kill gpu-process (which triggers SwiftShader CPU fallback).',
+  'hostPerf.info.quickActions.title': 'Quick Release & /compact Dual-Track Controls',
+  'hostPerf.info.quickActions.how': 'Safe Release executes idempotent low-risk hardening; New Session calls the documented Antigravity ConversationService/CreateConversation API.',
+  'hostPerf.info.quickActions.why': 'Antigravity does not expose a remote /compact RPC (/compact is a user-only chat slash command), so Copy /compact + New Session gives the fastest safe relief.',
+  'hostPerf.info.quickActions.safety': 'Safe Release only merges .vscode/settings.json exclusions, gzip-archives oversized Magpie logs, and removes dead-PID locks. Never touches source code, chats, or running browsers.',
+  'hostPerf.info.findings.title': 'Anomalies · Actionability-First Sorting',
+  'hostPerf.info.findings.how': 'Orders findings into Direct One-Click Fixes -> Session Relief -> Cross-Host / Offline Guidance, attaching inline action buttons to every card.',
+  'hostPerf.info.findings.why': 'Raw alert walls leave operators unsure what is safe to run. Actionability-first sorting puts the safest high-impact fixes at the top.',
+  'hostPerf.info.findings.safety': 'Destructive or process-terminating actions always require two-click armed confirmation; system driver/service steps expose copyable reversible commands only.',
+  'hostPerf.info.workers.title': 'Orphan Subagents & Old Workers Audit',
+  'hostPerf.info.workers.how': 'Reads Antigravity conversation_summaries.db (read-only) for killed=1 subagents, >24h stale idle subagents, and Swarm events, plus optional local Orca orchestration worker-list.',
+  'hostPerf.info.workers.why': 'Killed subagents can no longer run, yet hundreds of leftover brain/ folders (often 500+ MB) slow down directory scans and indexing; unreleased Orca terminals hold live RAM.',
+  'hostPerf.info.workers.safety': 'Purge Killed strictly verifies isChild && killed=1 && !running before calling ConversationService/DeleteConversation in batches; never touches main chats or active workers. Stale idle subagents are archived reversibly.',
+  'hostPerf.info.maintenance.title': 'Controlled Maintenance · Preview-First & Locks',
+  'hostPerf.info.maintenance.how': 'Combines Orphan Agents cleanup, dry-run Fix Preview, offline Cold Cache lock checks, and cross-host Resource Locks.',
+  'hostPerf.info.maintenance.why': 'Running Antigravity, Codex, and Orca concurrently causes I/O and RAM stampedes; previewing mutations first prevents surprises.',
+  'hostPerf.info.maintenance.safety': 'Previews perform zero disk writes; Cold Cache refuses deletion whenever Antigravity is running; stale lock purge removes dead-PID lock files only.',
+  'hostPerf.info.spend.title': 'Spend Attribution · Bounded Rotating Ledgers',
+  'hostPerf.info.spend.how': 'Reads shared hook-overhead.jsonl and host-snapshots.jsonl to compute hook p50/p95/p99 latency, session KB/turn curves, and per-process CPU/RAM/I/O deltas.',
+  'hostPerf.info.spend.why': 'Single snapshots miss gradual leaks; time-slice deltas pinpoint exactly which process is burning disk I/O or RAM.',
+  'hostPerf.info.spend.safety': 'Both ledgers enforce strict size caps and gzip rotation (<= 2 MiB active file, max 5 archives) so monitoring can never bloat disk.',
+  'hostPerf.info.guard.title': 'Guard Settings · Proactive Pre-Stall Prevention',
+  'hostPerf.info.guard.how': 'Writes shared config.json consumed live by host-perf-guard PreToolUse and PreInvocation lifecycle hooks.',
+  'hostPerf.info.guard.why': 'Preventing uncapped node --test runs, blocking SwiftShader/CPU libx265, warning /compact at 3-5 MiB, and gating subagents on low RAM stops freezes before they occur.',
+  'hostPerf.info.guard.safety': 'Zero-dependency hot path with strict fail-open semantics (any I/O error allows execution cleanly) and one-click reset to defaults.',
 });
 return { I18N_MESSAGES_EN_US };
 })();
@@ -24943,6 +25052,8 @@ const PREVENTION_PRESETS = Object.freeze({
 });
 
 const FINDING_ACTION_TIER = Object.freeze({
+  'killed-orphan-subagents-bloat': 0,
+  'orca-unreleased-workers': 0,
   'headless-chromium-leak': 0,
   'missing-workspace-watcher-excludes': 0,
   'magpie-background-io-burn': 0,
@@ -25048,6 +25159,7 @@ function getSubTabOptions() {
 
 function getMaintOptions() {
   return [
+    { value: 'workers', label: t('hostPerf.maintWorkers') },
     { value: 'fix', label: t('hostPerf.maintFix') },
     { value: 'cache', label: t('hostPerf.maintCache') },
     { value: 'locks', label: t('hostPerf.maintLocks') },
@@ -25105,6 +25217,13 @@ function localizeFinding(f) {
     sizeMb: ev.sizeMb ?? 0,
     files: ev.files ?? 0,
     conversationCount: ev.conversationCount ?? 0,
+    killedCount: ev.killedCount ?? 0,
+    killedDiskMb: ev.killedDiskMb ?? 0,
+    staleIdleCount: ev.staleIdleCount ?? 0,
+    staleIdleDiskMb: ev.staleIdleDiskMb ?? 0,
+    orphanParentCount: ev.orphanParentCount ?? 0,
+    swarmEventFiles: ev.swarmEventFiles ?? 0,
+    unreleasedCount: ev.unreleasedCount ?? 0,
   };
   const titleKey = `hostPerf.f.${id}.title`;
   const actionKey = `hostPerf.f.${id}.action`;
@@ -25133,7 +25252,7 @@ const HostPerfView = defineComponent({
   setup({ onCleanup }) {
     let viewScrollbar = null;
     let activeSubTab = 'health';
-    let activeMaintTab = 'fix';
+    let activeMaintTab = 'workers';
     let activePreset = 'standard';
     let autoRefreshEnabled = loadAutoRefreshPreference();
     let recordEnabled = true;
@@ -25150,8 +25269,122 @@ const HostPerfView = defineComponent({
     let autoRefreshTimer = null;
     let killBrowsersArmed = false;
     let killBrowsersTimer = null;
+    let purgeKilledArmed = false;
+    let purgeKilledTimer = null;
     let resetConfigArmed = false;
     let resetConfigTimer = null;
+    const infoBadges = [];
+    let openInfoBadge = null;
+
+    function closeAllInfoBadges() {
+      if (!openInfoBadge) return;
+      openInfoBadge.close();
+      openInfoBadge = null;
+    }
+
+    function createInfoBadge(topicKey) {
+      const titleEl = h('div', { className: 'host-perf-info-title', text: t(`hostPerf.info.${topicKey}.title`) });
+      const howLabelEl = h('span', { className: 'host-perf-info-k', text: t('hostPerf.infoHowLabel') });
+      const howValEl = h('p', { className: 'host-perf-info-v', text: t(`hostPerf.info.${topicKey}.how`) });
+      const whyLabelEl = h('span', { className: 'host-perf-info-k', text: t('hostPerf.infoWhyLabel') });
+      const whyValEl = h('p', { className: 'host-perf-info-v', text: t(`hostPerf.info.${topicKey}.why`) });
+      const safetyLabelEl = h('span', { className: 'host-perf-info-k', text: t('hostPerf.infoSafetyLabel') });
+      const safetyValEl = h('p', { className: 'host-perf-info-v', text: t(`hostPerf.info.${topicKey}.safety`) });
+
+      const popoverEl = h(
+        'div',
+        {
+          className: 'host-perf-info-popover',
+          role: 'dialog',
+          hidden: true,
+          onClick: (e) => e.stopPropagation(),
+        },
+        [
+          titleEl,
+          h('div', { className: 'host-perf-info-sec' }, [howLabelEl, howValEl]),
+          h('div', { className: 'host-perf-info-sec' }, [whyLabelEl, whyValEl]),
+          h('div', { className: 'host-perf-info-sec is-safety' }, [safetyLabelEl, safetyValEl]),
+        ]
+      );
+
+      let isOpen = false;
+      const btnEl = h(
+        'button',
+        {
+          type: 'button',
+          className: 'host-perf-info-btn',
+          'aria-label': t('hostPerf.infoAria'),
+          title: t(`hostPerf.info.${topicKey}.title`),
+          'aria-expanded': 'false',
+          'aria-haspopup': 'dialog',
+          onClick: (e) => {
+            e.stopPropagation();
+            if (isOpen) {
+              close();
+              if (openInfoBadge === badge) openInfoBadge = null;
+              return;
+            }
+            closeAllInfoBadges();
+            open();
+            openInfoBadge = badge;
+          },
+        },
+        [createSvgIcon('info', { size: 12 })]
+      );
+
+      const wrapEl = h('span', { className: 'host-perf-info-wrap' }, [btnEl, popoverEl]);
+
+      function open() {
+        isOpen = true;
+        patchAttr(btnEl, 'aria-expanded', 'true');
+        patchClasses(wrapEl, { 'is-open': true });
+        patchClasses(popoverEl, { 'align-right': false, 'is-above': false });
+        patchAttr(popoverEl, 'hidden', false);
+        try {
+          if (typeof window !== 'undefined' && typeof btnEl.getBoundingClientRect === 'function') {
+            const btnRect = btnEl.getBoundingClientRect();
+            const vw = window.innerWidth || 460;
+            const vh = window.innerHeight || 860;
+            const alignRight = btnRect.left > vw * 0.45;
+            const isAbove = btnRect.bottom + 210 > vh && btnRect.top > 200;
+            patchClasses(popoverEl, { 'align-right': alignRight, 'is-above': isAbove });
+          }
+        } catch {
+          // ignore headless mock DOM
+        }
+      }
+
+      function close() {
+        isOpen = false;
+        patchAttr(btnEl, 'aria-expanded', 'false');
+        patchClasses(wrapEl, { 'is-open': false });
+        patchAttr(popoverEl, 'hidden', true);
+      }
+
+      function refreshLabels() {
+        patchAttr(btnEl, 'aria-label', t('hostPerf.infoAria'));
+        patchAttr(btnEl, 'title', t(`hostPerf.info.${topicKey}.title`));
+        patchText(titleEl, t(`hostPerf.info.${topicKey}.title`));
+        patchText(howLabelEl, t('hostPerf.infoHowLabel'));
+        patchText(howValEl, t(`hostPerf.info.${topicKey}.how`));
+        patchText(whyLabelEl, t('hostPerf.infoWhyLabel'));
+        patchText(whyValEl, t(`hostPerf.info.${topicKey}.why`));
+        patchText(safetyLabelEl, t('hostPerf.infoSafetyLabel'));
+        patchText(safetyValEl, t(`hostPerf.info.${topicKey}.safety`));
+      }
+
+      const badge = { el: wrapEl, btnEl, popoverEl, open, close, refreshLabels };
+      infoBadges.push(badge);
+      return badge;
+    }
+
+    function disarmPurgeKilled() {
+      purgeKilledArmed = false;
+      if (purgeKilledTimer) {
+        clearTimeout(purgeKilledTimer);
+        purgeKilledTimer = null;
+      }
+    }
 
     const refreshScroll = () => {
       if (viewScrollbar) {
@@ -25295,11 +25528,13 @@ const HostPerfView = defineComponent({
     );
     patchStyleVar(matrixEl, '--matrix-cols', '4');
 
+    const overviewInfoBadge = createInfoBadge('overview');
     const overviewCard = h('section', { className: 'panel session-summary-panel host-perf-summary-panel' }, [
       h('div', { className: 'panel-header' }, [
         h('span', { className: 'panel-title' }, [
           createSvgIcon('shield', { size: 13 }),
           overviewTitleText,
+          overviewInfoBadge.el,
           statusTagEl,
         ]),
         h('div', { className: 'panel-meta host-perf-header-actions' }, [
@@ -25357,11 +25592,13 @@ const HostPerfView = defineComponent({
       diskCacheLineEl,
     ]);
 
+    const memoryInfoBadge = createInfoBadge('memory');
     const memoryCard = h('section', { className: 'panel host-perf-memory-panel' }, [
       h('div', { className: 'panel-header' }, [
         h('span', { className: 'panel-title' }, [
           createSvgIcon('layers', { size: 13 }),
           memoryTitleText,
+          memoryInfoBadge.el,
         ]),
         memoryMetaEl,
       ]),
@@ -25428,19 +25665,26 @@ const HostPerfView = defineComponent({
       },
       [t('hostPerf.guardActiveChip', { total: 0, guarded: 0 })]
     );
+    const quickActionsInfoBadge = createInfoBadge('quickActions');
     const quickBarEl = h('div', { className: 'host-perf-quick-bar' }, [
-      h('div', { className: 'host-perf-action-row' }, [
-        quickReleaseBtn,
-        quickCompactBtn,
-        quickNewSessionBtn,
+      h('div', { className: 'host-perf-quick-top' }, [
+        h('div', { className: 'host-perf-action-row' }, [
+          quickReleaseBtn,
+          quickCompactBtn,
+          quickNewSessionBtn,
+        ]),
+        quickActionsInfoBadge.el,
       ]),
       guardDefenseChipBtn,
     ]);
 
+    const findingsInfoBadge = createInfoBadge('findings');
     const findingsTitleEl = h('span', { className: 'host-perf-sub-heading', text: t('hostPerf.findingsTitle') });
     const findingsCountEl = h('span', { className: 'host-perf-count-pill text-mono', text: '0' });
     const findingsListEl = h('div', { className: 'host-perf-stack' });
 
+    const maintInfoBadge = createInfoBadge('maintenance');
+    const workersInfoBadge = createInfoBadge('workers');
     const maintTitleEl = h('span', { className: 'host-perf-sub-heading', text: t('hostPerf.maintTitle') });
     const maintControl = SegmentedControl({
       modelValue: activeMaintTab,
@@ -25449,9 +25693,19 @@ const HostPerfView = defineComponent({
       onUpdateModelValue: (nextMaint) => {
         activeMaintTab = nextMaint;
         disarmKillBrowsers();
+        disarmPurgeKilled();
         syncMaintVisibility();
       },
     });
+
+    const workersBodyEl = h('div', { className: 'host-perf-maint-body' });
+    const maintWorkersPane = h('div', { className: 'host-perf-maint-pane' }, [
+      h('div', { className: 'host-perf-workers-head' }, [
+        h('span', { className: 'host-perf-field-label', text: t('hostPerf.info.workers.title') }),
+        workersInfoBadge.el,
+      ]),
+      workersBodyEl,
+    ]);
 
     const fixPreviewBtn = h(
       'button',
@@ -25465,7 +25719,7 @@ const HostPerfView = defineComponent({
       [t('hostPerf.btnFixPreview')]
     );
     const fixBodyEl = h('div', { className: 'host-perf-maint-body' });
-    const maintFixPane = h('div', { className: 'host-perf-maint-pane' }, [
+    const maintFixPane = h('div', { className: 'host-perf-maint-pane', hidden: true }, [
       h('div', { className: 'host-perf-action-row' }, [fixPreviewBtn]),
       fixBodyEl,
     ]);
@@ -25506,19 +25760,24 @@ const HostPerfView = defineComponent({
 
     const subPaneHealth = h('div', { className: 'host-perf-subpane' }, [
       quickBarEl,
-      h('div', { className: 'host-perf-sub-header' }, [findingsTitleEl, findingsCountEl]),
+      h('div', { className: 'host-perf-sub-header' }, [
+        h('span', { className: 'host-perf-heading-group' }, [findingsTitleEl, findingsInfoBadge.el]),
+        findingsCountEl,
+      ]),
       findingsListEl,
       h('div', { className: 'host-perf-divider' }),
       h('div', { className: 'host-perf-sub-header host-perf-maint-header' }, [
-        maintTitleEl,
+        h('span', { className: 'host-perf-heading-group' }, [maintTitleEl, maintInfoBadge.el]),
         maintControl.el,
       ]),
+      maintWorkersPane,
       maintFixPane,
       maintCachePane,
       maintLocksPane,
     ]);
 
     // --- Sub-pane 2: Spend Attribution (Hooks + Curves + Process Deltas) ---
+    const spendInfoBadge = createInfoBadge('spend');
     const spendHooksTitleEl = h('span', { className: 'host-perf-sub-heading', text: t('hostPerf.spendHooksTitle') });
     const refreshLedgerBtn = h(
       'button',
@@ -25551,7 +25810,10 @@ const HostPerfView = defineComponent({
     ]);
 
     const subPaneSpend = h('div', { className: 'host-perf-subpane', hidden: true }, [
-      h('div', { className: 'host-perf-sub-header' }, [spendHooksTitleEl, refreshLedgerBtn]),
+      h('div', { className: 'host-perf-sub-header' }, [
+        h('span', { className: 'host-perf-heading-group' }, [spendHooksTitleEl, spendInfoBadge.el]),
+        refreshLedgerBtn,
+      ]),
       hooksSummaryEl,
       h('div', { className: 'host-perf-sub-header' }, [curvesTitleEl]),
       curvesListEl,
@@ -25560,6 +25822,7 @@ const HostPerfView = defineComponent({
     ]);
 
     // --- Sub-pane 3: Guard Settings & Proactive Prevention Presets ---
+    const guardInfoBadge = createInfoBadge('guard');
     const presetTitleEl = h('span', { className: 'host-perf-sub-heading', text: t('hostPerf.presetTitle') });
     const presetControl = SegmentedControl({
       modelValue: activePreset,
@@ -25657,7 +25920,10 @@ const HostPerfView = defineComponent({
     );
 
     const subPaneGuard = h('div', { className: 'host-perf-subpane', hidden: true }, [
-      h('div', { className: 'host-perf-sub-header' }, [presetTitleEl, presetControl.el]),
+      h('div', { className: 'host-perf-sub-header' }, [
+        h('span', { className: 'host-perf-heading-group' }, [presetTitleEl, guardInfoBadge.el]),
+        presetControl.el,
+      ]),
       h('div', { className: 'host-perf-defense-box' }, [
         activeDefensesTitleEl,
         activeDefensesListEl,
@@ -25691,11 +25957,15 @@ const HostPerfView = defineComponent({
     // Rendering Helpers
     // -----------------------------------------------------------------------
     function syncSubTabVisibility() {
+      closeAllInfoBadges();
       patchAttr(subPaneHealth, 'hidden', activeSubTab !== 'health');
       patchAttr(subPaneSpend, 'hidden', activeSubTab !== 'spend');
       patchAttr(subPaneGuard, 'hidden', activeSubTab !== 'guard');
       if (activeSubTab !== 'guard') disarmResetConfig();
-      if (activeSubTab !== 'health') disarmKillBrowsers();
+      if (activeSubTab !== 'health') {
+        disarmKillBrowsers();
+        disarmPurgeKilled();
+      }
       subTabControl.refs?.refreshGlider?.();
       if (activeSubTab === 'health') {
         maintControl.refs?.refreshGlider?.();
@@ -25706,6 +25976,8 @@ const HostPerfView = defineComponent({
     }
 
     function syncMaintVisibility() {
+      closeAllInfoBadges();
+      patchAttr(maintWorkersPane, 'hidden', activeMaintTab !== 'workers');
       patchAttr(maintFixPane, 'hidden', activeMaintTab !== 'fix');
       patchAttr(maintCachePane, 'hidden', activeMaintTab !== 'cache');
       patchAttr(maintLocksPane, 'hidden', activeMaintTab !== 'locks');
@@ -25928,7 +26200,45 @@ const HostPerfView = defineComponent({
           [label]
         );
 
-      if (id === 'missing-workspace-watcher-excludes') {
+      if (id === 'killed-orphan-subagents-bloat') {
+        const kCount = Number(ev.killedCount || 0);
+        const sCount = Number(ev.staleIdleCount || 0);
+        if (kCount > 0) {
+          let armed = false;
+          let armTimer = null;
+          const purgeBtn = mkBtn(t('hostPerf.btnPurgeKilledSubs', { count: kCount }), true, () => {
+            if (!armed) {
+              armed = true;
+              patchText(purgeBtn, t('hostPerf.btnPurgeKilledSubsConfirm'));
+              patchClasses(purgeBtn, { 'is-armed': true });
+              armTimer = setTimeout(() => {
+                armed = false;
+                patchText(purgeBtn, t('hostPerf.btnPurgeKilledSubs', { count: kCount }));
+                patchClasses(purgeBtn, { 'is-armed': false });
+              }, 4000);
+              return;
+            }
+            if (armTimer) clearTimeout(armTimer);
+            armed = false;
+            void runPurgeKilledSubagents();
+          });
+          buttons.push(purgeBtn);
+        }
+        if (sCount > 0) {
+          buttons.push(
+            mkBtn(t('hostPerf.btnArchiveStaleSubs', { count: sCount }), false, () => {
+              void runArchiveStaleSubagents();
+            })
+          );
+        }
+      } else if (id === 'orca-unreleased-workers') {
+        const uCount = Number(ev.unreleasedCount || 0);
+        buttons.push(
+          mkBtn(t('hostPerf.btnReleaseOrcaWorkers', { count: uCount }), true, () => {
+            void runReleaseOrcaWorkers();
+          })
+        );
+      } else if (id === 'missing-workspace-watcher-excludes') {
         buttons.push(
           mkBtn(t('hostPerf.btnFixVscode'), true, () => {
             void runNamedAction('fix_vscode', {}, t('hostPerf.actVscodeDone'));
@@ -26445,6 +26755,145 @@ const HostPerfView = defineComponent({
       renderActiveDefenses(cfg);
     }
 
+    function renderWorkersBody(state) {
+      clearElement(workersBodyEl);
+      const workers = state?.workers || state?.snapshot?.filesystem?.workers || null;
+      const aw = workers?.antigravity || null;
+      const ow = workers?.orca || null;
+
+      if (!aw?.sqliteAvailable && !ow?.available) {
+        workersBodyEl.appendChild(
+          h('p', { className: 'host-perf-empty-text', text: t('hostPerf.workersEmpty') })
+        );
+        return;
+      }
+
+      if (aw?.sqliteAvailable) {
+        workersBodyEl.appendChild(
+          h('div', {
+            className: 'host-perf-summary-strip text-mono',
+            text: t('hostPerf.workersAgySummary', {
+              killed: aw.killedCount ?? 0,
+              killedMb: aw.killedDiskMb ?? 0,
+              stale: aw.staleIdleCount ?? 0,
+              staleMb: aw.staleIdleDiskMb ?? 0,
+              active: aw.activeSubagents ?? 0,
+              swarm: aw.swarmEventFiles ?? 0,
+            }),
+          })
+        );
+      }
+
+      workersBodyEl.appendChild(
+        h('div', {
+          className: 'host-perf-summary-strip text-mono',
+          text: ow?.available
+            ? t('hostPerf.workersOrcaSummary', {
+                live: ow.liveCount ?? 0,
+                unreleased: ow.unreleasedCount ?? 0,
+                released: ow.releasedCount ?? 0,
+              })
+            : t('hostPerf.workersOrcaOffline'),
+        })
+      );
+
+      const actionBtns = [];
+      const kCount = Number(aw?.killedCount || 0);
+      const sCount = Number(aw?.staleIdleCount || 0);
+      const uCount = Number(ow?.unreleasedCount || 0);
+
+      if (kCount > 0) {
+        const purgeBtn = h(
+          'button',
+          {
+            type: 'button',
+            className: purgeKilledArmed ? 'btn-primary host-perf-btn is-armed' : 'btn-primary host-perf-btn',
+            onClick: () => {
+              if (!purgeKilledArmed) {
+                purgeKilledArmed = true;
+                patchText(purgeBtn, t('hostPerf.btnPurgeKilledSubsConfirm'));
+                patchClasses(purgeBtn, { 'is-armed': true });
+                purgeKilledTimer = setTimeout(() => {
+                  disarmPurgeKilled();
+                  renderWorkersBody(latestState);
+                }, 4000);
+                return;
+              }
+              disarmPurgeKilled();
+              void runPurgeKilledSubagents();
+            },
+          },
+          [
+            purgeKilledArmed
+              ? t('hostPerf.btnPurgeKilledSubsConfirm')
+              : t('hostPerf.btnPurgeKilledSubs', { count: kCount }),
+          ]
+        );
+        actionBtns.push(purgeBtn);
+      }
+
+      if (sCount > 0) {
+        actionBtns.push(
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'btn-secondary host-perf-btn',
+              onClick: () => {
+                void runArchiveStaleSubagents();
+              },
+            },
+            [t('hostPerf.btnArchiveStaleSubs', { count: sCount })]
+          )
+        );
+      }
+
+      if (uCount > 0) {
+        actionBtns.push(
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'btn-secondary host-perf-btn',
+              onClick: () => {
+                void runReleaseOrcaWorkers();
+              },
+            },
+            [t('hostPerf.btnReleaseOrcaWorkers', { count: uCount })]
+          )
+        );
+      }
+
+      if (actionBtns.length > 0) {
+        workersBodyEl.appendChild(h('div', { className: 'host-perf-action-row' }, actionBtns));
+      }
+
+      const samples = Array.isArray(aw?.samples) ? aw.samples.slice(0, 6) : [];
+      if (samples.length === 0 && uCount === 0) {
+        workersBodyEl.appendChild(
+          h('p', { className: 'host-perf-empty-text', text: t('hostPerf.workersEmpty') })
+        );
+        return;
+      }
+
+      for (const s of samples) {
+        const badgeText = s.kind === 'killed' ? 'KILLED' : s.kind === 'orphan-parent' ? 'ORPHAN' : 'IDLE';
+        const badgeCls = s.kind === 'killed' ? 'sev-critical' : 'sev-warning';
+        workersBodyEl.appendChild(
+          h('div', { className: 'host-perf-row-card host-perf-curve-row text-mono' }, [
+            h('span', { className: 'host-perf-finding-top' }, [
+              h('span', { className: `host-perf-sev-pill ${badgeCls}`, text: badgeText }),
+              h('span', { className: 'host-perf-finding-title', text: `${s.shortId} · ${s.agentName}` }),
+            ]),
+            h('span', {
+              className: 'host-perf-finding-detail',
+              text: `${s.diskMb} MB · ${s.steps} steps · ${Math.round(s.ageHours)}h`,
+            }),
+          ])
+        );
+      }
+    }
+
     function renderAll(state) {
       latestState = state;
       if (state?.analysis?.status) {
@@ -26452,6 +26901,7 @@ const HostPerfView = defineComponent({
       }
       renderOverviewAndMemory(state);
       renderFindings(state);
+      renderWorkersBody(state);
       renderFixPreviewBody();
       renderCachePreviewBody();
       renderLocksBody(state);
@@ -26512,10 +26962,14 @@ const HostPerfView = defineComponent({
       subTabControl.setProps({ modelValue: activeSubTab, options: getSubTabOptions(), ariaLabel: t('hostPerf.subAria') });
       maintControl.setProps({ modelValue: activeMaintTab, options: getMaintOptions(), ariaLabel: t('hostPerf.maintAria') });
       presetControl.setProps({ modelValue: activePreset, options: getPresetOptions(), ariaLabel: t('hostPerf.presetAria') });
+      for (const badge of infoBadges) {
+        badge.refreshLabels();
+      }
       if (latestState) {
         renderAll(latestState);
       } else {
         renderActiveDefenses(null);
+        renderWorkersBody(null);
         renderFixPreviewBody();
         renderCachePreviewBody();
       }
@@ -26622,6 +27076,70 @@ const HostPerfView = defineComponent({
         } else {
           await refreshStateOnly(false);
         }
+      } catch (err) {
+        showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+      } finally {
+        isRunningAction = false;
+      }
+    }
+
+    async function runPurgeKilledSubagents() {
+      if (isRunningAction) return;
+      isRunningAction = true;
+      try {
+        const res = await callSidecarApi('/api/host-perf/action', {
+          method: 'POST',
+          body: { kind: 'purge_killed_subagents', confirm: true, limit: 50 },
+        });
+        showUiToast({
+          message: t('hostPerf.actPurgeKilledDone', {
+            deleted: res?.deletedCount ?? 0,
+            freedMb: res?.freedMb ?? 0,
+            remaining: res?.remainingKilledCount ?? 0,
+          }),
+          tone: 'ok',
+        });
+        await runLiveSample({ silent: true, isAuto: false, force: true });
+      } catch (err) {
+        showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+      } finally {
+        isRunningAction = false;
+      }
+    }
+
+    async function runArchiveStaleSubagents() {
+      if (isRunningAction) return;
+      isRunningAction = true;
+      try {
+        const res = await callSidecarApi('/api/host-perf/action', {
+          method: 'POST',
+          body: { kind: 'archive_stale_subagents', limit: 30 },
+        });
+        showUiToast({
+          message: t('hostPerf.actArchiveStaleDone', { archived: res?.archivedCount ?? 0 }),
+          tone: 'ok',
+        });
+        await runLiveSample({ silent: true, isAuto: false, force: true });
+      } catch (err) {
+        showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+      } finally {
+        isRunningAction = false;
+      }
+    }
+
+    async function runReleaseOrcaWorkers() {
+      if (isRunningAction) return;
+      isRunningAction = true;
+      try {
+        const res = await callSidecarApi('/api/host-perf/action', {
+          method: 'POST',
+          body: { kind: 'release_orca_workers' },
+        });
+        showUiToast({
+          message: t('hostPerf.actReleaseOrcaDone', { released: res?.releasedCount ?? 0 }),
+          tone: 'ok',
+        });
+        await runLiveSample({ silent: true, isAuto: false, force: true });
       } catch (err) {
         showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
       } finally {
@@ -26818,13 +27336,24 @@ const HostPerfView = defineComponent({
     const onVisibilityChange = () => {
       void syncAutoRefreshLifecycle();
     };
+    const onDocClickCloseInfo = () => {
+      closeAllInfoBadges();
+    };
+    const onDocKeydownCloseInfo = (e) => {
+      if (e?.key === 'Escape') {
+        closeAllInfoBadges();
+      }
+    };
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('visibilitychange', onVisibilityChange);
+      document.addEventListener('click', onDocClickCloseInfo);
+      document.addEventListener('keydown', onDocKeydownCloseInfo);
     }
 
     const unsubUi = uiStore.subscribe(
       (st) => getVisibleMonitorView(st),
       () => {
+        closeAllInfoBadges();
         void syncAutoRefreshLifecycle();
       }
     );
@@ -26839,6 +27368,7 @@ const HostPerfView = defineComponent({
 
     renderActiveDefenses(null);
     renderFindings(null);
+    renderWorkersBody(null);
     renderFixPreviewBody();
     renderCachePreviewBody();
     renderLocksBody(null);
@@ -26848,11 +27378,15 @@ const HostPerfView = defineComponent({
     void syncAutoRefreshLifecycle();
 
     onCleanup(() => {
+      closeAllInfoBadges();
       clearAutoRefreshTimer();
       disarmKillBrowsers();
+      disarmPurgeKilled();
       disarmResetConfig();
       if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
+        document.removeEventListener('click', onDocClickCloseInfo);
+        document.removeEventListener('keydown', onDocKeydownCloseInfo);
       }
       unsubUi();
       unsubI18n();

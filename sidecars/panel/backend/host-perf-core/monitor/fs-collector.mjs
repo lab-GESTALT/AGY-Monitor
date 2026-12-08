@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { round1, sanitizePath } from './schema.mjs';
+import { collectWorkerAudit } from './worker-audit.mjs';
 
 const MIB = 1024 * 1024;
 const MAX_DIR_DEPTH = 3;
@@ -375,7 +376,7 @@ export function checkWorkspaceWatcherConfig(repoRoot = process.cwd(), homeDir = 
 export function collectFilesystemTelemetry(
   homeDir = os.homedir(),
   repoRoot = process.cwd(),
-  { platform = process.platform } = {}
+  { platform = process.platform, execFileSync = null, includeOrcaCli = false } = {}
 ) {
   return {
     brain: collectBrainTelemetry(homeDir),
@@ -383,6 +384,11 @@ export function collectFilesystemTelemetry(
     magpie: collectMagpieTelemetry(homeDir),
     codex: collectCodexTelemetry(homeDir),
     orca: collectOrcaTelemetry(homeDir),
+    workers: collectWorkerAudit({
+      homeDir,
+      execFileSync: execFileSync || undefined,
+      includeOrcaCli,
+    }),
     workspaceWatchers: checkWorkspaceWatcherConfig(repoRoot, homeDir),
   };
 }

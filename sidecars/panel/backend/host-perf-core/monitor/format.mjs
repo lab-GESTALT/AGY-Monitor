@@ -39,6 +39,15 @@ export function formatSnapshotReport(snapshot, analysis) {
         ` | Orca 最大阻塞=${orca?.maxStallMs ?? 0} ms` +
         ` | Magpie usage.jsonl=${magpie?.usageJsonlMb ?? 0} MB (preset=${magpie?.preset ?? 'n/a'})`
     );
+    const workers = snapshot.filesystem.workers;
+    if (workers?.antigravity?.sqliteAvailable || workers?.orca?.available) {
+      const aw = workers.antigravity || {};
+      const ow = workers.orca || {};
+      lines.push(
+        `孤儿代理与旧 Worker: AGY 已终止=${aw.killedCount ?? 0} (${aw.killedDiskMb ?? 0} MB) / 闲置旧子代理=${aw.staleIdleCount ?? 0} (${aw.staleIdleDiskMb ?? 0} MB) / Swarm 事件=${aw.swarmEventFiles ?? 0}` +
+          (ow.available ? ` | Orca 未释放=${ow.unreleasedCount ?? 0} / 已释放=${ow.releasedCount ?? 0}` : '')
+      );
+    }
   }
 
   const topCpu = analysis?.topSpenders?.byCpu || [];

@@ -579,3 +579,132 @@
   border-radius: 10px;
   background: var(--lg-card-bg);
 }
+
+/* Native (i) Information Principle Badges & Popovers */
+.panel:has(.host-perf-info-popover:not([hidden])) {
+  position: relative;
+  z-index: 65;
+}
+
+.host-perf-heading-group,
+.host-perf-workers-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.host-perf-quick-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.host-perf-info-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.host-perf-info-wrap.is-open {
+  z-index: 70;
+}
+
+.host-perf-info-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition:
+    color var(--dur-instant) var(--ease-fast),
+    background-color var(--dur-instant) var(--ease-fast),
+    border-color var(--dur-instant) var(--ease-fast);
+}
+
+.host-perf-info-btn:hover,
+.host-perf-info-wrap.is-open .host-perf-info-btn {
+  color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+  border-color: var(--accent-primary-border);
+}
+
+.host-perf-info-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 80;
+  width: min(310px, calc(100vw - 36px));
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-popover);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  text-align: left;
+  white-space: normal;
+  font-weight: 400;
+}
+
+.host-perf-info-popover.align-right {
+  left: auto;
+  right: 0;
+}
+
+.host-perf-info-popover.is-above {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+.host-perf-info-popover[hidden] {
+  display: none !important;
+}
+
+.host-perf-info-title {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+
+.host-perf-info-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.host-perf-info-k {
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  color: var(--accent-primary);
+}
+
+.host-perf-info-sec.is-safety .host-perf-info-k {
+  color: var(--metric-ok);
+}
+
+.host-perf-info-v {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+[data-ui-theme="liquid-glass"] .host-perf-info-popover {
+  border-radius: 14px;
+  background: var(--lg-overlay-card-bg);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border-color: var(--lg-rim-edge);
+}
+

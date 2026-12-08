@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import {
   createHostPerfController,
   resolveHostPerfDataDir,
@@ -247,6 +248,7 @@ test('HostPerfView tab wiring, i18n parity, emoji-free assets, and release pack 
   const releaseFiles = collectReleaseRuntimeFiles();
   assert.ok(releaseFiles.includes('sidecars/panel/backend/host-perf-actions.mjs'));
   assert.ok(releaseFiles.includes('sidecars/panel/backend/host-perf-sample-worker.mjs'));
+  assert.ok(releaseFiles.includes('sidecars/panel/backend/host-perf-core/monitor/worker-audit.mjs'));
   assert.ok(releaseFiles.includes('sidecars/panel/backend/host-perf-core/hooks/config.mjs'));
   assert.ok(releaseFiles.includes('sidecars/panel/backend/host-perf-core/monitor/host-collector.mjs'));
   assert.ok(releaseFiles.includes('sidecars/panel/backend/host-perf-core/remediate/fixer.mjs'));
@@ -254,6 +256,16 @@ test('HostPerfView tab wiring, i18n parity, emoji-free assets, and release pack 
   assert.equal(normalizeLanguageSetting(''), 'zh-CN');
   assert.equal(normalizeLanguageSetting('en-US'), 'en-US');
   assert.equal(normalizeLanguageSetting('auto'), 'auto');
+
+  const infoTopics = ['overview', 'memory', 'quickActions', 'findings', 'workers', 'maintenance', 'spend', 'guard'];
+  for (const topic of infoTopics) {
+    for (const part of ['title', 'how', 'why', 'safety']) {
+      const key = `hostPerf.info.${topic}.${part}`;
+      assert.ok(I18N_MESSAGES_ZH_CN[key], `Missing zh-CN ${key}`);
+      assert.ok(I18N_MESSAGES_EN_US[key], `Missing en-US ${key}`);
+    }
+  }
+  assert.equal(/font-size\s*:\s*\d/.test(viewCss), false, 'views-host-perf.css must use --fs-* tokens only');
 });
 
 test('POST /api/host-perf/action enforces strict allowlist, Magpie preset switch, and ConversationService calls', async () => {
@@ -354,6 +366,132 @@ test('POST /api/host-perf/action enforces strict allowlist, Magpie preset switch
     assert.equal(convCalls[0].method, 'UpdateConversation');
     assert.equal(convCalls[0].payload.annotations.archived, true);
     assert.equal(convCalls[1].method, 'CreateConversation');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('worker cleanup actions purge only verified killed subagents, archive stale subagents, and release Orca workers', async () => {
+  const req = createRequire(import.meta.url);
+  const { DatabaseSync } = req('node:sqlite');
+  const dir = makeTempDir();
+  try {
+    const fakeHome = path.join(dir, 'home-workers');
+    const agyDir = path.join(fakeHome, '.gemini', 'antigravity');
+    const brainDir = path.join(agyDir, 'brain');
+    const dataDir = path.join(fakeHome, 'data');
+    const lockDir = path.join(fakeHome, 'locks');
+    fs.mkdirSync(brainDir, { recursive: true });
+    fs.mkdirSync(lockDir, { recursive: true });
+
+    const rootId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const killedId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const staleId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const runningId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+
+    const db = new DatabaseSync(path.join(agyDir, 'conversation_summaries.db'));
+    db.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        title TEXT,
+        status TEXT,
+        source INTEGER,
+        parent_conversation_id TEXT,
+        nesting_depth INTEGER,
+        agent_name TEXT,
+        not_fully_idle INTEGER,
+        killed INTEGER,
+        step_count INTEGER,
+        last_modified_time TEXT
+      )
+    `);
+    const ins = db.prepare(
+      'INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    );
+    ins.run(rootId, 'Main', 'CASCADE_RUN_STATUS_IDLE', 1, '', 0, '', 0, 0, 10, '2026-12-08T10:00:00Z');
+    ins.run(killedId, 'Killed', 'CASCADE_RUN_STATUS_IDLE', 16, rootId, 1, 'self', 0, 1, 20, '2026-12-01T10:00:00Z');
+    ins.run(staleId, 'Stale', 'CASCADE_RUN_STATUS_IDLE', 16, rootId, 1, 'research', 0, 0, 15, '2026-12-01T10:00:00Z');
+    ins.run(runningId, 'Live', 'CASCADE_RUN_STATUS_RUNNING', 16, rootId, 1, 'browser', 1, 0, 5, '2026-12-08T14:59:00Z');
+    db.close();
+
+    fs.mkdirSync(path.join(brainDir, killedId), { recursive: true });
+    fs.writeFileSync(path.join(brainDir, killedId, 'trace.bin'), Buffer.alloc(256 * 1024, 1));
+    fs.mkdirSync(path.join(brainDir, rootId), { recursive: true });
+
+    const convCalls = [];
+    const orcaCalls = [];
+    const controller = createHostPerfController({
+      homeDir: fakeHome,
+      dataDir,
+      lockDir,
+      collectHostSnapshot: () => makeFakeSnapshot(),
+      execFileSync: (bin, args) => {
+        orcaCalls.push({ bin, args });
+        if (args.includes('worker-list')) {
+          return JSON.stringify({
+            ok: true,
+            result: {
+              workers: [
+                { dispatchId: 'ctx_unrel99', state: 'succeeded', liveness: 'exited', terminalState: 'open', workspace: 'w1' },
+                { dispatchId: 'ctx_rel88', state: 'succeeded', liveness: 'exited', terminalState: 'released', workspace: 'w2' },
+              ],
+            },
+          });
+        }
+        return JSON.stringify({ ok: true });
+      },
+      callConversationService: async (method, payload) => {
+        convCalls.push({ method, payload });
+        return { ok: true };
+      },
+    });
+    const opts = { hostPerfController: controller };
+
+    // Unconfirmed purge rejected with 400
+    const badPurge = await dispatchBridgeApiRequest(
+      '/api/host-perf/action',
+      'POST',
+      { kind: 'purge_killed_subagents', confirm: false },
+      opts
+    );
+    assert.equal(badPurge.status, 400);
+
+    // Confirmed purge deletes ONLY killedId + its brain dir, never rootId or runningId
+    const purgeRes = await dispatchBridgeApiRequest(
+      '/api/host-perf/action',
+      'POST',
+      { kind: 'purge_killed_subagents', confirm: true },
+      opts
+    );
+    assert.equal(purgeRes.status, 200);
+    assert.equal(JSON.parse(purgeRes.body).deletedCount, 1);
+    assert.equal(fs.existsSync(path.join(brainDir, killedId)), false);
+    assert.equal(fs.existsSync(path.join(brainDir, rootId)), true);
+    assert.equal(convCalls[0].method, 'DeleteConversation');
+    assert.equal(convCalls[0].payload.conversationId, killedId);
+
+    // Archive stale subagents calls UpdateConversation { archived: true } on staleId only
+    const archRes = await dispatchBridgeApiRequest(
+      '/api/host-perf/action',
+      'POST',
+      { kind: 'archive_stale_subagents' },
+      opts
+    );
+    assert.equal(archRes.status, 200);
+    assert.equal(JSON.parse(archRes.body).archivedCount, 1);
+    assert.equal(convCalls[1].method, 'UpdateConversation');
+    assert.equal(convCalls[1].payload.conversationId, staleId);
+
+    // Release Orca workers releases only ctx_unrel99
+    const relRes = await dispatchBridgeApiRequest(
+      '/api/host-perf/action',
+      'POST',
+      { kind: 'release_orca_workers' },
+      opts
+    );
+    assert.equal(relRes.status, 200);
+    assert.deepEqual(JSON.parse(relRes.body).releasedIds, ['ctx_unrel99']);
+    assert.ok(orcaCalls.some((c) => c.args.includes('worker-release') && c.args.includes('ctx_unrel99')));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -346,6 +346,50 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
     });
   }
 
+  const agyWorkers = snapshot?.filesystem?.workers?.antigravity;
+  if (
+    agyWorkers?.sqliteAvailable &&
+    (Number(agyWorkers.killedCount || 0) >= thresholds.killedSubagentsWarnCount ||
+      Number(agyWorkers.killedDiskMb || 0) >= thresholds.killedSubagentsWarnMb ||
+      Number(agyWorkers.staleIdleCount || 0) >= thresholds.staleIdleSubagentsWarnCount)
+  ) {
+    const isCritical =
+      Number(agyWorkers.killedDiskMb || 0) >= 500 || Number(agyWorkers.killedCount || 0) >= 150;
+    findings.push({
+      id: 'killed-orphan-subagents-bloat',
+      severity: isCritical ? 'critical' : 'warning',
+      category: 'workers',
+      summary: `检测到 ${agyWorkers.killedCount} 个已终止子代理残留（占 ${agyWorkers.killedDiskMb} MB）与 ${agyWorkers.staleIdleCount} 个闲置旧子代理（占 ${agyWorkers.staleIdleDiskMb} MB）`,
+      action: '仅针对已终止（killed）子代理分批清理残留目录与索引，并将闲置超 24 小时的旧子代理归档，减少 conversation_summaries.db 与 brain/ 扫描开销。',
+      evidence: {
+        killedCount: agyWorkers.killedCount,
+        killedDiskMb: agyWorkers.killedDiskMb,
+        staleIdleCount: agyWorkers.staleIdleCount,
+        staleIdleDiskMb: agyWorkers.staleIdleDiskMb,
+        orphanParentCount: agyWorkers.orphanParentCount || 0,
+        swarmEventFiles: agyWorkers.swarmEventFiles || 0,
+      },
+    });
+  }
+
+  const orcaWorkers = snapshot?.filesystem?.workers?.orca;
+  if (
+    orcaWorkers?.available &&
+    Number(orcaWorkers.unreleasedCount || 0) >= thresholds.orcaUnreleasedWorkersWarnCount
+  ) {
+    findings.push({
+      id: 'orca-unreleased-workers',
+      severity: 'warning',
+      category: 'workers',
+      summary: `检测到 ${orcaWorkers.unreleasedCount} 个已完工但未释放终端的 Orca Orchestration Worker`,
+      action: '执行 orca orchestration worker-release 释放已完工 Worker 占用的托管终端与内存。',
+      evidence: {
+        unreleasedCount: orcaWorkers.unreleasedCount,
+        dispatchIds: (orcaWorkers.unreleasedDispatches || []).map((d) => d.dispatchId),
+      },
+    });
+  }
+
   const status = findings.some((f) => f.severity === 'critical')
     ? 'critical'
     : findings.some((f) => f.severity === 'warning')

@@ -11,6 +11,7 @@
  * - Path sanitization so raw home directory paths never leak to HTTP clients.
  */
 
+import { execFileSync as nodeExecFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
@@ -28,6 +29,10 @@ import {
 import { sanitizePath } from './host-perf-core/monitor/schema.mjs';
 import { collectHostSnapshot as defaultCollectHostSnapshot } from './host-perf-core/monitor/host-collector.mjs';
 import { analyzeSnapshot } from './host-perf-core/monitor/analyzer.mjs';
+import {
+  collectOrcaWorkerAudit,
+  collectSubagentResidue,
+} from './host-perf-core/monitor/worker-audit.mjs';
 import { createRotatingLedger } from './host-perf-core/ledger/rotating-ledger.mjs';
 import {
   buildOverheadReport,
@@ -54,7 +59,18 @@ const DEFAULT_COOLDOWN_MS = 3000;
 const SAMPLE_WORKER_TIMEOUT_MS = 18_000;
 const JSON_HEADERS = Object.freeze({ 'Cache-Control': 'no-store' });
 const CONVERSATION_ID_RE = /^[a-zA-Z0-9_-]{8,80}$/;
-const ALLOWED_CONVERSATION_METHODS = new Set(['UpdateConversation', 'CreateConversation']);
+const STRICT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ORCA_DISPATCH_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
+const ALLOWED_CONVERSATION_METHODS = new Set([
+  'UpdateConversation',
+  'CreateConversation',
+  'DeleteConversation',
+]);
+
+function isStrictlyInsideDir(candidate, parentDir) {
+  const rel = path.relative(path.resolve(parentDir), path.resolve(candidate));
+  return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel));
+}
 
 export function resolveHostPerfDataDir(explicitDir = null, env = process.env, homeDir = os.homedir()) {
   if (explicitDir && typeof explicitDir === 'string') {
@@ -402,10 +418,15 @@ export function createHostPerfController(customDeps = {}) {
     const currentSnapshot = lastSnapshotPayload?.snapshot || latestRecordedSnapshot;
     const currentAnalysis =
       lastSnapshotPayload?.analysis || (currentSnapshot ? analyzeSnapshot(currentSnapshot) : null);
+    const workers = currentSnapshot?.filesystem?.workers || {
+      antigravity: collectSubagentResidue({ homeDir, sqliteModule: customDeps.sqliteModule }),
+      orca: { available: false, total: 0, liveCount: 0, unreleasedCount: 0, releasedCount: 0, unreleasedDispatches: [], samples: [] },
+    };
 
     return {
       snapshot: currentSnapshot,
       analysis: currentAnalysis,
+      workers,
       snapshotSource: lastSnapshotPayload
         ? 'live'
         : currentSnapshot
@@ -657,6 +678,116 @@ export function createHostPerfController(customDeps = {}) {
             kind,
             conversationId: result?.conversation?.id || null,
             result,
+          },
+        };
+      }
+      case 'purge_killed_subagents': {
+        if (body?.confirm !== true) {
+          return {
+            status: 400,
+            payload: { ok: false, kind, error: 'Explicit confirm=true is required to purge killed subagents' },
+          };
+        }
+        const limit = clampInt(body?.limit, 50, 1, 100);
+        const currentConvId = String(body?.currentConversationId || env?.ANTIGRAVITY_CONVERSATION_ID || '')
+          .trim()
+          .toLowerCase();
+        const audit = collectSubagentResidue({ homeDir, sqliteModule: customDeps.sqliteModule });
+        const targetIds = (audit.killedIds || [])
+          .filter((id) => STRICT_UUID_RE.test(id) && id.toLowerCase() !== currentConvId)
+          .slice(0, limit);
+        const brainDir = path.join(homeDir, '.gemini', 'antigravity', 'brain');
+        let deletedCount = 0;
+        let failedCount = 0;
+        for (const id of targetIds) {
+          try {
+            await callConversationService('DeleteConversation', { conversationId: id });
+            deletedCount += 1;
+            const brainTarget = path.join(brainDir, id);
+            if (fs.existsSync(brainTarget) && isStrictlyInsideDir(brainTarget, brainDir)) {
+              const st = fs.lstatSync(brainTarget);
+              if (!st.isSymbolicLink() && st.isDirectory()) {
+                fs.rmSync(brainTarget, { recursive: true, force: true });
+              }
+            }
+          } catch {
+            failedCount += 1;
+          }
+        }
+        const afterAudit = collectSubagentResidue({ homeDir, sqliteModule: customDeps.sqliteModule });
+        return {
+          status: 200,
+          payload: {
+            ok: true,
+            kind,
+            deletedCount,
+            failedCount,
+            remainingKilledCount: afterAudit.killedCount,
+            freedMb: Math.max(0, Number((audit.killedDiskMb - afterAudit.killedDiskMb).toFixed(1))),
+          },
+        };
+      }
+      case 'archive_stale_subagents': {
+        const limit = clampInt(body?.limit, 30, 1, 100);
+        const currentConvId = String(body?.currentConversationId || env?.ANTIGRAVITY_CONVERSATION_ID || '')
+          .trim()
+          .toLowerCase();
+        const audit = collectSubagentResidue({ homeDir, sqliteModule: customDeps.sqliteModule });
+        const targetIds = (audit.staleIdleIds || [])
+          .filter((id) => STRICT_UUID_RE.test(id) && id.toLowerCase() !== currentConvId)
+          .slice(0, limit);
+        let archivedCount = 0;
+        let failedCount = 0;
+        for (const id of targetIds) {
+          try {
+            await callConversationService('UpdateConversation', {
+              conversationId: id,
+              annotations: { archived: true },
+            });
+            archivedCount += 1;
+          } catch {
+            failedCount += 1;
+          }
+        }
+        return {
+          status: 200,
+          payload: {
+            ok: true,
+            kind,
+            archivedCount,
+            failedCount,
+            remainingStaleCount: Math.max(0, (audit.staleIdleCount || 0) - archivedCount),
+          },
+        };
+      }
+      case 'release_orca_workers': {
+        const execFn = customDeps.execFileSync || nodeExecFileSync;
+        const orcaAudit = collectOrcaWorkerAudit({ homeDir, execFileSync: execFn, enabled: true });
+        const targets = (orcaAudit.unreleasedDispatches || []).filter((d) =>
+          ORCA_DISPATCH_ID_RE.test(String(d?.dispatchId || ''))
+        );
+        const releasedIds = [];
+        let failedCount = 0;
+        for (const item of targets) {
+          try {
+            execFn(
+              'orca',
+              ['orchestration', 'worker-release', '--environment', 'local', '--dispatch', item.dispatchId],
+              { encoding: 'utf8', timeout: 8000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
+            );
+            releasedIds.push(item.dispatchId);
+          } catch {
+            failedCount += 1;
+          }
+        }
+        return {
+          status: 200,
+          payload: {
+            ok: true,
+            kind,
+            releasedCount: releasedIds.length,
+            failedCount,
+            releasedIds,
           },
         };
       }
