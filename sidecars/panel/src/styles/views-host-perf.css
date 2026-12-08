@@ -73,6 +73,12 @@
   border-color: var(--accent-primary-border);
 }
 
+.host-perf-auto-pill.is-low-ram {
+  color: var(--metric-warn);
+  background: var(--metric-warn-soft);
+  border-color: color-mix(in srgb, var(--metric-warn) 38%, var(--border-hairline));
+}
+
 .host-perf-meta-time {
   font-size: var(--fs-xs);
   color: var(--text-muted);
@@ -175,6 +181,17 @@
 .host-perf-foot-chip {
   font-size: var(--fs-xs);
   color: var(--text-secondary);
+}
+
+.host-perf-top-ram-line {
+  font-size: var(--fs-2xs);
+  color: var(--text-muted);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.host-perf-top-ram-line[hidden] {
+  display: none !important;
 }
 
 .host-perf-subtab-bar {

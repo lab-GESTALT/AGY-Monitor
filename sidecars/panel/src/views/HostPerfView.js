@@ -22,6 +22,7 @@ import { SegmentedControl } from '../components/ui/SegmentedControl.js';
 
 const AUTO_REFRESH_STORAGE_KEY = 'agy.hostPerfAutoRefresh';
 const AUTO_REFRESH_INTERVAL_MS = 15_000;
+const AUTO_REFRESH_LOW_RAM_INTERVAL_MS = 45_000;
 const AUTO_LEDGER_CADENCE_MS = 60_000;
 
 const PREVENTION_PRESETS = Object.freeze({
@@ -85,6 +86,7 @@ const FINDING_ACTION_TIER = Object.freeze({
   'missing-workspace-watcher-excludes': 0,
   'magpie-background-io-burn': 0,
   'antigravity-brain-conversation-bloat': 0,
+  'external-memory-pressure-spike': 1,
   'low-free-ram': 1,
   'antigravity-gpu-dwm-repaint-storm': 1,
   'antigravity-renderer-ram-bloat': 1,
@@ -221,6 +223,11 @@ function localizeFinding(f) {
     gpuOneCorePct: ev.gpuOneCorePct ?? 0,
     dwmOneCorePct: ev.dwmOneCorePct ?? 0,
     maxRendererWriteMb: ev.maxRendererWriteMb ?? 0,
+    maxRendererWriteMbPerSec: ev.maxRendererWriteMbPerSec ?? 0,
+    processName: ev.processName ?? 'process',
+    pid: ev.pid ?? 0,
+    ramMb: ev.ramMb ?? 0,
+    ramPctOfTotal: ev.ramPctOfTotal ?? 0,
     rendererCount: ev.rendererCount ?? 0,
     rendererTotalRamMb: ev.rendererTotalRamMb ?? 0,
     rendererPeakRamMb: ev.rendererPeakRamMb ?? 0,
@@ -503,14 +510,24 @@ export const HostPerfView = defineComponent({
       }
     }
 
+    function isLowRamBackoffActive(state = latestState) {
+      const freeRamMb = Number(state?.snapshot?.memory?.freeRamMb);
+      if (!Number.isFinite(freeRamMb)) return false;
+      const critGb = Number(activeConfig?.criticalLowRamGb ?? 3.5);
+      return freeRamMb < (Number.isFinite(critGb) && critGb > 0 ? critGb : 3.5) * 1024;
+    }
+
     function scheduleNextAutoRefresh() {
       clearAutoRefreshTimer();
       if (isDestroyed || !autoRefreshEnabled || !isTabActivelyVisible()) return;
+      const intervalMs = isLowRamBackoffActive()
+        ? AUTO_REFRESH_LOW_RAM_INTERVAL_MS
+        : AUTO_REFRESH_INTERVAL_MS;
       autoRefreshTimer = setTimeout(() => {
         autoRefreshTimer = null;
         if (isDestroyed || !autoRefreshEnabled || !isTabActivelyVisible()) return;
         void runLiveSample({ silent: true, isAuto: true });
-      }, AUTO_REFRESH_INTERVAL_MS);
+      }, intervalMs);
     }
 
     function disarmKillBrowsers() {
@@ -565,11 +582,16 @@ export const HostPerfView = defineComponent({
     );
 
     function syncAutoPillUi() {
+      const lowRamBackoff = autoRefreshEnabled && isLowRamBackoffActive();
       patchText(
         autoRefreshBtn,
-        autoRefreshEnabled ? t('hostPerf.autoRefreshOn') : t('hostPerf.autoRefreshOff')
+        lowRamBackoff
+          ? t('hostPerf.autoRefreshLowRam')
+          : autoRefreshEnabled
+            ? t('hostPerf.autoRefreshOn')
+            : t('hostPerf.autoRefreshOff')
       );
-      patchClasses(autoRefreshBtn, { 'is-active': autoRefreshEnabled });
+      patchClasses(autoRefreshBtn, { 'is-active': autoRefreshEnabled, 'is-low-ram': lowRamBackoff });
       patchAttr(autoRefreshBtn, 'aria-pressed', autoRefreshEnabled ? 'true' : 'false');
     }
 
@@ -693,6 +715,7 @@ export const HostPerfView = defineComponent({
       gpuVramLineEl,
       diskCacheLineEl,
     ]);
+    const topRamLineEl = h('div', { className: 'host-perf-top-ram-line text-mono', hidden: true });
 
     const memoryInfoBadge = createInfoBadge('memory');
     const memoryCard = h('section', { className: 'panel host-perf-memory-panel' }, [
@@ -707,6 +730,7 @@ export const HostPerfView = defineComponent({
       memBarEl,
       memLegendGrid,
       memFooterEl,
+      topRamLineEl,
     ]);
 
     // -----------------------------------------------------------------------
@@ -1316,6 +1340,19 @@ export const HostPerfView = defineComponent({
       } else {
         patchText(diskCacheLineEl, t('hostPerf.diskCacheLine', { mb: '--' }));
       }
+
+      const topRamRows = (Array.isArray(snap?.topRam) ? snap.topRam : [])
+        .filter((p) => p && p.name && Number(p.ramMb) >= 256)
+        .slice(0, 3);
+      if (topRamRows.length > 0) {
+        const items = topRamRows.map((p) => `${p.name} ${fmtMbShort(p.ramMb)}`).join(' · ');
+        patchText(topRamLineEl, t('hostPerf.topRamLine', { items }));
+        patchAttr(topRamLineEl, 'hidden', false);
+      } else {
+        patchAttr(topRamLineEl, 'hidden', true);
+      }
+
+      syncAutoPillUi();
     }
 
     function buildFindingInlineActions(f) {
@@ -1448,6 +1485,19 @@ export const HostPerfView = defineComponent({
           void runNamedAction('kill_orphan_browsers', { confirm: true }, t('hostPerf.fixBrowsersKilled'));
         });
         buttons.push(killBtn);
+      } else if (id === 'external-memory-pressure-spike') {
+        buttons.push(
+          mkBtn(t('hostPerf.btnTuneGuard'), false, () => {
+            activeSubTab = 'guard';
+            subTabControl.setProps({ modelValue: 'guard', options: getSubTabOptions() });
+            syncSubTabVisibility();
+          })
+        );
+        buttons.push(
+          mkBtn(t('hostPerf.btnQuickRelease'), false, () => {
+            void runNamedAction('quick_release', {}, t('hostPerf.quickReleaseDone'));
+          })
+        );
       } else if (
         id === 'antigravity-gpu-dwm-repaint-storm' ||
         id === 'antigravity-renderer-ram-bloat' ||

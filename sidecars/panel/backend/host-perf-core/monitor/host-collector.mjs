@@ -53,6 +53,18 @@ function sanitizeProcessRow(row, homeDir) {
     handles: Number(row?.handles) || 0,
     readMb: round1(Number(row?.readMb) || 0),
     writeMb: round1(Number(row?.writeMb) || 0),
+    readMbPerSec:
+      row?.readMbPerSec !== null &&
+      row?.readMbPerSec !== undefined &&
+      Number.isFinite(Number(row.readMbPerSec))
+        ? round1(Number(row.readMbPerSec))
+        : null,
+    writeMbPerSec:
+      row?.writeMbPerSec !== null &&
+      row?.writeMbPerSec !== undefined &&
+      Number.isFinite(Number(row.writeMbPerSec))
+        ? round1(Number(row.writeMbPerSec))
+        : null,
     pageFaults: Number(row?.pageFaults) || 0,
     cmd: sanitizeCommandLine(String(row?.cmd || ''), homeDir),
   };
@@ -68,6 +80,8 @@ export function collectWindowsProcessTelemetry(
     `$os = Get-CimInstance Win32_OperatingSystem`,
     `$cores = (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors`,
     `$p1 = @(Get-Process -ErrorAction SilentlyContinue | Select-Object Id,Name,CPU,WorkingSet64,Handles)`,
+    `$cim1 = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Select-Object ProcessId,ReadTransferCount,WriteTransferCount)`,
+    `$cm1 = @{}; foreach ($c1 in $cim1) { $cm1[[int]$c1.ProcessId] = $c1 }`,
     `Start-Sleep -Seconds ${safeSample}`,
     `$p2 = @(Get-Process -ErrorAction SilentlyContinue | Select-Object Id,Name,CPU,WorkingSet64,PrivateMemorySize64,Handles)`,
     `$m = @{}; foreach ($x in $p1) { $m[[int]$x.Id] = $x }`,
@@ -97,7 +111,10 @@ export function collectWindowsProcessTelemetry(
     `  $d = if ($null -ne $prev -and $null -ne $y.CPU -and $null -ne $prev.CPU) { [double]$y.CPU - [double]$prev.CPU } else { 0.0 }`,
     `  if ($d -lt 0) { $d = 0.0 }`,
     `  $ci = $cm[[int]$y.Id]`,
+    `  $ci1 = $cm1[[int]$y.Id]`,
     `  $gmem = $gpuPidMap[[int]$y.Id]`,
+    `  $dRead = if ($null -ne $ci -and $null -ne $ci1 -and $null -ne $ci.ReadTransferCount -and $null -ne $ci1.ReadTransferCount) { [math]::Max(0.0, [double]$ci.ReadTransferCount - [double]$ci1.ReadTransferCount) } else { 0.0 }`,
+    `  $dWrite = if ($null -ne $ci -and $null -ne $ci1 -and $null -ne $ci.WriteTransferCount -and $null -ne $ci1.WriteTransferCount) { [math]::Max(0.0, [double]$ci.WriteTransferCount - [double]$ci1.WriteTransferCount) } else { 0.0 }`,
     `  [PSCustomObject]@{`,
     `    pid = [int]$y.Id`,
     `    name = [string]$y.Name`,
@@ -111,6 +128,8 @@ export function collectWindowsProcessTelemetry(
     `    handles = if ($null -ne $y.Handles) { [int]$y.Handles } else { 0 }`,
     `    readMb = if ($null -ne $ci -and $null -ne $ci.ReadTransferCount) { [math]::Round(([double]$ci.ReadTransferCount) / 1MB, 1) } else { 0 }`,
     `    writeMb = if ($null -ne $ci -and $null -ne $ci.WriteTransferCount) { [math]::Round(([double]$ci.WriteTransferCount) / 1MB, 1) } else { 0 }`,
+    `    readMbPerSec = [math]::Round($dRead / 1MB / ${safeSample}.0, 2)`,
+    `    writeMbPerSec = [math]::Round($dWrite / 1MB / ${safeSample}.0, 2)`,
     `    pageFaults = if ($null -ne $ci -and $null -ne $ci.PageFaults) { [int64]$ci.PageFaults } else { 0 }`,
     `    cmd = if ($null -ne $ci -and $ci.CommandLine) { $ci.CommandLine.Substring(0, [Math]::Min(320, $ci.CommandLine.Length)) } else { '' }`,
     `  }`,

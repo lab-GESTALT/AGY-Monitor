@@ -87,6 +87,54 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
         evidence: { freeRamMb, thresholdMb: thresholds.warnFreeRamMb },
       });
     }
+
+    if (freeRamMb < thresholds.warnFreeRamMb) {
+      const extPool = new Map();
+      for (const list of [snapshot?.topRam || [], watched]) {
+        for (const p of list) {
+          if (!p || typeof p.pid !== 'number') continue;
+          const pname = lower(p.name);
+          if (
+            !pname ||
+            pname === 'antigravity' ||
+            pname === 'language_server' ||
+            pname === 'memory compression'
+          ) {
+            continue;
+          }
+          const prev = extPool.get(p.pid);
+          if (!prev || Number(p.ramMb || 0) > Number(prev.ramMb || 0)) {
+            extPool.set(p.pid, p);
+          }
+        }
+      }
+      let topExt = null;
+      for (const candidate of extPool.values()) {
+        if (!topExt || Number(candidate.ramMb || 0) > Number(topExt.ramMb || 0)) {
+          topExt = candidate;
+        }
+      }
+      if (topExt && Number(topExt.ramMb || 0) >= thresholds.externalProcessRamSpikeMb) {
+        const totalRamMb = Number(snapshot?.memory?.totalRamMb || 0);
+        const ramMb = round1(Number(topExt.ramMb || 0));
+        const ramPctOfTotal = totalRamMb > 0 ? round1((ramMb / totalRamMb) * 100) : 0;
+        findings.push({
+          id: 'external-memory-pressure-spike',
+          severity: freeRamMb < thresholds.criticalFreeRamMb ? 'critical' : 'warning',
+          category: 'memory',
+          summary: `外部进程 ${topExt.name} (PID ${topExt.pid}) 占用 ${ramMb} MB 内存（约 ${ramPctOfTotal}%），导致宿主机可用内存降至 ${freeRamMb} MB`,
+          action:
+            '当前低内存主因来自外部进程瞬时高占用；Antigravity 守卫已自动收紧本地并发与子代理派生。待外部任务结束或空闲回收后内存会自动回落，期间请避免并行启动重测试或构建。',
+          evidence: {
+            processName: String(topExt.name || 'process'),
+            pid: Number(topExt.pid || 0),
+            ramMb,
+            ramPctOfTotal,
+            freeRamMb,
+          },
+        });
+      }
+    }
   }
 
   const agyGpu = watched.find(
@@ -96,6 +144,21 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
     (p) => lower(p.name) === 'antigravity' && lower(p.cmd).includes('--type=renderer')
   );
   const maxRendererWriteMb = agyRenderers.reduce((max, p) => Math.max(max, Number(p.writeMb) || 0), 0);
+  const maxRendererOneCorePct = agyRenderers.reduce(
+    (max, p) => Math.max(max, Number(p.oneCorePct) || 0),
+    0
+  );
+  const hasLiveWriteRate = agyRenderers.some(
+    (p) => typeof p.writeMbPerSec === 'number' && Number.isFinite(p.writeMbPerSec)
+  );
+  const maxRendererWriteMbPerSec = hasLiveWriteRate
+    ? round1(
+        agyRenderers.reduce(
+          (max, p) => Math.max(max, Number.isFinite(Number(p.writeMbPerSec)) ? Number(p.writeMbPerSec) : 0),
+          0
+        )
+      )
+    : null;
   const dwm = watched.find((p) => lower(p.name) === 'dwm');
   const occlusionDisabled = Boolean(agyGpu && lower(agyGpu.cmd).includes('calculatenativewinocclusion'));
 
@@ -105,15 +168,22 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
       Number(agyGpu.oneCorePct) >= thresholds.antigravityGpuOneCorePct &&
       Number(dwm.oneCorePct) >= thresholds.dwmOneCorePct
   );
-  const rendererStorm = maxRendererWriteMb >= thresholds.antigravityRendererWriteMb;
+  const rendererStorm = hasLiveWriteRate
+    ? maxRendererWriteMbPerSec >= thresholds.antigravityRendererWriteMbPerSec ||
+      (maxRendererWriteMb >= thresholds.antigravityRendererWriteMb &&
+        maxRendererOneCorePct >= thresholds.antigravityRendererActiveOneCorePct)
+    : maxRendererWriteMb >= thresholds.antigravityRendererWriteMb &&
+      maxRendererOneCorePct >= thresholds.antigravityRendererActiveOneCorePct;
 
   if (gpuAndDwmLockstep || rendererStorm) {
+    const rateNote =
+      maxRendererWriteMbPerSec !== null ? `，实时写入 ${maxRendererWriteMbPerSec} MB/s` : '';
     findings.push({
       id: 'antigravity-gpu-dwm-repaint-storm',
       severity: 'critical',
       category: 'gpu-dwm',
       summary:
-        `检测到 Antigravity GPU/Renderer 与 DWM 重绘风暴（GPU=${agyGpu?.oneCorePct ?? 0}% 单核，DWM=${dwm?.oneCorePct ?? 0}% 单核，Renderer 累计写入 ${maxRendererWriteMb} MB` +
+        `检测到 Antigravity GPU/Renderer 与 DWM 重绘风暴（GPU=${agyGpu?.oneCorePct ?? 0}% 单核，DWM=${dwm?.oneCorePct ?? 0}% 单核${rateNote}，Renderer 累计写入 ${maxRendererWriteMb} MB` +
         (occlusionDisabled ? '，且宿主禁用了 CalculateNativeWinOcclusion' : '') +
         '）',
       action: '立即通过「交接开新会话」切到干净对话并关闭旧会话页签，释放累积 DOM 与 GPU 缓冲，同时保持 .vscode/settings.json 开启 workbench.reduceMotion（注意：/compact 仅压缩云端上下文，不会卸载本地 DOM）。',
@@ -121,6 +191,8 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
         gpuOneCorePct: agyGpu?.oneCorePct ?? 0,
         dwmOneCorePct: dwm?.oneCorePct ?? 0,
         maxRendererWriteMb,
+        maxRendererWriteMbPerSec,
+        maxRendererOneCorePct,
         occlusionDisabled,
       },
     });

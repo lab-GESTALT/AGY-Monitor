@@ -755,4 +755,8 @@ export const I18N_MESSAGES_EN_US = Object.freeze({
   'hostPerf.spendCurveMeta': '{kbPerTurn} KB/turn · {mib} MiB · sub={subs}',
   'hostPerf.workerSampleMeta': '{mb} MB · {steps} steps · {hours}h',
   'hostPerf.remoteReadonlyNotice': 'Connected to a remote SSH endpoint; host remediation mutations are local-only.',
+  'hostPerf.autoRefreshLowRam': 'Auto 45s · Low RAM',
+  'hostPerf.topRamLine': 'Top RAM: {items}',
+  'hostPerf.f.external-memory-pressure-spike.title': 'External process {processName} (PID {pid}) using {ramMb} MB ({ramPctOfTotal}%), free RAM dropped to {freeRamMb} MB',
+  'hostPerf.f.external-memory-pressure-spike.action': 'Driven by an external process memory spike; guard automatically throttled local concurrency and auto-refresh cadence until external memory releases.',
 });

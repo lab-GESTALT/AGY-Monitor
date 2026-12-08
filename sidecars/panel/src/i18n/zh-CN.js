@@ -755,4 +755,8 @@ export const I18N_MESSAGES_ZH_CN = Object.freeze({
   'hostPerf.spendCurveMeta': '{kbPerTurn} KB/轮 · {mib} MiB · 子代理 {subs}',
   'hostPerf.workerSampleMeta': '{mb} MB · {steps} 步 · {hours}h',
   'hostPerf.remoteReadonlyNotice': '当前连接到远程 SSH 端点，宿主机性能变更操作仅限本地主机。',
+  'hostPerf.autoRefreshLowRam': '自动 45s · 省内存',
+  'hostPerf.topRamLine': '内存前排：{items}',
+  'hostPerf.f.external-memory-pressure-spike.title': '外部进程 {processName} (PID {pid}) 占用 {ramMb} MB（约 {ramPctOfTotal}%），可用内存降至 {freeRamMb} MB',
+  'hostPerf.f.external-memory-pressure-spike.action': '主因来自外部进程瞬时高内存占用；守卫已自动降频并收紧本地测试/子代理并发，待外部任务结束或自动卸载后内存将自行回落。',
 });

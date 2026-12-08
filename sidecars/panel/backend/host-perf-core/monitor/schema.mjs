@@ -16,6 +16,9 @@ export const DEFAULT_THRESHOLDS = Object.freeze({
   antigravityGpuOneCorePct: 50,
   dwmOneCorePct: 50,
   antigravityRendererWriteMb: 50_000,
+  antigravityRendererWriteMbPerSec: 15,
+  antigravityRendererActiveOneCorePct: 35,
+  externalProcessRamSpikeMb: 3072,
   antigravityRendererRamWarnMb: 1200,
   antigravityRendererRamCriticalMb: 2400,
   antigravityGpuVramWarnMb: 512,
@@ -45,7 +48,7 @@ export const DEFAULT_THRESHOLDS = Object.freeze({
 });
 
 export const WATCHED_PROCESS_REGEX_PS =
-  '^(Antigravity|language_server|dwm|magpie|chrome|chrome-headless-shell|node|msedgewebview2|GWCtlSrv|everything|GameViewer|codex|Orca|ffmpeg|python)$';
+  '^(Antigravity|language_server|dwm|magpie|chrome|chrome-headless-shell|node|msedgewebview2|GWCtlSrv|everything|GameViewer|codex|Orca|ffmpeg|python|alma-server|Alma|ollama|vmmem|vmmemWSL)$';
 
 const SECRET_ASSIGN_RE =
   /((?:--)?(?:token|secret|apikey|api_key|api-key|password|passwd|authorization|access_token|refresh_token))([=:]\s*|\s+)([^\s"']+)/gi;

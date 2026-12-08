@@ -13,6 +13,7 @@ import {
 } from '../backend/host-perf-actions.mjs';
 import { dispatchBridgeApiRequest } from '../backend/api-actions.mjs';
 import { SCHEMA_VERSION } from '../backend/host-perf-core/monitor/schema.mjs';
+import { analyzeSnapshot } from '../backend/host-perf-core/monitor/analyzer.mjs';
 import { collectReleaseRuntimeFiles } from '../scripts/pack-release-zip.mjs';
 import { getViewTabs } from '../src/store/uiStore.js';
 import { I18N_MESSAGES_ZH_CN } from '../src/i18n/zh-CN.js';
@@ -740,6 +741,54 @@ test('pstack hardening: JSON-array workspace_uris, UTF-8 tail slicing, CRLF Magp
     const zhKeys = Object.keys(I18N_MESSAGES_ZH_CN).sort();
     const enKeys = Object.keys(I18N_MESSAGES_EN_US).sort();
     assert.deepEqual(zhKeys, enKeys, 'zh-CN and en-US must have 100% key parity');
+    assert.ok(I18N_MESSAGES_ZH_CN['hostPerf.f.external-memory-pressure-spike.title']);
+    assert.ok(I18N_MESSAGES_EN_US['hostPerf.f.external-memory-pressure-spike.title']);
+    assert.match(viewSrc, /AUTO_REFRESH_LOW_RAM_INTERVAL_MS/);
+    assert.match(viewSrc, /host-perf-top-ram-line/);
+
+    // Synced analyzer avoids false-positive repaint storm on calm high-lifetime writeMb and flags external RAM spikes
+    const calmExtSnap = makeFakeSnapshot(2400);
+    calmExtSnap.watched = [
+      {
+        pid: 15004,
+        name: 'Antigravity',
+        oneCorePct: 8,
+        allCoresPct: 0.2,
+        cpuSec: 3000,
+        ramMb: 650,
+        handles: 800,
+        readMb: 1000,
+        writeMb: 520000,
+        readMbPerSec: 0.1,
+        writeMbPerSec: 0.2,
+        pageFaults: 1000,
+        cmd: 'Antigravity --type=renderer',
+      },
+    ];
+    calmExtSnap.topRam = [
+      {
+        pid: 29092,
+        name: 'alma-server',
+        oneCorePct: 10,
+        allCoresPct: 0.3,
+        cpuSec: 400,
+        ramMb: 10578,
+        handles: 400,
+        readMb: 500,
+        writeMb: 50,
+        pageFaults: 1000,
+        cmd: 'alma-server.exe serve',
+      },
+    ];
+    const extAnalysis = analyzeSnapshot(calmExtSnap);
+    assert.equal(
+      extAnalysis.findings.some((f) => f.id === 'antigravity-gpu-dwm-repaint-storm'),
+      false
+    );
+    const extFinding = extAnalysis.findings.find((f) => f.id === 'external-memory-pressure-spike');
+    assert.ok(extFinding);
+    assert.equal(extFinding.evidence.processName, 'alma-server');
+    assert.equal(extFinding.evidence.ramMb, 10578);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
