@@ -5466,6 +5466,118 @@ html[data-standalone="true"] .app-shell {
   background: var(--metric-danger-soft);
 }
 
+.host-perf-btn:disabled,
+.host-perf-inline-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.host-perf-busy-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--accent-primary-border);
+  background: var(--accent-primary-soft);
+  color: var(--text-primary);
+  font-size: var(--fs-xs);
+}
+
+.host-perf-busy-banner[hidden],
+.host-perf-progress-card[hidden] {
+  display: none !important;
+}
+
+.host-perf-busy-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.host-perf-busy-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-primary);
+  flex-shrink: 0;
+  animation: hp-busy-pulse 1.2s ease-in-out infinite;
+}
+
+.host-perf-progress-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 11px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--accent-primary-border);
+  background: var(--surface-subtle);
+}
+
+.host-perf-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.host-perf-progress-title {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.host-perf-progress-track {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-track);
+  overflow: hidden;
+}
+
+.host-perf-progress-fill {
+  height: 100%;
+  width: var(--hp-progress-pct, 0%);
+  border-radius: inherit;
+  background: var(--accent-primary);
+  transition: width 220ms ease;
+}
+
+.host-perf-progress-fill.is-indeterminate {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 38%;
+  animation: hp-indeterminate-slide 1.15s ease-in-out infinite;
+}
+
+.host-perf-progress-meta {
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+@keyframes hp-busy-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
+@keyframes hp-indeterminate-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
 .host-perf-bullet-list {
   margin: 0;
   padding-left: 16px;
@@ -5696,6 +5808,10 @@ html[data-standalone="true"] .app-shell {
 :host([data-ui-theme="liquid-glass"]) .host-perf-empty-box,
 [data-ui-theme="liquid-glass"] .host-perf-quick-bar,
 :host([data-ui-theme="liquid-glass"]) .host-perf-quick-bar,
+[data-ui-theme="liquid-glass"] .host-perf-progress-card,
+:host([data-ui-theme="liquid-glass"]) .host-perf-progress-card,
+[data-ui-theme="liquid-glass"] .host-perf-busy-banner,
+:host([data-ui-theme="liquid-glass"]) .host-perf-busy-banner,
 [data-ui-theme="liquid-glass"] .host-perf-defense-box,
 :host([data-ui-theme="liquid-glass"]) .host-perf-defense-box,
 [data-ui-theme="liquid-glass"] .host-perf-summary-strip,
@@ -5934,7 +6050,9 @@ html[data-standalone="true"] .app-shell {
 }
 
 [data-modern-ui="true"]:not([data-ui-theme="liquid-glass"]) .host-perf-row-card,
-:host([data-modern-ui="true"]:not([data-ui-theme="liquid-glass"])) .host-perf-row-card {
+:host([data-modern-ui="true"]:not([data-ui-theme="liquid-glass"])) .host-perf-row-card,
+[data-modern-ui="true"]:not([data-ui-theme="liquid-glass"]) .host-perf-progress-card,
+:host([data-modern-ui="true"]:not([data-ui-theme="liquid-glass"])) .host-perf-progress-card {
   border-radius: 12px;
   border: 1px solid var(--modern-divider);
   background: var(--modern-surface-subtle);

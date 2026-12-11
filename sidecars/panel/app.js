@@ -1912,21 +1912,22 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
   'hostPerf.handoffSessionDone': '已创建干净新会话并复制交接摘要，切至新会话粘贴即可继续（彻底卸掉旧 DOM）',
   'hostPerf.handoffSessionFallback': '已创建干净新会话，请切换至新会话并关闭旧会话页签以释放本地 DOM',
   'hostPerf.newSessionDone': '已创建新会话，可切换至干净对话继续工作',
-  'hostPerf.quickReleaseDone': '已完成安全释放与工作区防卡顿加固',
+  'hostPerf.quickReleaseDone': '已完成安全释放（未触碰或归档任何会话记录）',
   'hostPerf.guardActiveChip': '防线护航 {total} 次 · 拦改 {guarded} 次',
   'hostPerf.btnFixVscode': '一键补齐配置',
-  'hostPerf.btnArchiveMagpie': '归档 Magpie 日志',
+  'hostPerf.btnArchiveMagpie': '轮转压缩 Magpie 日志',
   'hostPerf.btnSetMagpieEssentials': '切换 essentials',
   'hostPerf.btnArchiveConv': '归档该旧会话',
+  'hostPerf.btnArchiveConvConfirm': '再次点击确认归档（仅隐藏，不删数据）',
   'hostPerf.btnTuneGuard': '调优守卫',
   'hostPerf.btnCheckCache': '检查离线缓存',
   'hostPerf.btnCopyCleanCache': '复制冷清理命令',
   'hostPerf.btnCopyDisableDisplays': '复制停用虚拟屏命令',
   'hostPerf.btnCopyPauseGlasswire': '复制暂停服务命令',
   'hostPerf.actVscodeDone': '已补齐 .vscode/settings.json 监听排除与降动效',
-  'hostPerf.actMagpieLogDone': '已归档并清空 Magpie 超大日志',
+  'hostPerf.actMagpieLogDone': '已轮转压缩并清空 Magpie 超大日志',
   'hostPerf.actMagpiePresetDone': '已将 Magpie 切换为 essentials 预设',
-  'hostPerf.actArchiveConvDone': '已安全归档超大旧会话（可恢复）',
+  'hostPerf.actArchiveConvDone': '已归档该旧会话（仅从默认列表隐藏，历史数据未删除，可恢复）',
   'hostPerf.presetTitle': '预防强度预设',
   'hostPerf.presetAria': '选择主动预防强度预设',
   'hostPerf.presetProactive': '积极预防',
@@ -1962,7 +1963,7 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
   'hostPerf.f.host-network-inspector-amplification.title': 'GlassWire 服务（GWCtlSrv）回环检测开销过高（累计读 {readMb} MB，单核 {oneCorePct}%）',
   'hostPerf.f.host-network-inspector-amplification.action': '建议可逆暂停 GlassWire 服务并设为手动，消除 127.0.0.1 本地回环检测风暴。',
   'hostPerf.f.magpie-background-io-burn.title': 'Magpie 后台负载或配置偏重（单核 {oneCorePct}%，累计读 {readMb} MB，日志 {usageJsonlMb} MB，预设 {preset}）',
-  'hostPerf.f.magpie-background-io-burn.action': '可直接一键归档超大日志并切换为 essentials 预设。',
+  'hostPerf.f.magpie-background-io-burn.action': '可直接一键轮转压缩超大日志并切换为 essentials 预设。',
   'hostPerf.f.codex-storage-wal-contention.title': 'Codex 状态库体积或写锁竞争偏高（历史 {threadHistoryMb} MB，日志 {logsDbMb} MB，WAL {codexWalMb} MB，写锁 {activeWriterLocks}）',
   'hostPerf.f.codex-storage-wal-contention.action': '错峰执行跨宿主构建与测试，可切换「积极预防」降低并发度。',
   'hostPerf.f.orca-main-thread-stall.title': '检测到 Orca 主线程阻塞记录（{stallCount} 次，最长 {maxStallMs} ms）',
@@ -1974,9 +1975,9 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
   'hostPerf.f.headless-chromium-leak.title': '检测到 {count} 个残留孤儿无头浏览器进程（chrome-headless-shell）',
   'hostPerf.f.headless-chromium-leak.action': '点击下方按钮经二次确认即可直接释放残留无头浏览器内存。',
   'hostPerf.f.antigravity-brain-conversation-bloat.title': '检测到超大 Antigravity 会话目录（{shortId}：{sizeMb} MB，{files} 个文件；共 {conversationCount} 个会话）',
-  'hostPerf.f.antigravity-brain-conversation-bloat.action': '可直接一键归档该超大旧会话（可恢复），并点击「交接开新会话」切离膨胀对话（/compact 不会缩小本地 .db 与 brain/ 目录）。',
+  'hostPerf.f.antigravity-brain-conversation-bloat.action': '推荐点击「交接开新会话」切离膨胀对话（/compact 不会缩小本地 .db 与 brain/ 目录）。归档仅从默认列表隐藏且不释放磁盘，仍需回看内容请勿归档。',
   'hostPerf.f.killed-orphan-subagents-bloat.title': '检测到 {killedCount} 个已终止子代理残留（占 {killedDiskMb} MB）与 {staleIdleCount} 个闲置旧子代理（占 {staleIdleDiskMb} MB）',
-  'hostPerf.f.killed-orphan-subagents-bloat.action': '已终止（killed）的子代理无法再唤醒，但其 brain/ 目录与索引仍在拖慢扫描；可分批安全清理已终止孤儿，并将闲置旧子代理归档。',
+  'hostPerf.f.killed-orphan-subagents-bloat.action': '已终止（killed）的子代理无法再唤醒，可自动连续分批彻底清理以释放磁盘；闲置旧子代理可能仍需回看，归档仅隐藏列表且不属于安全清理，需二次确认。',
   'hostPerf.f.orca-unreleased-workers.title': '检测到 {unreleasedCount} 个已完工但未释放终端的 Orca Orchestration Worker',
   'hostPerf.f.orca-unreleased-workers.action': '点击下方按钮调用 orca orchestration worker-release 释放其占用的终端与内存。',
   'hostPerf.maintWorkers': '孤儿代理',
@@ -1984,13 +1985,38 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
   'hostPerf.workersOrcaSummary': 'Orca Orchestration：运行中 {live} 个 · 未释放完工 {unreleased} 个 · 已释放历史 {released} 个',
   'hostPerf.workersOrcaOffline': 'Orca Orchestration：当前未检测到运行中的本地 Orca 实例或未安装 CLI',
   'hostPerf.workersEmpty': '当前未检测到需要清理的已终止孤儿或闲置旧子代理。',
-  'hostPerf.btnPurgeKilledSubs': '清理已终止孤儿 ({count})',
-  'hostPerf.btnPurgeKilledSubsConfirm': '再次点击确认分批清理 (最多50个)',
+  'hostPerf.btnPurgeKilledSubs': '清理全部已终止孤儿 ({count})',
+  'hostPerf.btnPurgeKilledSubsConfirm': '再次点击确认清理全部 ({count} 个)',
+  'hostPerf.btnPurgeKilledSubsRunning': '正在清理 ({deleted}/{total})...',
+  'hostPerf.btnStopPurge': '停止清理',
+  'hostPerf.btnStoppingPurge': '正在停止...',
+  'hostPerf.purgeProgressTitle': '正在自动清理已终止孤儿',
+  'hostPerf.purgeProgressMeta': '已清理 {deleted} / {total} ({pct}%) · 剩余 {remaining} · 已释放 {freedMb} MB',
+  'hostPerf.purgeProgressMetaFailed': '已清理 {deleted} / {total} ({pct}%) · 剩余 {remaining} · 失败 {failed} · 已释放 {freedMb} MB',
+  'hostPerf.purgeProgressStopping': '正在完成当前批次后停止...',
   'hostPerf.btnArchiveStaleSubs': '归档闲置旧子代理 ({count})',
+  'hostPerf.btnArchiveStaleSubsConfirm': '再次点击确认归档（仅隐藏，需回看请取消）',
   'hostPerf.btnReleaseOrcaWorkers': '释放 Orca 未释放终端 ({count})',
   'hostPerf.actPurgeKilledDone': '已清理 {deleted} 个已终止孤儿，释放约 {freedMb} MB（剩余 {remaining} 个）',
-  'hostPerf.actArchiveStaleDone': '已归档 {archived} 个闲置旧子代理（可恢复）',
+  'hostPerf.actPurgeKilledAllDone': '已全部清理 {deleted} 个已终止孤儿，共释放约 {freedMb} MB',
+  'hostPerf.actPurgeKilledStopped': '已停止清理：本次清理 {deleted} 个，释放约 {freedMb} MB（剩余 {remaining} 个）',
+  'hostPerf.actPurgeKilledPartial': '清理中断：已清理 {deleted} 个，失败 {failed} 个，释放约 {freedMb} MB（剩余 {remaining} 个）',
+  'hostPerf.actArchiveStaleDone': '已归档 {archived} 个闲置旧子代理（仅从列表隐藏，历史数据未删除）',
   'hostPerf.actReleaseOrcaDone': '已释放 {released} 个已完工 Orca Worker 终端',
+  'hostPerf.busyRunning': '正在执行：{action}...',
+  'hostPerf.busyQuickRelease': '一键安全释放',
+  'hostPerf.busyHandoff': '创建交接新会话',
+  'hostPerf.busyFixVscode': '补齐工作区监听排除',
+  'hostPerf.busyRotateMagpie': '轮转压缩 Magpie 日志',
+  'hostPerf.busyMagpiePreset': '切换 Magpie essentials 预设',
+  'hostPerf.busyPurgeLocks': '清理陈旧资源锁',
+  'hostPerf.busyKillBrowsers': '终止孤儿无头浏览器',
+  'hostPerf.busyArchiveConv': '归档旧会话',
+  'hostPerf.busyArchiveStale': '归档闲置旧子代理',
+  'hostPerf.busyReleaseOrca': '释放 Orca Worker 终端',
+  'hostPerf.busyFixPreview': '执行自愈干跑预览',
+  'hostPerf.busyFixApply': '执行受控自愈',
+  'hostPerf.busyCachePreview': '检测离线缓存锁定状态',
   'hostPerf.infoAria': '查看原理与安全边界说明',
   'hostPerf.infoHowLabel': '工作原理',
   'hostPerf.infoWhyLabel': '前因后果',
@@ -2006,7 +2032,7 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
   'hostPerf.info.quickActions.title': '安全释放、交接开新会话与 /compact 边界',
   'hostPerf.info.quickActions.how': '「交接开新会话」读取当前会话目标与本地状态生成脱敏 Handoff 摘要复制到剪贴板，并调用官方 ConversationService/CreateConversation 创建干净新会话；「一键安全释放」只做幂等低风险加固。',
   'hostPerf.info.quickActions.why': '/compact 只压缩发给云端模型的 prompt 上下文，对本地 append-only 的 .db、Electron 巨型 DOM 与 DWM 重绘无效；因此本地防卡顿首选「交接开新会话」，/compact 仅保留用于云端上下文减负。',
-  'hostPerf.info.quickActions.safety': '一键安全释放仅合并 .vscode/settings.json 排除项、gzip 归档超大 Magpie 日志、清理死 PID 锁；绝不改动业务代码、不删聊天记录、不强杀浏览器。',
+  'hostPerf.info.quickActions.safety': '一键安全释放仅补齐 .vscode/settings.json 监听排除、轮转压缩超大 Magpie 日志、清理死 PID 锁；绝不归档、隐藏或删除任何聊天会话与子代理，也不改动业务代码或强杀浏览器。',
   'hostPerf.info.findings.title': '异常检测 · 按可操作性优先排序',
   'hostPerf.info.findings.how': '自动将异常按「可直接一键修复/释放 -> 会话减压 -> 跨宿主/离线建议」分层排序，并在每张卡片底部给出直接动作按钮。',
   'hostPerf.info.findings.why': '传统监控只抛一堆红色告警却无法下手；按可操作性排序让你先解决最安全、见效最快的根因项。',
@@ -2014,7 +2040,7 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
   'hostPerf.info.workers.title': '孤儿 Subagents 与旧 Workers 审计',
   'hostPerf.info.workers.how': '只读查询 Antigravity conversation_summaries.db 识别 killed=1 的已终止子代理、超 24 小时闲置子代理与 Swarm 事件，并可选查询本地 Orca orchestration worker-list。',
   'hostPerf.info.workers.why': '子代理被 kill 后虽不再运行，但其 brain/ 目录与 SQLite 摘要会长期累积（常达数百 MB），放大文件监听与会话扫描耗时；Orca 未释放终端则会持续占内存。',
-  'hostPerf.info.workers.safety': '清理已终止孤儿严格校验「必须是子代理且 killed=1 且非运行中」并经官方 DeleteConversation 分批执行，绝不触碰任何主会话或运行中任务；旧子代理仅做可逆归档。',
+  'hostPerf.info.workers.safety': '「清理全部已终止孤儿」严格校验 isChild && killed=1 && !running 后经官方 DeleteConversation 连续分批彻底清理，绝不触碰主会话或运行中任务；「归档闲置旧子代理」不属于安全清理，仅作可逆列表隐藏并强制二次确认，仍需回看内容请勿归档。',
   'hostPerf.info.maintenance.title': '受控维护 · 预览先行与跨宿主锁',
   'hostPerf.info.maintenance.how': '集成孤儿代理清理、自愈干跑预览（dry-run）、离线缓存锁检测与跨宿主资源锁查看四个维护视图。',
   'hostPerf.info.maintenance.why': '同一台机器并行跑 Antigravity / Codex / Orca 时，重复重构建与未轮转日志会叠加 I/O 踩踏；先预览再执行可杜绝误操作。',
@@ -2690,21 +2716,22 @@ const I18N_MESSAGES_EN_US = Object.freeze({
   'hostPerf.handoffSessionDone': 'Fresh session created and handoff summary copied; paste in the new session to continue on a clean DOM.',
   'hostPerf.handoffSessionFallback': 'Fresh session created; switch to it and close the old session tab to unload local DOM.',
   'hostPerf.newSessionDone': 'Fresh session created for clean handoff',
-  'hostPerf.quickReleaseDone': 'Safe release and workspace hardening complete',
+  'hostPerf.quickReleaseDone': 'Safe release complete (no conversations or subagents archived or deleted)',
   'hostPerf.guardActiveChip': 'Guard {total} checks · {guarded} mitigated',
   'hostPerf.btnFixVscode': 'Apply Watcher Config',
-  'hostPerf.btnArchiveMagpie': 'Archive Magpie Log',
+  'hostPerf.btnArchiveMagpie': 'Rotate Magpie Log',
   'hostPerf.btnSetMagpieEssentials': 'Switch essentials',
   'hostPerf.btnArchiveConv': 'Archive Bloated Session',
+  'hostPerf.btnArchiveConvConfirm': 'Click again to archive (hides only, frees 0 MB)',
   'hostPerf.btnTuneGuard': 'Tune Guard',
   'hostPerf.btnCheckCache': 'Check Offline Cache',
   'hostPerf.btnCopyCleanCache': 'Copy Clean Command',
   'hostPerf.btnCopyDisableDisplays': 'Copy Disable Command',
   'hostPerf.btnCopyPauseGlasswire': 'Copy Pause Command',
   'hostPerf.actVscodeDone': 'Updated .vscode/settings.json watcher excludes and reduceMotion',
-  'hostPerf.actMagpieLogDone': 'Archived and truncated Magpie usage.jsonl',
+  'hostPerf.actMagpieLogDone': 'Rotated and compressed Magpie usage.jsonl',
   'hostPerf.actMagpiePresetDone': 'Switched Magpie preset to essentials',
-  'hostPerf.actArchiveConvDone': 'Archived bloated conversation (reversible)',
+  'hostPerf.actArchiveConvDone': 'Archived old session (hidden from active list only; history kept & reversible)',
   'hostPerf.presetTitle': 'Prevention Preset',
   'hostPerf.presetAria': 'Select proactive prevention intensity preset',
   'hostPerf.presetProactive': 'Proactive',
@@ -2740,7 +2767,7 @@ const I18N_MESSAGES_EN_US = Object.freeze({
   'hostPerf.f.host-network-inspector-amplification.title': 'GlassWire (GWCtlSrv) loopback inspection overhead ({readMb} MB read, {oneCorePct}% core)',
   'hostPerf.f.host-network-inspector-amplification.action': 'Pause GlassWire and set startup type to Manual to stop 127.0.0.1 loopback inspection storms.',
   'hostPerf.f.magpie-background-io-burn.title': 'Magpie background load or bloat ({oneCorePct}% core, {readMb} MB read, log {usageJsonlMb} MB, preset {preset})',
-  'hostPerf.f.magpie-background-io-burn.action': 'Archive oversized usage.jsonl and switch Magpie preset to essentials directly below.',
+  'hostPerf.f.magpie-background-io-burn.action': 'Rotate oversized usage.jsonl and switch Magpie preset to essentials directly below.',
   'hostPerf.f.codex-storage-wal-contention.title': 'Codex SQLite size or WAL lock contention (history {threadHistoryMb} MB, logs {logsDbMb} MB, WAL {codexWalMb} MB, locks {activeWriterLocks})',
   'hostPerf.f.codex-storage-wal-contention.action': 'Stagger heavy cross-host builds/tests or switch to the Proactive guard preset.',
   'hostPerf.f.orca-main-thread-stall.title': 'Orca main-thread stall events ({stallCount} stalls, max {maxStallMs} ms)',
@@ -2752,9 +2779,9 @@ const I18N_MESSAGES_EN_US = Object.freeze({
   'hostPerf.f.headless-chromium-leak.title': '{count} orphan chrome-headless-shell processes detected',
   'hostPerf.f.headless-chromium-leak.action': 'Click below with two-step confirmation to terminate leaked headless browsers and free RAM.',
   'hostPerf.f.antigravity-brain-conversation-bloat.title': 'Oversized Antigravity conversation folder ({shortId}: {sizeMb} MB, {files} files; {conversationCount} total)',
-  'hostPerf.f.antigravity-brain-conversation-bloat.action': 'Archive this bloated conversation (reversible) below and use Handoff New Session (/compact does not shrink local .db or brain/ folders).',
+  'hostPerf.f.antigravity-brain-conversation-bloat.action': 'Use Handoff Session to leave the bloated chat (/compact does not shrink local .db or brain/). Archiving only hides the chat without freeing disk — skip if you still need to read it.',
   'hostPerf.f.killed-orphan-subagents-bloat.title': '{killedCount} killed subagent residues ({killedDiskMb} MB) and {staleIdleCount} stale idle subagents ({staleIdleDiskMb} MB)',
-  'hostPerf.f.killed-orphan-subagents-bloat.action': 'Killed subagents cannot be revived yet their brain/ folders and SQLite rows still slow down scans. Safely purge killed orphans in batches or archive stale subagents.',
+  'hostPerf.f.killed-orphan-subagents-bloat.action': 'Killed subagents cannot be revived and can be continuously purged to reclaim disk. Stale idle subagents may still hold useful context; archiving only hides them (not safe cleanup) and requires confirmation.',
   'hostPerf.f.orca-unreleased-workers.title': '{unreleasedCount} settled Orca Orchestration workers still holding unreleased terminals',
   'hostPerf.f.orca-unreleased-workers.action': 'Click below to run orca orchestration worker-release and reclaim held terminals and memory.',
   'hostPerf.maintWorkers': 'Orphan Agents',
@@ -2762,13 +2789,38 @@ const I18N_MESSAGES_EN_US = Object.freeze({
   'hostPerf.workersOrcaSummary': 'Orca Orchestration: {live} live · {unreleased} unreleased · {released} released history',
   'hostPerf.workersOrcaOffline': 'Orca Orchestration: no active local Orca runtime or CLI detected',
   'hostPerf.workersEmpty': 'No killed orphan subagents or stale idle workers need cleanup.',
-  'hostPerf.btnPurgeKilledSubs': 'Purge Killed Orphans ({count})',
-  'hostPerf.btnPurgeKilledSubsConfirm': 'Click again to purge batch (max 50)',
+  'hostPerf.btnPurgeKilledSubs': 'Purge All Killed ({count})',
+  'hostPerf.btnPurgeKilledSubsConfirm': 'Click again to purge all ({count})',
+  'hostPerf.btnPurgeKilledSubsRunning': 'Purging ({deleted}/{total})...',
+  'hostPerf.btnStopPurge': 'Stop Purge',
+  'hostPerf.btnStoppingPurge': 'Stopping...',
+  'hostPerf.purgeProgressTitle': 'Purging Killed Orphans',
+  'hostPerf.purgeProgressMeta': 'Purged {deleted} / {total} ({pct}%) · {remaining} left · Freed {freedMb} MB',
+  'hostPerf.purgeProgressMetaFailed': 'Purged {deleted} / {total} ({pct}%) · {remaining} left · {failed} failed · Freed {freedMb} MB',
+  'hostPerf.purgeProgressStopping': 'Finishing current batch before stopping...',
   'hostPerf.btnArchiveStaleSubs': 'Archive Stale Subagents ({count})',
+  'hostPerf.btnArchiveStaleSubsConfirm': 'Click again to archive (hides only; skip if needed)',
   'hostPerf.btnReleaseOrcaWorkers': 'Release Orca Terminals ({count})',
   'hostPerf.actPurgeKilledDone': 'Purged {deleted} killed orphans, freed ~{freedMb} MB ({remaining} remaining)',
-  'hostPerf.actArchiveStaleDone': 'Archived {archived} stale idle subagents (reversible)',
+  'hostPerf.actPurgeKilledAllDone': 'Purged all {deleted} killed orphans, freed ~{freedMb} MB',
+  'hostPerf.actPurgeKilledStopped': 'Purge stopped: removed {deleted}, freed ~{freedMb} MB ({remaining} left)',
+  'hostPerf.actPurgeKilledPartial': 'Purge paused on errors: removed {deleted}, {failed} failed, freed ~{freedMb} MB ({remaining} left)',
+  'hostPerf.actArchiveStaleDone': 'Archived {archived} stale subagents (hidden from list only; data kept)',
   'hostPerf.actReleaseOrcaDone': 'Released {released} settled Orca worker terminals',
+  'hostPerf.busyRunning': 'Running: {action}...',
+  'hostPerf.busyQuickRelease': 'Safe Release',
+  'hostPerf.busyHandoff': 'Creating Handoff Session',
+  'hostPerf.busyFixVscode': 'Applying Watcher Excludes',
+  'hostPerf.busyRotateMagpie': 'Rotating Magpie Log',
+  'hostPerf.busyMagpiePreset': 'Switching Magpie Preset',
+  'hostPerf.busyPurgeLocks': 'Purging Stale Locks',
+  'hostPerf.busyKillBrowsers': 'Terminating Orphan Browsers',
+  'hostPerf.busyArchiveConv': 'Archiving Old Session',
+  'hostPerf.busyArchiveStale': 'Archiving Stale Subagents',
+  'hostPerf.busyReleaseOrca': 'Releasing Orca Terminals',
+  'hostPerf.busyFixPreview': 'Running Dry-Run Preview',
+  'hostPerf.busyFixApply': 'Applying Controlled Remediation',
+  'hostPerf.busyCachePreview': 'Checking Offline Cache Locks',
   'hostPerf.infoAria': 'View architecture principles and safety boundaries',
   'hostPerf.infoHowLabel': 'How It Works',
   'hostPerf.infoWhyLabel': 'Why It Matters',
@@ -2784,7 +2836,7 @@ const I18N_MESSAGES_EN_US = Object.freeze({
   'hostPerf.info.quickActions.title': 'Safe Release, Handoff New Session & /compact Boundary',
   'hostPerf.info.quickActions.how': 'Handoff New Session summarizes the active session goals/metrics (redacted to ~) into clipboard and calls ConversationService/CreateConversation; Safe Release runs idempotent low-risk hardening.',
   'hostPerf.info.quickActions.why': '/compact only shrinks cloud LLM prompt tokens and leaves append-only local .db and Electron mega-DOM untouched. Use Handoff New Session for local lag relief, and keep /compact strictly for cloud prompt context.',
-  'hostPerf.info.quickActions.safety': 'Safe Release only merges .vscode/settings.json exclusions, gzip-archives oversized Magpie logs, and removes dead-PID locks. Never touches source code, chats, or running browsers.',
+  'hostPerf.info.quickActions.safety': 'Safe Release only merges .vscode/settings.json exclusions, rotates oversized Magpie logs, and removes dead-PID locks. It NEVER archives, hides, or deletes conversations or subagents, nor touches source code or browsers.',
   'hostPerf.info.findings.title': 'Anomalies · Actionability-First Sorting',
   'hostPerf.info.findings.how': 'Orders findings into Direct One-Click Fixes -> Session Relief -> Cross-Host / Offline Guidance, attaching inline action buttons to every card.',
   'hostPerf.info.findings.why': 'Raw alert walls leave operators unsure what is safe to run. Actionability-first sorting puts the safest high-impact fixes at the top.',
@@ -2792,7 +2844,7 @@ const I18N_MESSAGES_EN_US = Object.freeze({
   'hostPerf.info.workers.title': 'Orphan Subagents & Old Workers Audit',
   'hostPerf.info.workers.how': 'Reads Antigravity conversation_summaries.db (read-only) for killed=1 subagents, >24h stale idle subagents, and Swarm events, plus optional local Orca orchestration worker-list.',
   'hostPerf.info.workers.why': 'Killed subagents can no longer run, yet hundreds of leftover brain/ folders (often 500+ MB) slow down directory scans and indexing; unreleased Orca terminals hold live RAM.',
-  'hostPerf.info.workers.safety': 'Purge Killed strictly verifies isChild && killed=1 && !running before calling ConversationService/DeleteConversation in batches; never touches main chats or active workers. Stale idle subagents are archived reversibly.',
+  'hostPerf.info.workers.safety': 'Purge All Killed strictly verifies isChild && killed=1 && !running before continuously draining via ConversationService/DeleteConversation, never touching main chats or active workers. Archiving stale subagents is NOT safe cleanup — it only hides items from the list and requires two-click confirmation.',
   'hostPerf.info.maintenance.title': 'Controlled Maintenance · Preview-First & Locks',
   'hostPerf.info.maintenance.how': 'Combines Orphan Agents cleanup, dry-run Fix Preview, offline Cold Cache lock checks, and cross-host Resource Locks.',
   'hostPerf.info.maintenance.why': 'Running Antigravity, Codex, and Orca concurrently causes I/O and RAM stampedes; previewing mutations first prevents surprises.',
@@ -25184,7 +25236,7 @@ const FINDING_ACTION_TIER = Object.freeze({
   'headless-chromium-leak': 0,
   'missing-workspace-watcher-excludes': 0,
   'magpie-background-io-burn': 0,
-  'antigravity-brain-conversation-bloat': 0,
+  'antigravity-brain-conversation-bloat': 1,
   'external-memory-pressure-spike': 1,
   'low-free-ram': 1,
   'antigravity-gpu-dwm-repaint-storm': 1,
@@ -25426,6 +25478,8 @@ const HostPerfView = defineComponent({
     let isSavingConfig = false;
     let isConfigDirty = false;
     let isRunningAction = false;
+    let activeAction = null;
+    let purgeJob = null;
     let latestState = null;
     let activeConfig = null;
     let lastFixPreview = null;
@@ -25442,6 +25496,10 @@ const HostPerfView = defineComponent({
     let purgeKilledTimer = null;
     let activePurgeKilledBtn = null;
     let activePurgeKilledCount = 0;
+    let archiveStaleArmed = false;
+    let archiveStaleTimer = null;
+    let activeArchiveStaleBtn = null;
+    let activeArchiveStaleCount = 0;
     let resetConfigArmed = false;
     let resetConfigTimer = null;
     let unsubWorkspaceChange = null;
@@ -25614,6 +25672,18 @@ const HostPerfView = defineComponent({
       if (activePurgeKilledBtn) {
         patchText(activePurgeKilledBtn, t('hostPerf.btnPurgeKilledSubs', { count: activePurgeKilledCount }));
         patchClasses(activePurgeKilledBtn, { 'is-armed': false });
+      }
+    }
+
+    function disarmArchiveStale() {
+      archiveStaleArmed = false;
+      if (archiveStaleTimer) {
+        clearTimeout(archiveStaleTimer);
+        archiveStaleTimer = null;
+      }
+      if (activeArchiveStaleBtn) {
+        patchText(activeArchiveStaleBtn, t('hostPerf.btnArchiveStaleSubs', { count: activeArchiveStaleCount }));
+        patchClasses(activeArchiveStaleBtn, { 'is-armed': false });
       }
     }
 
@@ -25960,6 +26030,60 @@ const HostPerfView = defineComponent({
       guardDefenseChipBtn,
     ]);
 
+    const busyDotEl = h('span', { className: 'host-perf-busy-dot', 'aria-hidden': 'true' });
+    const busyBannerTextEl = h('span', { className: 'host-perf-busy-text', text: '' });
+    const busyBannerEl = h(
+      'div',
+      {
+        className: 'host-perf-busy-banner',
+        role: 'status',
+        'aria-live': 'polite',
+        hidden: true,
+      },
+      [busyDotEl, busyBannerTextEl]
+    );
+
+    const purgeProgressDotEl = h('span', { className: 'host-perf-busy-dot', 'aria-hidden': 'true' });
+    const purgeProgressTitleEl = h('span', {
+      className: 'host-perf-progress-title',
+      text: t('hostPerf.purgeProgressTitle'),
+    });
+    const purgeStopBtn = h(
+      'button',
+      {
+        type: 'button',
+        className: 'btn-secondary host-perf-inline-btn',
+        onClick: () => {
+          if (!purgeJob?.active || purgeJob.cancelRequested) return;
+          purgeJob.cancelRequested = true;
+          renderActivityFeedbackUi();
+        },
+      },
+      [t('hostPerf.btnStopPurge')]
+    );
+    const purgeProgressFillEl = h('div', { className: 'host-perf-progress-fill is-indeterminate' });
+    const purgeProgressMetaEl = h('div', {
+      className: 'host-perf-progress-meta text-mono',
+      text: '',
+    });
+    const purgeProgressCardEl = h(
+      'div',
+      {
+        className: 'host-perf-progress-card',
+        role: 'region',
+        'aria-live': 'polite',
+        hidden: true,
+      },
+      [
+        h('div', { className: 'host-perf-progress-head' }, [
+          h('span', { className: 'host-perf-heading-group' }, [purgeProgressDotEl, purgeProgressTitleEl]),
+          purgeStopBtn,
+        ]),
+        h('div', { className: 'host-perf-progress-track' }, [purgeProgressFillEl]),
+        purgeProgressMetaEl,
+      ]
+    );
+
     const findingsInfoBadge = createInfoBadge('findings');
     const findingsTitleEl = h('span', { className: 'host-perf-sub-heading', text: t('hostPerf.findingsTitle') });
     const findingsCountEl = h('span', { className: 'host-perf-count-pill text-mono', text: '0' });
@@ -25977,6 +26101,7 @@ const HostPerfView = defineComponent({
         activeMaintTab = nextMaint;
         disarmKillBrowsers();
         disarmPurgeKilled();
+        disarmArchiveStale();
         syncMaintVisibility();
       },
     });
@@ -26047,6 +26172,8 @@ const HostPerfView = defineComponent({
 
     const subPaneHealth = h('div', { className: 'host-perf-subpane' }, [
       quickBarEl,
+      busyBannerEl,
+      purgeProgressCardEl,
       h('div', { className: 'host-perf-sub-header' }, [
         h('span', { className: 'host-perf-heading-group' }, [findingsTitleEl, findingsInfoBadge.el]),
         findingsCountEl,
@@ -26279,6 +26406,7 @@ const HostPerfView = defineComponent({
       if (activeSubTab !== 'health') {
         disarmKillBrowsers();
         disarmPurgeKilled();
+        disarmArchiveStale();
       }
       subTabControl.refs?.refreshGlider?.();
       if (activeSubTab === 'health') {
@@ -26545,17 +26673,107 @@ const HostPerfView = defineComponent({
       syncAutoPillUi();
     }
 
+    function isAnyMutationBusy() {
+      return Boolean(isRunningAction || purgeJob?.active);
+    }
+
+    function syncMutationControlsDisabled() {
+      const busy = isAnyMutationBusy();
+      patchAttr(quickReleaseBtn, 'disabled', busy);
+      patchAttr(quickNewSessionBtn, 'disabled', busy);
+      patchAttr(fixPreviewBtn, 'disabled', busy);
+      patchAttr(cacheCheckBtn, 'disabled', busy);
+      patchAttr(locksPurgeBtn, 'disabled', busy);
+    }
+
+    function renderActivityFeedbackUi() {
+      syncMutationControlsDisabled();
+      if (purgeJob?.active) {
+        patchAttr(busyBannerEl, 'hidden', true);
+        patchAttr(purgeProgressCardEl, 'hidden', false);
+        patchText(purgeProgressTitleEl, t('hostPerf.purgeProgressTitle'));
+        patchText(
+          purgeStopBtn,
+          purgeJob.cancelRequested ? t('hostPerf.btnStoppingPurge') : t('hostPerf.btnStopPurge')
+        );
+        patchAttr(purgeStopBtn, 'disabled', Boolean(purgeJob.cancelRequested));
+        const processed = purgeJob.deleted + purgeJob.failed;
+        const denom = Math.max(1, purgeJob.initialTotal, processed + purgeJob.remaining);
+        const pct = Math.min(100, Math.max(0, Math.round((processed / denom) * 100)));
+        patchClasses(purgeProgressFillEl, { 'is-indeterminate': processed === 0 });
+        patchStyleVar(purgeProgressFillEl, '--hp-progress-pct', `${pct}%`);
+        if (purgeJob.cancelRequested) {
+          patchText(purgeProgressMetaEl, t('hostPerf.purgeProgressStopping'));
+        } else if (purgeJob.failed > 0) {
+          patchText(
+            purgeProgressMetaEl,
+            t('hostPerf.purgeProgressMetaFailed', {
+              deleted: purgeJob.deleted,
+              total: denom,
+              pct,
+              remaining: purgeJob.remaining,
+              failed: purgeJob.failed,
+              freedMb: purgeJob.freedMb,
+            })
+          );
+        } else {
+          patchText(
+            purgeProgressMetaEl,
+            t('hostPerf.purgeProgressMeta', {
+              deleted: purgeJob.deleted,
+              total: denom,
+              pct,
+              remaining: purgeJob.remaining,
+              freedMb: purgeJob.freedMb,
+            })
+          );
+        }
+        return;
+      }
+
+      patchAttr(purgeProgressCardEl, 'hidden', true);
+      if (activeAction) {
+        const label = activeAction.labelKey ? t(activeAction.labelKey) : activeAction.label || '';
+        patchText(busyBannerTextEl, t('hostPerf.busyRunning', { action: label }));
+        patchAttr(busyBannerEl, 'hidden', false);
+      } else {
+        patchAttr(busyBannerEl, 'hidden', true);
+      }
+    }
+
+    function refreshActionUiState() {
+      renderActivityFeedbackUi();
+      if (latestState) {
+        renderFindings(latestState);
+        renderWorkersBody(latestState);
+        renderFixPreviewBody();
+      }
+      refreshScroll();
+    }
+
+    function applyActionStatePatch(statePatch) {
+      if (!statePatch || typeof statePatch !== 'object') return false;
+      latestState = {
+        ...(latestState || {}),
+        ...statePatch,
+      };
+      renderAll(latestState);
+      return true;
+    }
+
     function buildFindingInlineActions(f) {
       const id = String(f?.id || '');
       const ev = f?.evidence || {};
       const buttons = [];
+      const busy = isAnyMutationBusy();
 
-      const mkBtn = (label, primary, onClick) =>
+      const mkBtn = (label, primary, onClick, disabled = false) =>
         h(
           'button',
           {
             type: 'button',
             className: primary ? 'btn-primary host-perf-inline-btn' : 'btn-secondary host-perf-inline-btn',
+            disabled,
             onClick,
           },
           [label]
@@ -26568,54 +26786,112 @@ const HostPerfView = defineComponent({
         const kCount = Number(ev.killedCount || 0);
         const sCount = Number(ev.staleIdleCount || 0);
         if (kCount > 0) {
-          let armed = false;
-          let armTimer = null;
-          const purgeBtn = mkBtn(t('hostPerf.btnPurgeKilledSubs', { count: kCount }), true, () => {
-            if (!armed) {
-              armed = true;
-              patchText(purgeBtn, t('hostPerf.btnPurgeKilledSubsConfirm'));
-              patchClasses(purgeBtn, { 'is-armed': true });
-              armTimer = setTimeout(() => {
-                inlineArmTimers.delete(armTimer);
-                armTimer = null;
+          if (purgeJob?.active) {
+            const purgeTotal = Math.max(1, purgeJob.initialTotal || kCount);
+            buttons.push(
+              mkBtn(
+                t('hostPerf.btnPurgeKilledSubsRunning', {
+                  deleted: purgeJob.deleted,
+                  total: purgeTotal,
+                }),
+                true,
+                () => {},
+                true
+              )
+            );
+          } else {
+            let armed = false;
+            let armTimer = null;
+            const purgeBtn = mkBtn(
+              t('hostPerf.btnPurgeKilledSubs', { count: kCount }),
+              true,
+              () => {
+                if (!armed) {
+                  armed = true;
+                  patchText(purgeBtn, t('hostPerf.btnPurgeKilledSubsConfirm', { count: kCount }));
+                  patchClasses(purgeBtn, { 'is-armed': true });
+                  armTimer = setTimeout(() => {
+                    inlineArmTimers.delete(armTimer);
+                    armTimer = null;
+                    armed = false;
+                    patchText(purgeBtn, t('hostPerf.btnPurgeKilledSubs', { count: kCount }));
+                    patchClasses(purgeBtn, { 'is-armed': false });
+                  }, 4000);
+                  inlineArmTimers.add(armTimer);
+                  return;
+                }
+                if (armTimer) {
+                  clearTimeout(armTimer);
+                  inlineArmTimers.delete(armTimer);
+                  armTimer = null;
+                }
                 armed = false;
                 patchText(purgeBtn, t('hostPerf.btnPurgeKilledSubs', { count: kCount }));
                 patchClasses(purgeBtn, { 'is-armed': false });
-              }, 4000);
-              inlineArmTimers.add(armTimer);
-              return;
-            }
-            if (armTimer) {
-              clearTimeout(armTimer);
-              inlineArmTimers.delete(armTimer);
-              armTimer = null;
-            }
-            armed = false;
-            patchText(purgeBtn, t('hostPerf.btnPurgeKilledSubs', { count: kCount }));
-            patchClasses(purgeBtn, { 'is-armed': false });
-            void runPurgeKilledSubagents();
-          });
-          buttons.push(purgeBtn);
+                void runPurgeKilledSubagents();
+              },
+              busy
+            );
+            buttons.push(purgeBtn);
+          }
         }
         if (sCount > 0) {
-          buttons.push(
-            mkBtn(t('hostPerf.btnArchiveStaleSubs', { count: sCount }), false, () => {
+          let staleArmed = false;
+          let staleTimer = null;
+          const staleBtn = mkBtn(
+            t('hostPerf.btnArchiveStaleSubs', { count: sCount }),
+            false,
+            () => {
+              if (!staleArmed) {
+                staleArmed = true;
+                patchText(staleBtn, t('hostPerf.btnArchiveStaleSubsConfirm'));
+                patchClasses(staleBtn, { 'is-armed': true });
+                staleTimer = setTimeout(() => {
+                  inlineArmTimers.delete(staleTimer);
+                  staleTimer = null;
+                  staleArmed = false;
+                  patchText(staleBtn, t('hostPerf.btnArchiveStaleSubs', { count: sCount }));
+                  patchClasses(staleBtn, { 'is-armed': false });
+                }, 4000);
+                inlineArmTimers.add(staleTimer);
+                return;
+              }
+              if (staleTimer) {
+                clearTimeout(staleTimer);
+                inlineArmTimers.delete(staleTimer);
+                staleTimer = null;
+              }
+              staleArmed = false;
+              patchText(staleBtn, t('hostPerf.btnArchiveStaleSubs', { count: sCount }));
+              patchClasses(staleBtn, { 'is-armed': false });
               void runArchiveStaleSubagents();
-            })
+            },
+            busy
           );
+          buttons.push(staleBtn);
         }
       } else if (id === 'orca-unreleased-workers') {
         const uCount = Number(ev.unreleasedCount || 0);
         buttons.push(
-          mkBtn(t('hostPerf.btnReleaseOrcaWorkers', { count: uCount }), true, () => {
-            void runReleaseOrcaWorkers();
-          })
+          mkBtn(
+            t('hostPerf.btnReleaseOrcaWorkers', { count: uCount }),
+            true,
+            () => {
+              void runReleaseOrcaWorkers();
+            },
+            busy
+          )
         );
       } else if (id === 'missing-workspace-watcher-excludes') {
         buttons.push(
-          mkBtn(t('hostPerf.btnFixVscode'), true, () => {
-            void runNamedAction('fix_vscode', {}, t('hostPerf.actVscodeDone'));
-          })
+          mkBtn(
+            t('hostPerf.btnFixVscode'),
+            true,
+            () => {
+              void runNamedAction('fix_vscode', {}, t('hostPerf.actVscodeDone'), false);
+            },
+            busy
+          )
         );
       } else if (id === 'magpie-background-io-burn') {
         const isGuiCpu = ev.mode === 'gui-cpu';
@@ -26628,65 +26904,113 @@ const HostPerfView = defineComponent({
         }
         if (!isGuiCpu || Number(ev.usageJsonlMb || 0) >= 20) {
           buttons.push(
-            mkBtn(t('hostPerf.btnArchiveMagpie'), !isGuiCpu, () => {
-              void runNamedAction('archive_magpie_log', {}, t('hostPerf.actMagpieLogDone'));
-            })
+            mkBtn(
+              t('hostPerf.btnArchiveMagpie'),
+              !isGuiCpu,
+              () => {
+                void runNamedAction('archive_magpie_log', {}, t('hostPerf.actMagpieLogDone'), false);
+              },
+              busy
+            )
           );
         }
         if (ev.preset && ev.preset !== 'essentials') {
           buttons.push(
-            mkBtn(t('hostPerf.btnSetMagpieEssentials'), false, () => {
-              void runNamedAction('set_magpie_essentials', {}, t('hostPerf.actMagpiePresetDone'));
-            })
+            mkBtn(
+              t('hostPerf.btnSetMagpieEssentials'),
+              false,
+              () => {
+                void runNamedAction('set_magpie_essentials', {}, t('hostPerf.actMagpiePresetDone'), false);
+              },
+              busy
+            )
           );
         }
       } else if (id === 'antigravity-brain-conversation-bloat') {
+        buttons.push(
+          mkBtn(
+            t('hostPerf.btnHandoffSession'),
+            true,
+            () => {
+              void runHandoffNewSession();
+            },
+            busy
+          )
+        );
         if (ev.conversationId) {
-          buttons.push(
-            mkBtn(t('hostPerf.btnArchiveConv'), true, () => {
+          let archiveArmed = false;
+          let archiveTimer = null;
+          const archiveBtn = mkBtn(
+            t('hostPerf.btnArchiveConv'),
+            false,
+            () => {
+              if (!archiveArmed) {
+                archiveArmed = true;
+                patchText(archiveBtn, t('hostPerf.btnArchiveConvConfirm'));
+                patchClasses(archiveBtn, { 'is-armed': true });
+                archiveTimer = setTimeout(() => {
+                  inlineArmTimers.delete(archiveTimer);
+                  archiveTimer = null;
+                  archiveArmed = false;
+                  patchText(archiveBtn, t('hostPerf.btnArchiveConv'));
+                  patchClasses(archiveBtn, { 'is-armed': false });
+                }, 4000);
+                inlineArmTimers.add(archiveTimer);
+                return;
+              }
+              if (archiveTimer) {
+                clearTimeout(archiveTimer);
+                inlineArmTimers.delete(archiveTimer);
+                archiveTimer = null;
+              }
+              archiveArmed = false;
+              patchText(archiveBtn, t('hostPerf.btnArchiveConv'));
+              patchClasses(archiveBtn, { 'is-armed': false });
               void runNamedAction(
                 'archive_conversation',
                 { conversationId: ev.conversationId },
                 t('hostPerf.actArchiveConvDone'),
                 false
               );
-            })
+            },
+            busy
           );
+          buttons.push(archiveBtn);
         }
-        buttons.push(
-          mkBtn(t('hostPerf.btnHandoffSession'), false, () => {
-            void runHandoffNewSession();
-          })
-        );
       } else if (id === 'headless-chromium-leak') {
         const count = Number(ev.count || 0);
         let armed = false;
         let armTimer = null;
-        const killBtn = mkBtn(t('hostPerf.btnKillBrowsers', { count }), true, () => {
-          if (!armed) {
-            armed = true;
-            patchText(killBtn, t('hostPerf.btnKillBrowsersConfirm', { count }));
-            patchClasses(killBtn, { 'is-armed': true });
-            armTimer = setTimeout(() => {
+        const killBtn = mkBtn(
+          t('hostPerf.btnKillBrowsers', { count }),
+          true,
+          () => {
+            if (!armed) {
+              armed = true;
+              patchText(killBtn, t('hostPerf.btnKillBrowsersConfirm', { count }));
+              patchClasses(killBtn, { 'is-armed': true });
+              armTimer = setTimeout(() => {
+                inlineArmTimers.delete(armTimer);
+                armTimer = null;
+                armed = false;
+                patchText(killBtn, t('hostPerf.btnKillBrowsers', { count }));
+                patchClasses(killBtn, { 'is-armed': false });
+              }, 4000);
+              inlineArmTimers.add(armTimer);
+              return;
+            }
+            if (armTimer) {
+              clearTimeout(armTimer);
               inlineArmTimers.delete(armTimer);
               armTimer = null;
-              armed = false;
-              patchText(killBtn, t('hostPerf.btnKillBrowsers', { count }));
-              patchClasses(killBtn, { 'is-armed': false });
-            }, 4000);
-            inlineArmTimers.add(armTimer);
-            return;
-          }
-          if (armTimer) {
-            clearTimeout(armTimer);
-            inlineArmTimers.delete(armTimer);
-            armTimer = null;
-          }
-          armed = false;
-          patchText(killBtn, t('hostPerf.btnKillBrowsers', { count }));
-          patchClasses(killBtn, { 'is-armed': false });
-          void runNamedAction('kill_orphan_browsers', { confirm: true }, t('hostPerf.fixBrowsersKilled'));
-        });
+            }
+            armed = false;
+            patchText(killBtn, t('hostPerf.btnKillBrowsers', { count }));
+            patchClasses(killBtn, { 'is-armed': false });
+            void runNamedAction('kill_orphan_browsers', { confirm: true }, t('hostPerf.fixBrowsersKilled'));
+          },
+          busy
+        );
         buttons.push(killBtn);
       } else if (id === 'external-memory-pressure-spike') {
         buttons.push(
@@ -26696,15 +27020,25 @@ const HostPerfView = defineComponent({
           })
         );
         buttons.push(
-          mkBtn(t('hostPerf.btnQuickRelease'), false, () => {
-            void runNamedAction('quick_release', {}, t('hostPerf.quickReleaseDone'));
-          })
+          mkBtn(
+            t('hostPerf.btnQuickRelease'),
+            false,
+            () => {
+              void runNamedAction('quick_release', {}, t('hostPerf.quickReleaseDone'), false);
+            },
+            busy
+          )
         );
       } else if (id === 'antigravity-sidecar-io-storm') {
         buttons.push(
-          mkBtn(t('hostPerf.btnHandoffSession'), true, () => {
-            void runHandoffNewSession();
-          })
+          mkBtn(
+            t('hostPerf.btnHandoffSession'),
+            true,
+            () => {
+              void runHandoffNewSession();
+            },
+            busy
+          )
         );
         buttons.push(
           mkBtn(t('hostPerf.btnTuneGuard'), false, () => {
@@ -26714,14 +27048,24 @@ const HostPerfView = defineComponent({
         );
       } else if (id === 'memory-compression-swap-thrash') {
         buttons.push(
-          mkBtn(t('hostPerf.btnQuickRelease'), true, () => {
-            void runNamedAction('quick_release', {}, t('hostPerf.quickReleaseDone'));
-          })
+          mkBtn(
+            t('hostPerf.btnQuickRelease'),
+            true,
+            () => {
+              void runNamedAction('quick_release', {}, t('hostPerf.quickReleaseDone'), false);
+            },
+            busy
+          )
         );
         buttons.push(
-          mkBtn(t('hostPerf.btnHandoffSession'), false, () => {
-            void runHandoffNewSession();
-          })
+          mkBtn(
+            t('hostPerf.btnHandoffSession'),
+            false,
+            () => {
+              void runHandoffNewSession();
+            },
+            busy
+          )
         );
       } else if (
         id === 'antigravity-gpu-dwm-repaint-storm' ||
@@ -26730,20 +27074,35 @@ const HostPerfView = defineComponent({
         id === 'low-free-ram'
       ) {
         buttons.push(
-          mkBtn(t('hostPerf.btnHandoffSession'), true, () => {
-            void runHandoffNewSession();
-          })
+          mkBtn(
+            t('hostPerf.btnHandoffSession'),
+            true,
+            () => {
+              void runHandoffNewSession();
+            },
+            busy
+          )
         );
         buttons.push(
-          mkBtn(t('hostPerf.btnQuickRelease'), false, () => {
-            void runNamedAction('quick_release', {}, t('hostPerf.quickReleaseDone'));
-          })
+          mkBtn(
+            t('hostPerf.btnQuickRelease'),
+            false,
+            () => {
+              void runNamedAction('quick_release', {}, t('hostPerf.quickReleaseDone'), false);
+            },
+            busy
+          )
         );
       } else if (id === 'codex-storage-wal-contention' || id === 'orca-main-thread-stall') {
         buttons.push(
-          mkBtn(t('hostPerf.btnLocksPurge'), false, () => {
-            void runLocksPurge();
-          })
+          mkBtn(
+            t('hostPerf.btnLocksPurge'),
+            false,
+            () => {
+              void runLocksPurge();
+            },
+            busy
+          )
         );
         buttons.push(
           mkBtn(t('hostPerf.btnTuneGuard'), false, () => {
@@ -26753,12 +27112,17 @@ const HostPerfView = defineComponent({
         );
       } else if (id === 'antigravity-disk-cache-bloat') {
         buttons.push(
-          mkBtn(t('hostPerf.btnCheckCache'), false, () => {
-            activeMaintTab = 'cache';
-            maintControl.setProps({ modelValue: 'cache', options: getMaintOptions() });
-            syncMaintVisibility();
-            void runCachePreview();
-          })
+          mkBtn(
+            t('hostPerf.btnCheckCache'),
+            false,
+            () => {
+              activeMaintTab = 'cache';
+              maintControl.setProps({ modelValue: 'cache', options: getMaintOptions() });
+              syncMaintVisibility();
+              void runCachePreview();
+            },
+            busy
+          )
         );
         buttons.push(
           mkBtn(t('hostPerf.btnCopyCleanCache'), false, () => {
@@ -26916,12 +27280,14 @@ const HostPerfView = defineComponent({
         )
       );
 
+      const busy = isAnyMutationBusy();
       const btnRow = h('div', { className: 'host-perf-action-row' }, [
         h(
           'button',
           {
             type: 'button',
             className: 'btn-primary host-perf-btn',
+            disabled: busy,
             onClick: () => {
               void runFixApply(false);
             },
@@ -26936,6 +27302,7 @@ const HostPerfView = defineComponent({
           {
             type: 'button',
             className: killBrowsersArmed ? 'btn-secondary host-perf-btn is-armed' : 'btn-secondary host-perf-btn',
+            disabled: busy,
             onClick: () => {
               if (!killBrowsersArmed) {
                 killBrowsersArmed = true;
@@ -27208,10 +27575,13 @@ const HostPerfView = defineComponent({
     function renderWorkersBody(state) {
       activePurgeKilledBtn = null;
       activePurgeKilledCount = 0;
+      activeArchiveStaleBtn = null;
+      activeArchiveStaleCount = 0;
       clearElement(workersBodyEl);
       const workers = state?.workers || state?.snapshot?.filesystem?.workers || null;
       const aw = workers?.antigravity || null;
       const ow = workers?.orca || null;
+      const busy = isAnyMutationBusy();
 
       if (!aw?.sqliteAvailable && !ow?.available) {
         workersBodyEl.appendChild(
@@ -27255,50 +27625,87 @@ const HostPerfView = defineComponent({
       const uCount = Number(ow?.unreleasedCount || 0);
 
       if (kCount > 0) {
-        const purgeBtn = h(
-          'button',
-          {
-            type: 'button',
-            className: purgeKilledArmed ? 'btn-primary host-perf-btn is-armed' : 'btn-primary host-perf-btn',
-            onClick: () => {
-              if (!purgeKilledArmed) {
-                purgeKilledArmed = true;
-                patchText(purgeBtn, t('hostPerf.btnPurgeKilledSubsConfirm'));
-                patchClasses(purgeBtn, { 'is-armed': true });
-                purgeKilledTimer = setTimeout(() => {
-                  disarmPurgeKilled();
-                }, 4000);
-                return;
-              }
-              disarmPurgeKilled();
-              void runPurgeKilledSubagents();
-            },
-          },
-          [
-            purgeKilledArmed
-              ? t('hostPerf.btnPurgeKilledSubsConfirm')
-              : t('hostPerf.btnPurgeKilledSubs', { count: kCount }),
-          ]
-        );
-        activePurgeKilledBtn = purgeBtn;
-        activePurgeKilledCount = kCount;
-        actionBtns.push(purgeBtn);
-      }
-
-      if (sCount > 0) {
-        actionBtns.push(
-          h(
+        if (purgeJob?.active) {
+          const purgeTotal = Math.max(1, purgeJob.initialTotal || kCount);
+          actionBtns.push(
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'btn-primary host-perf-btn',
+                disabled: true,
+              },
+              [
+                t('hostPerf.btnPurgeKilledSubsRunning', {
+                  deleted: purgeJob.deleted,
+                  total: purgeTotal,
+                }),
+              ]
+            )
+          );
+        } else {
+          const purgeBtn = h(
             'button',
             {
               type: 'button',
-              className: 'btn-secondary host-perf-btn',
+              className: purgeKilledArmed ? 'btn-primary host-perf-btn is-armed' : 'btn-primary host-perf-btn',
+              disabled: busy,
               onClick: () => {
-                void runArchiveStaleSubagents();
+                if (!purgeKilledArmed) {
+                  purgeKilledArmed = true;
+                  patchText(purgeBtn, t('hostPerf.btnPurgeKilledSubsConfirm', { count: kCount }));
+                  patchClasses(purgeBtn, { 'is-armed': true });
+                  purgeKilledTimer = setTimeout(() => {
+                    disarmPurgeKilled();
+                  }, 4000);
+                  return;
+                }
+                disarmPurgeKilled();
+                void runPurgeKilledSubagents();
               },
             },
-            [t('hostPerf.btnArchiveStaleSubs', { count: sCount })]
-          )
+            [
+              purgeKilledArmed
+                ? t('hostPerf.btnPurgeKilledSubsConfirm', { count: kCount })
+                : t('hostPerf.btnPurgeKilledSubs', { count: kCount }),
+            ]
+          );
+          activePurgeKilledBtn = purgeBtn;
+          activePurgeKilledCount = kCount;
+          actionBtns.push(purgeBtn);
+        }
+      }
+
+      if (sCount > 0) {
+        const archiveStaleBtn = h(
+          'button',
+          {
+            type: 'button',
+            className: archiveStaleArmed ? 'btn-secondary host-perf-btn is-armed' : 'btn-secondary host-perf-btn',
+            disabled: busy,
+            onClick: () => {
+              if (!archiveStaleArmed) {
+                archiveStaleArmed = true;
+                patchText(archiveStaleBtn, t('hostPerf.btnArchiveStaleSubsConfirm'));
+                patchClasses(archiveStaleBtn, { 'is-armed': true });
+                archiveStaleTimer = setTimeout(() => {
+                  disarmArchiveStale();
+                }, 4000);
+                return;
+              }
+              disarmArchiveStale();
+              void runArchiveStaleSubagents();
+            },
+          },
+          [
+            archiveStaleArmed
+              ? t('hostPerf.btnArchiveStaleSubsConfirm')
+              : t('hostPerf.btnArchiveStaleSubs', { count: sCount }),
+          ]
         );
+        activeArchiveStaleBtn = archiveStaleBtn;
+        activeArchiveStaleCount = sCount;
+        actionBtns.push(archiveStaleBtn);
       }
 
       if (uCount > 0) {
@@ -27308,6 +27715,7 @@ const HostPerfView = defineComponent({
             {
               type: 'button',
               className: 'btn-secondary host-perf-btn',
+              disabled: busy,
               onClick: () => {
                 void runReleaseOrcaWorkers();
               },
@@ -27460,6 +27868,7 @@ const HostPerfView = defineComponent({
       for (const badge of infoBadges) {
         badge.refreshLabels();
       }
+      renderActivityFeedbackUi();
       if (latestState) {
         renderAll(latestState);
       } else {
@@ -27572,9 +27981,22 @@ const HostPerfView = defineComponent({
       }
     }
 
+    const ACTION_BUSY_LABELS = Object.freeze({
+      quick_release: 'hostPerf.busyQuickRelease',
+      fix_vscode: 'hostPerf.busyFixVscode',
+      archive_magpie_log: 'hostPerf.busyRotateMagpie',
+      set_magpie_essentials: 'hostPerf.busyMagpiePreset',
+      purge_locks: 'hostPerf.busyPurgeLocks',
+      kill_orphan_browsers: 'hostPerf.busyKillBrowsers',
+      archive_conversation: 'hostPerf.busyArchiveConv',
+    });
+
     async function runHandoffNewSession() {
-      if (isDestroyed || isRunningAction) return;
+      if (isDestroyed || isAnyMutationBusy()) return;
       isRunningAction = true;
+      activeAction = { kind: 'create_fresh_conversation', labelKey: 'hostPerf.busyHandoff' };
+      clearAutoRefreshTimer();
+      refreshActionUiState();
       try {
         const { activeId, curConv } = getActiveConversationInfo();
         const res = await callSidecarApi('/api/host-perf/action', {
@@ -27595,21 +28017,32 @@ const HostPerfView = defineComponent({
         } else {
           showUiToast({ message: t('hostPerf.handoffSessionFallback'), tone: 'ok' });
         }
-        await refreshStateOnly(false);
+        if (res?.statePatch) {
+          applyActionStatePatch(res.statePatch);
+        }
       } catch (err) {
         if (!isDestroyed) {
           showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
         }
       } finally {
+        activeAction = null;
         isRunningAction = false;
+        if (!isDestroyed) {
+          refreshActionUiState();
+          scheduleNextAutoRefresh();
+        }
       }
     }
 
     async function runNamedAction(kind, extraBody = {}, successMsg = '', resampleAfter = true) {
-      if (isDestroyed || isRunningAction) return;
+      if (isDestroyed || isAnyMutationBusy()) return;
       isRunningAction = true;
+      activeAction = { kind, labelKey: ACTION_BUSY_LABELS[kind] || 'hostPerf.busyQuickRelease' };
+      clearAutoRefreshTimer();
+      refreshActionUiState();
+      let scheduleBgResample = false;
       try {
-        await callSidecarApi('/api/host-perf/action', {
+        const res = await callSidecarApi('/api/host-perf/action', {
           method: 'POST',
           cdpTimeoutMs: 25000,
           body: {
@@ -27620,57 +28053,191 @@ const HostPerfView = defineComponent({
         });
         if (isDestroyed) return;
         showUiToast({ message: successMsg || t('hostPerf.quickReleaseDone'), tone: 'ok' });
-        if (resampleAfter) {
-          await runLiveSample({ silent: true, isAuto: false, force: true });
-        } else {
+        const patched = applyActionStatePatch(res?.statePatch);
+        if (!patched) {
           await refreshStateOnly(false);
+        }
+        if (resampleAfter && kind === 'kill_orphan_browsers') {
+          scheduleBgResample = true;
         }
       } catch (err) {
         if (!isDestroyed) {
           showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
         }
       } finally {
+        activeAction = null;
         isRunningAction = false;
+        if (!isDestroyed) {
+          refreshActionUiState();
+          if (scheduleBgResample) {
+            void runLiveSample({ silent: true, isAuto: true, force: true });
+          } else {
+            scheduleNextAutoRefresh();
+          }
+        }
       }
     }
 
     async function runPurgeKilledSubagents() {
-      if (isDestroyed || isRunningAction) return;
+      if (isDestroyed || isAnyMutationBusy()) return;
+      const aw = latestState?.workers?.antigravity || latestState?.snapshot?.filesystem?.workers?.antigravity;
+      const initialTotal = Math.max(0, Number(aw?.killedCount || 0));
       isRunningAction = true;
+      activeAction = null;
+      purgeJob = {
+        active: true,
+        cancelRequested: false,
+        initialTotal,
+        deleted: 0,
+        failed: 0,
+        freedMb: 0,
+        remaining: initialTotal,
+      };
+      clearAutoRefreshTimer();
+      refreshActionUiState();
+
+      const attemptedIds = new Set();
+      let anyPatched = false;
+      let consecutiveNoProgress = 0;
+      const MAX_BATCHES = 100;
+
       try {
         const { activeId } = getActiveConversationInfo();
-        const res = await callSidecarApi('/api/host-perf/action', {
-          method: 'POST',
-          cdpTimeoutMs: 25000,
-          body: {
-            kind: 'purge_killed_subagents',
-            confirm: true,
-            limit: 50,
-            currentConversationId: activeId || undefined,
-          },
-        });
-        if (isDestroyed) return;
-        showUiToast({
-          message: t('hostPerf.actPurgeKilledDone', {
-            deleted: res?.deletedCount ?? 0,
-            freedMb: res?.freedMb ?? 0,
-            remaining: res?.remainingKilledCount ?? 0,
-          }),
-          tone: 'ok',
-        });
-        await runLiveSample({ silent: true, isAuto: false, force: true });
+        for (let batchIdx = 0; batchIdx < MAX_BATCHES; batchIdx += 1) {
+          if (isDestroyed || !purgeJob || purgeJob.cancelRequested) break;
+          const res = await callSidecarApi('/api/host-perf/action', {
+            method: 'POST',
+            cdpTimeoutMs: 30000,
+            body: {
+              kind: 'purge_killed_subagents',
+              confirm: true,
+              limit: 15,
+              fastMode: true,
+              currentConversationId: activeId || undefined,
+              excludeIds: [...attemptedIds],
+            },
+          });
+          if (isDestroyed || !purgeJob) return;
+
+          if (Array.isArray(res?.deletedIds)) {
+            for (const id of res.deletedIds) attemptedIds.add(String(id));
+          }
+          if (Array.isArray(res?.failedIds)) {
+            for (const id of res.failedIds) attemptedIds.add(String(id));
+          }
+
+          const batchDeleted = Number(res?.deletedCount || 0);
+          const batchFailed = Number(res?.failedCount || 0);
+          const batchFreedMb = Number(res?.freedMb || 0);
+          const reportedTotal = Number(res?.totalBeforeBatch || 0);
+          if (purgeJob.initialTotal === 0 && reportedTotal > 0) {
+            purgeJob.initialTotal = reportedTotal;
+          }
+
+          purgeJob.deleted += batchDeleted;
+          purgeJob.failed += batchFailed;
+          purgeJob.freedMb = Number((purgeJob.freedMb + batchFreedMb).toFixed(1));
+          if (Number.isFinite(Number(res?.remainingKilledCount))) {
+            purgeJob.remaining = Math.max(0, Number(res.remainingKilledCount));
+          } else {
+            purgeJob.remaining = Math.max(0, purgeJob.initialTotal - purgeJob.deleted);
+          }
+
+          if (res?.statePatch) {
+            anyPatched = true;
+            applyActionStatePatch(res.statePatch);
+          }
+          renderActivityFeedbackUi();
+
+          const remainingEligible = Number.isFinite(Number(res?.remainingEligibleCount))
+            ? Number(res.remainingEligibleCount)
+            : purgeJob.remaining;
+          if (remainingEligible <= 0 || purgeJob.remaining <= 0) {
+            break;
+          }
+          if (batchDeleted === 0) {
+            consecutiveNoProgress += 1;
+            if (batchFailed === 0 || consecutiveNoProgress >= 2) {
+              break;
+            }
+          } else {
+            consecutiveNoProgress = 0;
+          }
+        }
+
+        if (isDestroyed || !purgeJob) return;
+        if (!anyPatched) {
+          await refreshStateOnly(false);
+        }
+        if (purgeJob.cancelRequested) {
+          showUiToast({
+            message: t('hostPerf.actPurgeKilledStopped', {
+              deleted: purgeJob.deleted,
+              freedMb: purgeJob.freedMb,
+              remaining: purgeJob.remaining,
+            }),
+            tone: 'info',
+          });
+        } else if (purgeJob.failed > 0 && purgeJob.remaining > 0) {
+          showUiToast({
+            message: t('hostPerf.actPurgeKilledPartial', {
+              deleted: purgeJob.deleted,
+              failed: purgeJob.failed,
+              freedMb: purgeJob.freedMb,
+              remaining: purgeJob.remaining,
+            }),
+            tone: 'warn',
+          });
+        } else if (purgeJob.remaining === 0 && purgeJob.deleted > 0) {
+          showUiToast({
+            message: t('hostPerf.actPurgeKilledAllDone', {
+              deleted: purgeJob.deleted,
+              freedMb: purgeJob.freedMb,
+            }),
+            tone: 'ok',
+          });
+        } else {
+          showUiToast({
+            message: t('hostPerf.actPurgeKilledDone', {
+              deleted: purgeJob.deleted,
+              freedMb: purgeJob.freedMb,
+              remaining: purgeJob.remaining,
+            }),
+            tone: 'ok',
+          });
+        }
       } catch (err) {
         if (!isDestroyed) {
-          showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+          const detail =
+            purgeJob?.deleted > 0
+              ? t('hostPerf.actPurgeKilledStopped', {
+                  deleted: purgeJob.deleted,
+                  freedMb: purgeJob.freedMb,
+                  remaining: purgeJob.remaining,
+                })
+              : undefined;
+          showUiToast({
+            message: `${t('hostPerf.errPrefix')}: ${err.message}`,
+            detail,
+            tone: 'warn',
+          });
         }
       } finally {
+        purgeJob = null;
         isRunningAction = false;
+        if (!isDestroyed) {
+          refreshActionUiState();
+          scheduleNextAutoRefresh();
+        }
       }
     }
 
     async function runArchiveStaleSubagents() {
-      if (isDestroyed || isRunningAction) return;
+      if (isDestroyed || isAnyMutationBusy()) return;
       isRunningAction = true;
+      activeAction = { kind: 'archive_stale_subagents', labelKey: 'hostPerf.busyArchiveStale' };
+      clearAutoRefreshTimer();
+      refreshActionUiState();
       try {
         const { activeId } = getActiveConversationInfo();
         const res = await callSidecarApi('/api/host-perf/action', {
@@ -27687,19 +28254,30 @@ const HostPerfView = defineComponent({
           message: t('hostPerf.actArchiveStaleDone', { archived: res?.archivedCount ?? 0 }),
           tone: 'ok',
         });
-        await runLiveSample({ silent: true, isAuto: false, force: true });
+        if (!applyActionStatePatch(res?.statePatch)) {
+          await refreshStateOnly(false);
+        }
       } catch (err) {
         if (!isDestroyed) {
           showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
         }
       } finally {
+        activeAction = null;
         isRunningAction = false;
+        if (!isDestroyed) {
+          refreshActionUiState();
+          scheduleNextAutoRefresh();
+        }
       }
     }
 
     async function runReleaseOrcaWorkers() {
-      if (isDestroyed || isRunningAction) return;
+      if (isDestroyed || isAnyMutationBusy()) return;
       isRunningAction = true;
+      activeAction = { kind: 'release_orca_workers', labelKey: 'hostPerf.busyReleaseOrca' };
+      clearAutoRefreshTimer();
+      refreshActionUiState();
+      let scheduleBgResample = false;
       try {
         const res = await callSidecarApi('/api/host-perf/action', {
           method: 'POST',
@@ -27711,13 +28289,27 @@ const HostPerfView = defineComponent({
           message: t('hostPerf.actReleaseOrcaDone', { released: res?.releasedCount ?? 0 }),
           tone: 'ok',
         });
-        await runLiveSample({ silent: true, isAuto: false, force: true });
+        if (!applyActionStatePatch(res?.statePatch)) {
+          await refreshStateOnly(false);
+        }
+        if (Number(res?.releasedCount || 0) > 0) {
+          scheduleBgResample = true;
+        }
       } catch (err) {
         if (!isDestroyed) {
           showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
         }
       } finally {
+        activeAction = null;
         isRunningAction = false;
+        if (!isDestroyed) {
+          refreshActionUiState();
+          if (scheduleBgResample) {
+            void runLiveSample({ silent: true, isAuto: true, force: true });
+          } else {
+            scheduleNextAutoRefresh();
+          }
+        }
       }
     }
 
@@ -27779,8 +28371,10 @@ const HostPerfView = defineComponent({
     }
 
     async function runFixPreview() {
-      if (isDestroyed || isRunningAction) return;
+      if (isDestroyed || isAnyMutationBusy()) return;
       isRunningAction = true;
+      activeAction = { kind: 'fix_preview', labelKey: 'hostPerf.busyFixPreview' };
+      refreshActionUiState();
       try {
         lastFixPreview = await callSidecarApi(`/api/host-perf/fix-preview${buildRepoQuery()}`, {
           method: 'GET',
@@ -27795,15 +28389,24 @@ const HostPerfView = defineComponent({
           showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
         }
       } finally {
+        activeAction = null;
         isRunningAction = false;
+        if (!isDestroyed) refreshActionUiState();
       }
     }
 
     async function runFixApply(confirmKillBrowsers) {
-      if (isDestroyed || isRunningAction) return;
+      if (isDestroyed || isAnyMutationBusy()) return;
       isRunningAction = true;
+      activeAction = {
+        kind: 'fix_apply',
+        labelKey: confirmKillBrowsers ? 'hostPerf.busyKillBrowsers' : 'hostPerf.busyFixApply',
+      };
+      clearAutoRefreshTimer();
+      refreshActionUiState();
+      let scheduleBgResample = false;
       try {
-        lastFixPreview = await callSidecarApi('/api/host-perf/fix-apply', {
+        const res = await callSidecarApi('/api/host-perf/fix-apply', {
           method: 'POST',
           cdpTimeoutMs: 25000,
           body: {
@@ -27812,8 +28415,14 @@ const HostPerfView = defineComponent({
           },
         });
         if (isDestroyed) return;
+        lastFixPreview = res;
         renderFixPreviewBody();
-        await runLiveSample({ silent: true, isAuto: false, force: true });
+        if (!applyActionStatePatch(res?.statePatch)) {
+          await refreshStateOnly(false);
+        }
+        if (confirmKillBrowsers) {
+          scheduleBgResample = true;
+        }
         if (isDestroyed) return;
         showUiToast({
           message: confirmKillBrowsers ? t('hostPerf.fixBrowsersKilled') : t('hostPerf.fixApplied'),
@@ -27824,13 +28433,24 @@ const HostPerfView = defineComponent({
           showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
         }
       } finally {
+        activeAction = null;
         isRunningAction = false;
+        if (!isDestroyed) {
+          refreshActionUiState();
+          if (scheduleBgResample) {
+            void runLiveSample({ silent: true, isAuto: true, force: true });
+          } else {
+            scheduleNextAutoRefresh();
+          }
+        }
       }
     }
 
     async function runCachePreview() {
-      if (isDestroyed || isRunningAction) return;
+      if (isDestroyed || isAnyMutationBusy()) return;
       isRunningAction = true;
+      activeAction = { kind: 'cache_preview', labelKey: 'hostPerf.busyCachePreview' };
+      refreshActionUiState();
       try {
         lastCachePreview = await callSidecarApi('/api/host-perf/cache-preview', {
           method: 'GET',
@@ -27844,13 +28464,17 @@ const HostPerfView = defineComponent({
           showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
         }
       } finally {
+        activeAction = null;
         isRunningAction = false;
+        if (!isDestroyed) refreshActionUiState();
       }
     }
 
     async function runLocksPurge() {
-      if (isDestroyed || isRunningAction) return;
+      if (isDestroyed || isAnyMutationBusy()) return;
       isRunningAction = true;
+      activeAction = { kind: 'locks_purge', labelKey: 'hostPerf.busyPurgeLocks' };
+      refreshActionUiState();
       try {
         const res = await callSidecarApi('/api/host-perf/locks-purge', {
           method: 'POST',
@@ -27858,7 +28482,9 @@ const HostPerfView = defineComponent({
           body: {},
         });
         if (isDestroyed) return;
-        await refreshStateOnly(false);
+        if (!applyActionStatePatch(res?.statePatch)) {
+          await refreshStateOnly(false);
+        }
         if (isDestroyed) return;
         showUiToast({
           message: t('hostPerf.locksPurged', { count: res?.removed?.length || 0 }),
@@ -27869,7 +28495,9 @@ const HostPerfView = defineComponent({
           showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
         }
       } finally {
+        activeAction = null;
         isRunningAction = false;
+        if (!isDestroyed) refreshActionUiState();
       }
     }
 
@@ -28085,11 +28713,15 @@ const HostPerfView = defineComponent({
 
     onCleanup(() => {
       isDestroyed = true;
+      if (purgeJob) {
+        purgeJob.cancelRequested = true;
+      }
       closeAllInfoBadges();
       clearAutoRefreshTimer();
       clearInlineArmTimers();
       disarmKillBrowsers();
       disarmPurgeKilled();
+      disarmArchiveStale();
       disarmResetConfig();
       if (typeof unsubWorkspaceChange === 'function') {
         try {
@@ -28124,6 +28756,9 @@ const HostPerfView = defineComponent({
         presetControl,
         sampleBtn,
         autoRefreshBtn,
+        busyBannerEl,
+        purgeProgressCardEl,
+        purgeStopBtn,
         refreshStateOnly,
         runLiveSample,
       },

@@ -1079,7 +1079,7 @@ test('HostPerfView new i18n keys, CSS idle pill, action-tier findings, Magpie gu
   const updatedMagpieBtns = view.el.querySelectorAll('.host-perf-stack .host-perf-row-card button');
   assert.deepEqual(
     updatedMagpieBtns.map((b) => b.textContent),
-    ['复制进程排查命令', '归档 Magpie 日志', '切换 essentials']
+    ['复制进程排查命令', '轮转压缩 Magpie 日志', '切换 essentials']
   );
 });
 
@@ -1243,3 +1243,582 @@ test('HostPerfView idle auto-refresh backoff uses 45s after 180s idle, wakes on 
   assert.equal(view.el._listeners.get('keydown')?.length || 0, 0);
   assert.equal(view.el._listeners.get('click')?.length || 0, 0);
 });
+
+test('backend fast batched purge supports excludeIds and returns instant statePatch across actions without rescanning host', async () => {
+  const req = createRequire(import.meta.url);
+  const { DatabaseSync } = req('node:sqlite');
+  const dir = makeTempDir();
+  try {
+    const fakeHome = path.join(dir, 'home-batch-patch');
+    const agyDir = path.join(fakeHome, '.gemini', 'antigravity');
+    const brainDir = path.join(agyDir, 'brain');
+    const dataDir = path.join(fakeHome, 'data');
+    const lockDir = path.join(fakeHome, 'locks');
+    const repoRoot = path.join(fakeHome, 'repo');
+    const magpieDir = path.join(fakeHome, '.config', 'magpie');
+    fs.mkdirSync(brainDir, { recursive: true });
+    fs.mkdirSync(lockDir, { recursive: true });
+    fs.mkdirSync(repoRoot, { recursive: true });
+    fs.mkdirSync(magpieDir, { recursive: true });
+    fs.writeFileSync(path.join(magpieDir, 'plugins.yml'), 'preset: all\n', 'utf8');
+    fs.writeFileSync(path.join(magpieDir, 'usage.jsonl'), 'x'.repeat(25 * 1024 * 1024), 'utf8');
+
+    const rootId = '11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const killedIds = [
+      '22222221-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      '22222222-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      '22222223-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      '22222224-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      '22222225-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    ];
+
+    const db = new DatabaseSync(path.join(agyDir, 'conversation_summaries.db'));
+    db.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        title TEXT,
+        status TEXT,
+        source INTEGER,
+        parent_conversation_id TEXT,
+        nesting_depth INTEGER,
+        agent_name TEXT,
+        not_fully_idle INTEGER,
+        killed INTEGER,
+        step_count INTEGER,
+        last_modified_time TEXT
+      )
+    `);
+    const ins = db.prepare(
+      'INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    );
+    ins.run(rootId, 'Main', 'CASCADE_RUN_STATUS_IDLE', 1, '', 0, '', 0, 0, 10, '2026-12-08T10:00:00Z');
+    for (let i = 0; i < killedIds.length; i += 1) {
+      const id = killedIds[i];
+      ins.run(id, `Killed-${i}`, 'CASCADE_RUN_STATUS_IDLE', 16, rootId, 1, 'self', 0, 1, 10 + i, `2026-12-0${i + 1}T10:00:00Z`);
+      fs.mkdirSync(path.join(brainDir, id), { recursive: true });
+      fs.writeFileSync(path.join(brainDir, id, 'blob.bin'), Buffer.alloc(128 * 1024, 1));
+    }
+    db.close();
+
+    let collectorCalls = 0;
+    const seededSnap = makeFakeSnapshot(10240);
+    seededSnap.filesystem.workspaceWatchers.repo.configured = false;
+    seededSnap.filesystem.magpie = { installed: true, usageJsonlMb: 25, preset: 'all' };
+    seededSnap.filesystem.workers = {
+      antigravity: {
+        installed: true,
+        sqliteAvailable: true,
+        totalConversations: 6,
+        totalSubagents: 5,
+        activeSubagents: 0,
+        killedCount: 5,
+        killedDiskMb: 0.6,
+        staleIdleCount: 0,
+        staleIdleDiskMb: 0,
+        orphanParentCount: 0,
+        swarmEventFiles: 0,
+        swarmEventMb: 0,
+        killedIds: [...killedIds],
+        staleIdleIds: [],
+        samples: killedIds.map((id) => ({ id, shortId: id.slice(0, 8), kind: 'killed', agentName: 'self', steps: 10, ageHours: 24, diskMb: 0.1 })),
+      },
+      orca: { available: false, total: 0, liveCount: 0, unreleasedCount: 0, releasedCount: 0, unreleasedDispatches: [], samples: [] },
+    };
+
+    const deletedInCalls = [];
+    const controller = createHostPerfController({
+      homeDir: fakeHome,
+      dataDir,
+      lockDir,
+      repoRoot,
+      collectHostSnapshot: () => {
+        collectorCalls += 1;
+        return structuredClone(seededSnap);
+      },
+      execFileSync: () => '[]',
+      callConversationService: async (method, payload) => {
+        // Deliberately leave SQLite rows intact to simulate WAL flush lag across consecutive batches.
+        if (method === 'DeleteConversation') {
+          deletedInCalls.push(payload.conversationId);
+        }
+        return { ok: true };
+      },
+    });
+    const opts = { hostPerfController: controller };
+
+    // Seed initial cached snapshot once
+    const snapRes = await dispatchBridgeApiRequest('/api/host-perf/snapshot', 'GET', { record: '0' }, opts);
+    assert.equal(snapRes.status, 200);
+    assert.equal(collectorCalls, 1);
+
+    // Batch 1: deletes 2 killed orphans, returns deletedIds & patched statePatch
+    const b1Res = await dispatchBridgeApiRequest(
+      '/api/host-perf/action',
+      'POST',
+      { kind: 'purge_killed_subagents', confirm: true, limit: 2, fastMode: true },
+      opts
+    );
+    assert.equal(b1Res.status, 200);
+    const b1 = JSON.parse(b1Res.body);
+    assert.equal(b1.deletedCount, 2);
+    assert.equal(b1.deletedIds.length, 2);
+    assert.equal(b1.totalBeforeBatch, 5);
+    assert.equal(b1.remainingEligibleCount, 3);
+    assert.equal(b1.remainingKilledCount, 3);
+    assert.equal(b1.statePatch.workers.antigravity.killedCount, 3);
+    assert.equal(b1.statePatch.workers.antigravity.killedIds.length, 3);
+
+    // Batch 2 with excludeIds deletes 2 MORE distinct IDs even with unchanged SQLite rows
+    const b2Res = await dispatchBridgeApiRequest(
+      '/api/host-perf/action',
+      'POST',
+      { kind: 'purge_killed_subagents', confirm: true, limit: 2, fastMode: true, excludeIds: b1.deletedIds },
+      opts
+    );
+    assert.equal(b2Res.status, 200);
+    const b2 = JSON.parse(b2Res.body);
+    assert.equal(b2.deletedCount, 2);
+    assert.equal(b2.remainingEligibleCount, 1);
+    assert.equal(b2.remainingKilledCount, 1);
+    assert.equal(b2.statePatch.workers.antigravity.killedCount, 1);
+    assert.equal(new Set(deletedInCalls).size, 4, 'excludeIds must guarantee zero duplicate deletes');
+
+    // quick_release returns statePatch clearing missing-workspace-watcher-excludes and magpie bloat without rescanning
+    const qrRes = await dispatchBridgeApiRequest('/api/host-perf/action', 'POST', { kind: 'quick_release' }, opts);
+    assert.equal(qrRes.status, 200);
+    const qr = JSON.parse(qrRes.body);
+    assert.equal(qr.statePatch.snapshot.filesystem.workspaceWatchers.repo.configured, true);
+    assert.equal(qr.statePatch.snapshot.filesystem.magpie.usageJsonlMb, 0);
+    assert.equal(
+      qr.statePatch.analysis.findings.some((f) => f.id === 'missing-workspace-watcher-excludes'),
+      false
+    );
+
+    // set_magpie_essentials clears magpie-background-io-burn finding immediately in statePatch
+    const presetRes = await dispatchBridgeApiRequest('/api/host-perf/action', 'POST', { kind: 'set_magpie_essentials' }, opts);
+    assert.equal(presetRes.status, 200);
+    const preset = JSON.parse(presetRes.body);
+    assert.equal(preset.statePatch.snapshot.filesystem.magpie.preset, 'essentials');
+    assert.equal(
+      preset.statePatch.analysis.findings.some((f) => f.id === 'magpie-background-io-burn'),
+      false
+    );
+
+    // GET /api/host-perf/state immediately reflects all patched mutations with ZERO extra collector calls
+    const stateRes = await dispatchBridgeApiRequest('/api/host-perf/state', 'GET', {}, opts);
+    const state = JSON.parse(stateRes.body);
+    assert.equal(state.workers.antigravity.killedCount, 1);
+    assert.equal(state.snapshot.filesystem.magpie.preset, 'essentials');
+    assert.equal(collectorCalls, 1, 'actions must update state in-memory without extra collectHostSnapshot spawns');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('HostPerfView drains all killed orphans continuously with 0ms progress card, live counts, and stop button', async (t) => {
+  const pendingActions = [];
+  let snapshotFetches = 0;
+
+  function makeKilledState(killedCount, staleIdleCount = 2) {
+    const snap = makeFakeSnapshot(10240);
+    snap.capturedAt = new Date().toISOString();
+    const workers = {
+      antigravity: {
+        installed: true,
+        sqliteAvailable: true,
+        totalConversations: killedCount + staleIdleCount + 1,
+        totalSubagents: killedCount + staleIdleCount,
+        activeSubagents: 0,
+        killedCount,
+        killedDiskMb: Number((killedCount * 4.0).toFixed(1)),
+        staleIdleCount,
+        staleIdleDiskMb: 2.0,
+        orphanParentCount: 0,
+        swarmEventFiles: 0,
+        swarmEventMb: 0,
+        killedIds: [],
+        staleIdleIds: [],
+        samples: [],
+      },
+      orca: { available: false, total: 0, liveCount: 0, unreleasedCount: 0, releasedCount: 0, unreleasedDispatches: [], samples: [] },
+    };
+    snap.filesystem.workers = workers;
+    const analysis = analyzeSnapshot(snap);
+    return {
+      snapshotSource: 'live',
+      snapshot: snap,
+      analysis,
+      workers,
+      locks: { active: [], stale: [] },
+      hooks: { totalCalls: 5, p95Ms: 2.1, byDecision: { allow: 5 } },
+      config: { configPath: 'config.json', config: { criticalLowRamGb: 3.5 } },
+      alertSummary: { tone: analysis.status === 'critical' ? 'critical' : 'warning', count: analysis.findings.length },
+    };
+  }
+
+  let serverState = makeKilledState(40, 2);
+
+  setupHostPerfDomEnv(t, {
+    fetchImpl: async (url, init = {}) => {
+      const sUrl = String(url);
+      if (sUrl.includes('/api/host-perf/snapshot')) {
+        snapshotFetches += 1;
+        return { ok: true, status: 200, json: async () => ({ cached: false, analysis: serverState.analysis }) };
+      }
+      if (sUrl.includes('/api/host-perf/state')) {
+        return { ok: true, status: 200, json: async () => serverState };
+      }
+      if (sUrl.includes('/api/host-perf/action')) {
+        const body = init?.body ? JSON.parse(init.body) : {};
+        return new Promise((resolve) => {
+          pendingActions.push({ body, resolve });
+        });
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    },
+  });
+
+  const { i18nStore, setI18nLanguage } = await import('../src/i18n/index.js');
+  const prevLang = i18nStore.getState().language;
+  const { uiStore } = await import('../src/store/uiStore.js');
+  const prevUiState = { ...uiStore.getState() };
+
+  setI18nLanguage('zh-CN');
+  uiStore.setState({ activeView: 'host_perf', monitorVisible: true }, { sync: true });
+
+  const { HostPerfView } = await import('../src/views/HostPerfView.js');
+  const view = HostPerfView();
+  t.after(() => {
+    view.destroy();
+    setI18nLanguage(prevLang);
+    uiStore.setState(prevUiState, { sync: true });
+  });
+  await flushMicrotasks();
+
+  const { purgeProgressCardEl, purgeStopBtn } = view.refs;
+  assert.equal(purgeProgressCardEl.hasAttribute('hidden'), true);
+
+  // Two-click confirmation on finding card purge button starts batch 1 synchronously at 0 ms
+  const purgeBtn = view.el
+    .querySelectorAll('.host-perf-stack .host-perf-row-card button')
+    .find((b) => b.textContent.includes('清理全部已终止孤儿 (40)'));
+  assert.ok(purgeBtn, 'Expected Purge All Killed (40) button');
+  purgeBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(purgeBtn.textContent, '再次点击确认清理全部 (40 个)');
+  assert.equal(pendingActions.length, 0);
+
+  purgeBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+  // Synchronously BEFORE chunk 1 resolves: progress card visible, indeterminate, stop enabled, quickRelease disabled
+  assert.equal(pendingActions.length, 1);
+  assert.equal(pendingActions[0].body.kind, 'purge_killed_subagents');
+  assert.equal(pendingActions[0].body.limit, 15);
+  assert.equal(pendingActions[0].body.fastMode, true);
+  assert.equal(purgeProgressCardEl.hasAttribute('hidden'), false);
+  const fillEl = purgeProgressCardEl.querySelector('.host-perf-progress-fill');
+  assert.equal(fillEl.classList.contains('is-indeterminate'), true);
+  assert.equal(purgeStopBtn.hasAttribute('disabled'), false);
+  const quickReleaseBtn = view.el
+    .querySelectorAll('.host-perf-quick-bar button')
+    .find((b) => b.textContent === '一键安全释放');
+  assert.equal(quickReleaseBtn.hasAttribute('disabled'), true);
+
+  // Resolve chunk 1: 15 deleted, 25 remaining
+  serverState = makeKilledState(25, 2);
+  pendingActions.shift().resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true,
+      deletedCount: 15,
+      failedCount: 0,
+      deletedIds: Array.from({ length: 15 }, (_, i) => `11111111-1111-4111-8111-${String(i).padStart(12, '0')}`),
+      failedIds: [],
+      totalBeforeBatch: 40,
+      remainingKilledCount: 25,
+      remainingEligibleCount: 25,
+      freedMb: 60.0,
+      statePatch: serverState,
+    }),
+  });
+  await flushMicrotasks();
+
+  // Live progress bar updates and chunk 2 auto-dispatches immediately without hitting /snapshot
+  assert.equal(fillEl.classList.contains('is-indeterminate'), false);
+  assert.equal(fillEl.style.getPropertyValue('--hp-progress-pct'), '38%');
+  assert.match(purgeProgressCardEl.textContent, /15 \/ 40 \(38%\)/);
+  assert.match(view.el.querySelector('.host-perf-stack').textContent, /25 个已终止子代理残留/);
+  assert.equal(pendingActions.length, 1);
+  assert.equal(pendingActions[0].body.excludeIds.length, 15);
+  assert.equal(snapshotFetches, 0);
+
+  // Resolve chunk 2: 15 deleted, 10 remaining (finding clears as count drops below warning thresholds)
+  serverState = makeKilledState(10, 2);
+  pendingActions.shift().resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true,
+      deletedCount: 15,
+      failedCount: 0,
+      deletedIds: Array.from({ length: 15 }, (_, i) => `22222222-2222-4222-8222-${String(i).padStart(12, '0')}`),
+      failedIds: [],
+      totalBeforeBatch: 25,
+      remainingKilledCount: 10,
+      remainingEligibleCount: 10,
+      freedMb: 60.0,
+      statePatch: serverState,
+    }),
+  });
+  await flushMicrotasks();
+
+  assert.equal(fillEl.style.getPropertyValue('--hp-progress-pct'), '75%');
+  assert.equal(pendingActions.length, 1);
+  assert.equal(pendingActions[0].body.excludeIds.length, 30);
+
+  // Resolve chunk 3: final 10 deleted, 0 remaining
+  serverState = makeKilledState(0, 2);
+  pendingActions.shift().resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true,
+      deletedCount: 10,
+      failedCount: 0,
+      deletedIds: Array.from({ length: 10 }, (_, i) => `33333333-3333-4333-8333-${String(i).padStart(12, '0')}`),
+      failedIds: [],
+      totalBeforeBatch: 10,
+      remainingKilledCount: 0,
+      remainingEligibleCount: 0,
+      freedMb: 40.0,
+      statePatch: serverState,
+    }),
+  });
+  await flushMicrotasks();
+
+  assert.equal(pendingActions.length, 0);
+  assert.equal(purgeProgressCardEl.hasAttribute('hidden'), true);
+  assert.equal(quickReleaseBtn.hasAttribute('disabled'), false);
+  assert.equal(snapshotFetches, 0, 'continuous drain must rely on statePatch instead of blocking snapshot');
+  assert.equal(uiStore.getState().toast?.message, '已全部清理 40 个已终止孤儿，共释放约 160 MB');
+
+  // Test mid-run cancellation via Stop Purge button
+  serverState = makeKilledState(40, 0);
+  await view.refs.refreshStateOnly(false);
+  const purgeBtn2 = view.el
+    .querySelectorAll('.host-perf-stack .host-perf-row-card button')
+    .find((b) => b.textContent.includes('清理全部已终止孤儿 (40)'));
+  purgeBtn2.dispatchEvent({ type: 'click', stopPropagation() {} });
+  purgeBtn2.dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(pendingActions.length, 1);
+  assert.equal(purgeProgressCardEl.hasAttribute('hidden'), false);
+
+  purgeStopBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(purgeStopBtn.textContent, '正在停止...');
+  assert.equal(purgeStopBtn.hasAttribute('disabled'), true);
+  assert.match(purgeProgressCardEl.textContent, /正在完成当前批次后停止/);
+
+  serverState = makeKilledState(25, 0);
+  pendingActions.shift().resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true,
+      deletedCount: 15,
+      failedCount: 0,
+      deletedIds: [],
+      failedIds: [],
+      remainingKilledCount: 25,
+      remainingEligibleCount: 25,
+      freedMb: 12.0,
+      statePatch: serverState,
+    }),
+  });
+  await flushMicrotasks();
+
+  assert.equal(pendingActions.length, 0, 'Stop button must halt loop cleanly after in-flight chunk');
+  assert.equal(purgeProgressCardEl.hasAttribute('hidden'), true);
+  assert.equal(uiStore.getState().toast?.message, '已停止清理：本次清理 15 个，释放约 12 MB（剩余 25 个）');
+});
+
+test('HostPerfView shows 0ms busy banner, keeps archive out of safe release, and requires confirmation for all archives', async (t) => {
+  const sentActions = [];
+  const pendingFetches = [];
+
+  const snap = makeFakeSnapshot(10240);
+  snap.capturedAt = new Date().toISOString();
+  snap.filesystem.workers = {
+    antigravity: {
+      installed: true,
+      sqliteAvailable: true,
+      totalConversations: 12,
+      totalSubagents: 10,
+      activeSubagents: 0,
+      killedCount: 30,
+      killedDiskMb: 120,
+      staleIdleCount: 22,
+      staleIdleDiskMb: 45,
+      orphanParentCount: 0,
+      swarmEventFiles: 0,
+      swarmEventMb: 0,
+      killedIds: [],
+      staleIdleIds: [],
+      samples: [],
+    },
+    orca: { available: false, total: 0, liveCount: 0, unreleasedCount: 0, releasedCount: 0, unreleasedDispatches: [], samples: [] },
+  };
+  let statePayload = {
+    snapshotSource: 'live',
+    snapshot: snap,
+    hooks: { totalCalls: 4, p95Ms: 1.5, byDecision: { allow: 4 } },
+    locks: { active: [], stale: [] },
+    config: { configPath: 'config.json', config: { criticalLowRamGb: 3.5 } },
+    workers: snap.filesystem.workers,
+    analysis: {
+      status: 'warning',
+      findings: [
+        {
+          id: 'antigravity-brain-conversation-bloat',
+          severity: 'warning',
+          evidence: {
+            conversationId: 'c029144b-ef81-4901-b6dd-6cde055b3ca0',
+            sizeMb: 180,
+            files: 350,
+            conversationCount: 12,
+          },
+        },
+        {
+          id: 'killed-orphan-subagents-bloat',
+          severity: 'warning',
+          evidence: { killedCount: 30, killedDiskMb: 120, staleIdleCount: 22, staleIdleDiskMb: 45 },
+        },
+      ],
+    },
+  };
+
+  setupHostPerfDomEnv(t, {
+    fetchImpl: async (url, init = {}) => {
+      const sUrl = String(url);
+      if (sUrl.includes('/api/host-perf/state')) {
+        return { ok: true, status: 200, json: async () => statePayload };
+      }
+      if (sUrl.includes('/api/host-perf/action')) {
+        const body = init?.body ? JSON.parse(init.body) : {};
+        sentActions.push(body);
+        return new Promise((resolve) => pendingFetches.push({ body, resolve }));
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    },
+  });
+
+  const { i18nStore, setI18nLanguage } = await import('../src/i18n/index.js');
+  const prevLang = i18nStore.getState().language;
+  const { uiStore } = await import('../src/store/uiStore.js');
+  const prevUiState = { ...uiStore.getState() };
+
+  setI18nLanguage('zh-CN');
+  uiStore.setState({ activeView: 'host_perf', monitorVisible: true }, { sync: true });
+
+  const { HostPerfView } = await import('../src/views/HostPerfView.js');
+  const view = HostPerfView();
+  t.after(() => {
+    view.destroy();
+    setI18nLanguage(prevLang);
+    uiStore.setState(prevUiState, { sync: true });
+  });
+  await flushMicrotasks();
+
+  const { busyBannerEl, maintControl } = view.refs;
+  assert.equal(busyBannerEl.hasAttribute('hidden'), true);
+
+  // 1. Safe release copy explicitly guarantees it never archives chats/subagents
+  assert.match(I18N_MESSAGES_ZH_CN['hostPerf.info.quickActions.safety'], /绝不归档/);
+  assert.match(I18N_MESSAGES_EN_US['hostPerf.info.quickActions.safety'], /NEVER archives/i);
+  for (const val of Object.values(I18N_MESSAGES_ZH_CN)) {
+    assert.equal(/\p{Extended_Pictographic}/u.test(val), false);
+  }
+  for (const val of Object.values(I18N_MESSAGES_EN_US)) {
+    assert.equal(/\p{Extended_Pictographic}/u.test(val), false);
+  }
+
+  // 2. Sorting: Tier 0 killed-orphan-subagents-bloat appears BEFORE Tier 1 antigravity-brain-conversation-bloat
+  const cards = view.el.querySelectorAll('.host-perf-stack .host-perf-row-card');
+  assert.equal(cards.length, 2);
+  assert.match(cards[0].textContent, /30 个已终止子代理残留/);
+  assert.match(cards[1].textContent, /超大 Antigravity 会话目录/);
+
+  // 3. Conversation bloat card puts Handoff Session as primary, Archive Old Session as secondary with 2-click confirm
+  const convBtns = cards[1].querySelectorAll('button');
+  assert.deepEqual(
+    convBtns.map((b) => b.textContent),
+    ['交接开新会话', '归档该旧会话']
+  );
+  assert.ok(convBtns[0].classList.contains('btn-primary'));
+  assert.ok(convBtns[1].classList.contains('btn-secondary'));
+
+  convBtns[1].dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(convBtns[1].textContent, '再次点击确认归档（仅隐藏，不删数据）');
+  assert.equal(convBtns[1].classList.contains('is-armed'), true);
+  assert.equal(sentActions.length, 0, '1st click on Archive Old Session must not mutate');
+
+  convBtns[1].dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(sentActions.length, 1);
+  assert.equal(sentActions[0].kind, 'archive_conversation');
+  assert.equal(busyBannerEl.hasAttribute('hidden'), false);
+  assert.match(busyBannerEl.textContent, /正在执行：归档旧会话/);
+  pendingFetches.shift().resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({ ok: true, kind: 'archive_conversation', statePatch: statePayload }),
+  });
+  await flushMicrotasks();
+  assert.equal(busyBannerEl.hasAttribute('hidden'), true);
+
+  // 4. Stale idle subagent archive button in Finding card requires 2-click confirm
+  const freshCard0Btns = view.el.querySelectorAll('.host-perf-stack .host-perf-row-card')[0].querySelectorAll('button');
+  assert.equal(freshCard0Btns[1].textContent, '归档闲置旧子代理 (22)');
+  freshCard0Btns[1].dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(freshCard0Btns[1].textContent, '再次点击确认归档（仅隐藏，需回看请取消）');
+  assert.equal(freshCard0Btns[1].classList.contains('is-armed'), true);
+  assert.equal(sentActions.length, 1, '1st click on Archive Stale Subagents must not mutate');
+
+  freshCard0Btns[1].dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(sentActions.length, 2);
+  assert.equal(sentActions[1].kind, 'archive_stale_subagents');
+  assert.equal(busyBannerEl.hasAttribute('hidden'), false);
+  assert.match(busyBannerEl.textContent, /正在执行：归档闲置旧子代理/);
+  pendingFetches.shift().resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({ ok: true, kind: 'archive_stale_subagents', archivedCount: 22, statePatch: statePayload }),
+  });
+  await flushMicrotasks();
+  assert.equal(busyBannerEl.hasAttribute('hidden'), true);
+
+  // 5. Maintenance Orphan Agents pane also requires 2-click confirm on Archive Stale Subagents & shows busy banner on quick_release
+  maintControl.el.querySelectorAll('button.seg-btn')[0].dispatchEvent({ type: 'click', stopPropagation() {} });
+  const maintArchiveBtn = view.el
+    .querySelectorAll('.host-perf-maint-pane button')
+    .find((b) => b.textContent.includes('归档闲置旧子代理 (22)'));
+  assert.ok(maintArchiveBtn);
+  maintArchiveBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(maintArchiveBtn.textContent, '再次点击确认归档（仅隐藏，需回看请取消）');
+  assert.equal(sentActions.length, 2);
+
+  // Trigger quick_release and verify immediate 0ms busy banner
+  const quickReleaseBtn = view.el
+    .querySelectorAll('.host-perf-quick-bar button')
+    .find((b) => b.textContent === '一键安全释放');
+  quickReleaseBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(sentActions.length, 3);
+  assert.equal(sentActions[2].kind, 'quick_release');
+  assert.equal(busyBannerEl.hasAttribute('hidden'), false);
+  assert.match(busyBannerEl.textContent, /正在执行：一键安全释放/);
+  pendingFetches.shift().resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({ ok: true, kind: 'quick_release', statePatch: statePayload }),
+  });
+  await flushMicrotasks();
+  assert.equal(busyBannerEl.hasAttribute('hidden'), true);
+});
+

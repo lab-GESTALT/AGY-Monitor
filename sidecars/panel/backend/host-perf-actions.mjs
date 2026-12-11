@@ -33,12 +33,13 @@ import {
   loadGuardConfig,
   saveGuardConfig,
 } from './host-perf-core/hooks/config.mjs';
-import { sanitizePath } from './host-perf-core/monitor/schema.mjs';
+import { round1, sanitizePath } from './host-perf-core/monitor/schema.mjs';
 import { collectHostSnapshot as defaultCollectHostSnapshot } from './host-perf-core/monitor/host-collector.mjs';
 import { analyzeSnapshot } from './host-perf-core/monitor/analyzer.mjs';
 import {
   collectOrcaWorkerAudit,
   collectSubagentResidue,
+  isRawSummaryArchived,
 } from './host-perf-core/monitor/worker-audit.mjs';
 import { createRotatingLedger } from './host-perf-core/ledger/rotating-ledger.mjs';
 import {
@@ -120,6 +121,254 @@ function loadSqliteSafe(explicitMod = null) {
   } catch {
     return null;
   }
+}
+
+const SUBAGENT_BATCH_CONCURRENCY = 4;
+
+async function runWithConcurrency(items, concurrency, workerFn) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length === 0) return [];
+  const limit = Math.max(1, Math.min(Number(concurrency) || 1, list.length));
+  const results = new Array(list.length);
+  let nextIdx = 0;
+  async function worker() {
+    while (nextIdx < list.length) {
+      const idx = nextIdx;
+      nextIdx += 1;
+      results[idx] = await workerFn(list[idx], idx);
+    }
+  }
+  await Promise.all(Array.from({ length: limit }, () => worker()));
+  return results;
+}
+
+function isSqliteHeaderReadyFast(dbPath) {
+  try {
+    const st = fs.statSync(dbPath);
+    if (!st.isFile() || st.size < 100) return false;
+    const fd = fs.openSync(dbPath, 'r');
+    try {
+      const hdr = Buffer.alloc(16);
+      const read = fs.readSync(fd, hdr, 0, 16, 0);
+      return read === 16 && hdr.toString('ascii') === 'SQLite format 3\0';
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+function isPbtxtArchivedFast(annotationsDir, id) {
+  try {
+    const p = path.join(annotationsDir, `${id}.pbtxt`);
+    if (!fs.existsSync(p)) return false;
+    const raw = fs.readFileSync(p, 'utf8');
+    return /^\s*archived\s*:\s*true\b/m.test(raw);
+  } catch {
+    return false;
+  }
+}
+
+function parseIsoMsFast(raw) {
+  if (!raw) return 0;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return raw > 1e12 ? raw : raw * 1000;
+  }
+  const parsed = Date.parse(String(raw));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function measureDirBytesBoundedFast(dirPath, maxDepth = 4, maxFiles = 2000) {
+  if (!dirPath || !fs.existsSync(dirPath)) return 0;
+  let files = 0;
+  let bytes = 0;
+  const stack = [{ dir: dirPath, depth: 0 }];
+  while (stack.length > 0 && files < maxFiles) {
+    const { dir, depth } = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (files >= maxFiles) break;
+      const full = path.join(dir, ent.name);
+      if (ent.isSymbolicLink()) continue;
+      if (ent.isDirectory()) {
+        if (depth < maxDepth) stack.push({ dir: full, depth: depth + 1 });
+      } else if (ent.isFile()) {
+        files += 1;
+        try {
+          bytes += fs.statSync(full).size;
+        } catch {
+          // ignore transient file removal
+        }
+      }
+    }
+  }
+  return bytes;
+}
+
+function measureSubagentDiskBytesFast(id, brainDir, convDir) {
+  let brainBytes = 0;
+  let convBytes = 0;
+  const brainSub = path.join(brainDir, id);
+  if (fs.existsSync(brainSub)) {
+    try {
+      const st = fs.lstatSync(brainSub);
+      if (!st.isSymbolicLink() && st.isDirectory()) {
+        brainBytes = measureDirBytesBoundedFast(brainSub, 4, 2000);
+      }
+    } catch {
+      brainBytes = 0;
+    }
+  }
+  for (const ext of ['.pb', '.db', '.db-wal']) {
+    const convFile = path.join(convDir, `${id}${ext}`);
+    if (fs.existsSync(convFile)) {
+      try {
+        convBytes += fs.statSync(convFile).size;
+      } catch {
+        // ignore transient file
+      }
+    }
+  }
+  return { brainBytes, convBytes, bytes: brainBytes + convBytes };
+}
+
+function querySubagentCandidatesFast({
+  homeDir = os.homedir(),
+  staleHours = 24,
+  nowMs = Date.now(),
+  sqliteModule = null,
+} = {}) {
+  const agyDir = path.join(homeDir, '.gemini', 'antigravity');
+  const dbPath = path.join(agyDir, 'conversation_summaries.db');
+  const annotationsDir = path.join(agyDir, 'annotations');
+  const empty = { sqliteAvailable: false, totalConversations: 0, killedIds: [], staleIdleIds: [] };
+
+  if (!fs.existsSync(dbPath) || (!sqliteModule && !isSqliteHeaderReadyFast(dbPath))) {
+    return empty;
+  }
+
+  const sqlite = loadSqliteSafe(sqliteModule);
+  if (!sqlite || typeof sqlite.DatabaseSync !== 'function') {
+    return empty;
+  }
+
+  let rows = [];
+  let db = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+      try {
+        db.exec?.('PRAGMA busy_timeout = 1000');
+      } catch {
+        // ignore mock without exec
+      }
+      try {
+        rows = db
+          .prepare(
+            `SELECT
+               conversation_id,
+               status,
+               source,
+               parent_conversation_id,
+               nesting_depth,
+               killed,
+               step_count,
+               last_modified_time,
+               raw_summary
+             FROM conversation_summaries`
+          )
+          .all();
+      } catch {
+        rows = db
+          .prepare(
+            `SELECT
+               conversation_id,
+               status,
+               source,
+               parent_conversation_id,
+               nesting_depth,
+               killed,
+               step_count,
+               last_modified_time
+             FROM conversation_summaries`
+          )
+          .all();
+      }
+      break;
+    } catch (err) {
+      const msg = String(err?.message || '');
+      if (attempt === 0 && /locked|busy/i.test(msg)) {
+        try {
+          db?.close?.();
+        } catch {
+          // ignore
+        }
+        db = null;
+        continue;
+      }
+      return empty;
+    } finally {
+      try {
+        db?.close?.();
+      } catch {
+        // ignore close error
+      }
+      db = null;
+    }
+  }
+
+  const byId = new Set();
+  for (const r of rows) {
+    const id = String(r?.conversation_id || '').trim();
+    if (id) byId.add(id);
+  }
+
+  const killedItems = [];
+  const staleIdleItems = [];
+  for (const r of rows) {
+    const id = String(r?.conversation_id || '').trim();
+    if (!STRICT_UUID_RE.test(id)) continue;
+    const parentId = String(r?.parent_conversation_id || '').trim();
+    const depth = Number(r?.nesting_depth || 0);
+    const source = Number(r?.source || 0);
+    const isChild = Boolean(parentId) || depth > 0 || source === 16;
+    if (!isChild) continue;
+
+    const killed = Boolean(Number(r?.killed) || r?.killed === true);
+    const statusStr = String(r?.status || '');
+    const isRunning = !killed && statusStr.includes('RUNNING');
+    if (isRunning) continue;
+
+    const lastModMs = parseIsoMsFast(r?.last_modified_time);
+    const ageHours = lastModMs > 0 ? Math.max(0, round1((nowMs - lastModMs) / 3_600_000)) : 999;
+    const steps = Number(r?.step_count || 0);
+    const parentExists = !parentId || byId.has(parentId);
+
+    if (killed) {
+      killedItems.push({ id, ageHours, steps });
+    } else if (ageHours >= staleHours || !parentExists) {
+      if (isRawSummaryArchived(r?.raw_summary) || isPbtxtArchivedFast(annotationsDir, id)) {
+        continue;
+      }
+      staleIdleItems.push({ id, ageHours, steps });
+    }
+  }
+
+  killedItems.sort((a, b) => b.ageHours - a.ageHours || b.steps - a.steps);
+  staleIdleItems.sort((a, b) => b.ageHours - a.ageHours || b.steps - a.steps);
+
+  return {
+    sqliteAvailable: true,
+    totalConversations: rows.length,
+    killedIds: killedItems.map((e) => e.id),
+    staleIdleIds: staleIdleItems.map((e) => e.id),
+  };
 }
 
 export function buildHandoffSummary({
@@ -671,6 +920,145 @@ export function createHostPerfController(customDeps = {}) {
     };
   }
 
+  function ensureMutableSnapshot() {
+    if (lastSnapshotPayload?.snapshot) {
+      const snap = {
+        ...lastSnapshotPayload.snapshot,
+        filesystem: lastSnapshotPayload.snapshot.filesystem
+          ? { ...lastSnapshotPayload.snapshot.filesystem }
+          : undefined,
+      };
+      lastSnapshotPayload = { ...lastSnapshotPayload, snapshot: snap };
+      return snap;
+    }
+    const hostRead = makeHostLedger().readRecords({ limit: 1 });
+    const latestRecordedSnapshot =
+      hostRead.records.length > 0 ? hostRead.records[hostRead.records.length - 1]?.snapshot : null;
+    if (!latestRecordedSnapshot) return null;
+    const cloned = {
+      ...latestRecordedSnapshot,
+      filesystem: latestRecordedSnapshot.filesystem
+        ? { ...latestRecordedSnapshot.filesystem }
+        : undefined,
+    };
+    lastSnapshotPayload = {
+      snapshot: cloned,
+      analysis: analyzeSnapshot(cloned),
+      recorded: null,
+      cached: true,
+    };
+    return cloned;
+  }
+
+  function buildCompactStatePatch(repoRoot, workersOverride = null) {
+    const resolvedRepo = resolveHostPerfWorkspaceRepo(repoRoot, defaultRepo);
+    const locks = getLocksPayload();
+    const configPayload = getConfigPayload();
+    const currentSnapshot = lastSnapshotPayload?.snapshot || null;
+    const currentAnalysis =
+      lastSnapshotPayload?.analysis || (currentSnapshot ? analyzeSnapshot(currentSnapshot) : null);
+    const workers =
+      workersOverride ||
+      currentSnapshot?.filesystem?.workers || {
+        antigravity: {
+          installed: fs.existsSync(path.join(homeDir, '.gemini', 'antigravity')),
+          sqliteAvailable: false,
+          totalConversations: 0,
+          totalSubagents: 0,
+          activeSubagents: 0,
+          killedCount: 0,
+          killedDiskMb: 0,
+          staleIdleCount: 0,
+          staleIdleDiskMb: 0,
+          orphanParentCount: 0,
+          swarmEventFiles: 0,
+          swarmEventMb: 0,
+          killedIds: [],
+          staleIdleIds: [],
+          samples: [],
+        },
+        orca: {
+          available: false,
+          total: 0,
+          liveCount: 0,
+          unreleasedCount: 0,
+          releasedCount: 0,
+          unreleasedDispatches: [],
+          samples: [],
+        },
+      };
+    const alertSummary = computeAlertSummary({
+      snapshot: currentSnapshot,
+      analysis: currentAnalysis,
+      workers,
+      locks,
+      config: configPayload.config,
+    });
+    return {
+      snapshot: currentSnapshot,
+      analysis: currentAnalysis,
+      workers,
+      locks,
+      alertSummary,
+      snapshotSource: lastSnapshotPayload ? 'live' : 'none',
+      meta: {
+        platform,
+        cooldownMs,
+        sampling: Boolean(inFlightSnapshot),
+        isRemoteEndpoint: false,
+        lastSampledAt: currentSnapshot?.capturedAt || null,
+        dataDir: sanitizePath(dataDir, homeDir),
+        repoRoot: sanitizePath(resolvedRepo, homeDir),
+      },
+    };
+  }
+
+  function patchCachedSnapshot(mutator, repoRoot) {
+    const snap = ensureMutableSnapshot();
+    if (snap && typeof mutator === 'function') {
+      mutator(snap);
+      lastSnapshotPayload = {
+        ...lastSnapshotPayload,
+        snapshot: snap,
+        analysis: analyzeSnapshot(snap),
+      };
+    }
+    return buildCompactStatePatch(repoRoot);
+  }
+
+  function patchFixResultIntoSnapshot(fixResult, repoRoot) {
+    const actions = Array.isArray(fixResult?.actions) ? fixResult.actions : [];
+    const vscodeStep = actions.find((a) => a && a.step === 'ensure-vscode-settings') || null;
+    const magpieStep = actions.find((a) => a && a.step === 'rotate-magpie-usage') || null;
+    const browserStep = actions.find((a) => a && a.step === 'reap-headless-chromium') || null;
+
+    return patchCachedSnapshot((snap) => {
+      if (!snap.filesystem) return;
+      if (vscodeStep?.ok === true && snap.filesystem.workspaceWatchers?.repo) {
+        snap.filesystem.workspaceWatchers = {
+          ...snap.filesystem.workspaceWatchers,
+          repo: {
+            ...snap.filesystem.workspaceWatchers.repo,
+            exists: true,
+            configured: true,
+          },
+        };
+      }
+      if (magpieStep?.action === 'archived' && snap.filesystem.magpie) {
+        snap.filesystem.magpie = {
+          ...snap.filesystem.magpie,
+          usageJsonlMb: 0,
+        };
+      }
+      if (Array.isArray(browserStep?.terminated) && browserStep.terminated.length > 0 && Array.isArray(snap.watched)) {
+        const killedPids = new Set(browserStep.terminated.map((pid) => Number(pid)));
+        snap.watched = snap.watched.filter(
+          (p) => !(String(p?.name || '').toLowerCase() === 'chrome-headless-shell' && killedPids.has(Number(p?.pid)))
+        );
+      }
+    }, repoRoot);
+  }
+
   function getConfigPayload() {
     const configPath = path.join(dataDir, CONFIG_FILENAME);
     const active = loadGuardConfig({ dataDir, env });
@@ -974,24 +1362,54 @@ export function createHostPerfController(customDeps = {}) {
                   platform,
                   execFileSync: customDeps.execFileSync,
                 });
-          return { status: 200, payload: { ok: true, kind, result } };
+          const statePatch = patchFixResultIntoSnapshot(result, repoRoot);
+          return { status: 200, payload: { ok: true, kind, result, statePatch } };
         });
       }
       case 'fix_vscode': {
         const result = ensureWorkspaceVscodeSettings(repoRoot, { dryRun: false, homeDir });
-        return { status: 200, payload: { ok: true, kind, result } };
+        const statePatch = patchCachedSnapshot((snap) => {
+          if (result?.ok === true && snap.filesystem?.workspaceWatchers?.repo) {
+            snap.filesystem.workspaceWatchers = {
+              ...snap.filesystem.workspaceWatchers,
+              repo: {
+                ...snap.filesystem.workspaceWatchers.repo,
+                exists: true,
+                configured: true,
+              },
+            };
+          }
+        }, repoRoot);
+        return { status: 200, payload: { ok: true, kind, result, statePatch } };
       }
       case 'archive_magpie_log': {
         const result = rotateMagpieUsageJsonl(homeDir, { maxMb: 0.001, dryRun: false });
-        return { status: 200, payload: { ok: true, kind, result } };
+        const statePatch = patchCachedSnapshot((snap) => {
+          if (result?.action === 'archived' && snap.filesystem?.magpie) {
+            snap.filesystem.magpie = {
+              ...snap.filesystem.magpie,
+              usageJsonlMb: 0,
+            };
+          }
+        }, repoRoot);
+        return { status: 200, payload: { ok: true, kind, result, statePatch } };
       }
       case 'set_magpie_essentials': {
         const result = switchMagpiePresetEssentials(homeDir);
-        return { status: 200, payload: { ok: true, kind, result } };
+        const statePatch = patchCachedSnapshot((snap) => {
+          if (result?.preset === 'essentials' && snap.filesystem?.magpie) {
+            snap.filesystem.magpie = {
+              ...snap.filesystem.magpie,
+              preset: 'essentials',
+            };
+          }
+        }, repoRoot);
+        return { status: 200, payload: { ok: true, kind, result, statePatch } };
       }
       case 'purge_locks': {
         const result = handleLocksPurge();
-        return { status: 200, payload: { ok: true, kind, result } };
+        const statePatch = buildCompactStatePatch(repoRoot);
+        return { status: 200, payload: { ok: true, kind, result, statePatch } };
       }
       case 'kill_orphan_browsers': {
         if (body?.confirm !== true) {
@@ -1015,7 +1433,16 @@ export function createHostPerfController(customDeps = {}) {
                   homeDir,
                   execFileSync: customDeps.execFileSync,
                 });
-          return { status: 200, payload: { ok: true, kind, result } };
+          const statePatch = patchCachedSnapshot((snap) => {
+            const terminated = Array.isArray(result?.terminated) ? result.terminated : [];
+            if (terminated.length > 0 && Array.isArray(snap.watched)) {
+              const killedPids = new Set(terminated.map((pid) => Number(pid)));
+              snap.watched = snap.watched.filter(
+                (p) => !(String(p?.name || '').toLowerCase() === 'chrome-headless-shell' && killedPids.has(Number(p?.pid)))
+              );
+            }
+          }, repoRoot);
+          return { status: 200, payload: { ok: true, kind, result, statePatch } };
         });
       }
       case 'archive_conversation': {
@@ -1030,7 +1457,8 @@ export function createHostPerfController(customDeps = {}) {
           conversationId,
           annotations: { archived: true },
         });
-        return { status: 200, payload: { ok: true, kind, conversationId, result } };
+        const statePatch = buildCompactStatePatch(repoRoot);
+        return { status: 200, payload: { ok: true, kind, conversationId, result, statePatch } };
       }
       case 'create_fresh_conversation': {
         const sourceConversationId = String(body?.sourceConversationId || '').trim();
@@ -1075,43 +1503,77 @@ export function createHostPerfController(customDeps = {}) {
           };
         }
         return runExclusiveMutation(kind, async () => {
-          const limit = clampInt(body?.limit, 50, 1, 100);
+          const fastMode = body?.fastMode === true;
+          const limit = clampInt(body?.limit, fastMode ? 20 : 50, 1, 100);
           const currentConvId = String(body?.currentConversationId || env?.ANTIGRAVITY_CONVERSATION_ID || '')
             .trim()
             .toLowerCase();
-          const audit = collectSubagentResidue({ homeDir, sqliteModule: customDeps.sqliteModule });
-          const targetIds = (audit.killedIds || [])
-            .filter((id) => STRICT_UUID_RE.test(id) && id.toLowerCase() !== currentConvId)
-            .slice(0, limit);
+          const excludeSet = new Set(
+            (Array.isArray(body?.excludeIds) ? body.excludeIds : [])
+              .map((id) => String(id || '').trim().toLowerCase())
+              .filter((id) => STRICT_UUID_RE.test(id))
+          );
+
+          const fastAudit = querySubagentCandidatesFast({
+            homeDir,
+            sqliteModule: customDeps.sqliteModule,
+          });
+          const allKilledEligible = (fastAudit.killedIds || []).filter(
+            (id) => STRICT_UUID_RE.test(id) && id.toLowerCase() !== currentConvId
+          );
+          const eligibleIds = allKilledEligible.filter((id) => !excludeSet.has(id.toLowerCase()));
+          const targetIds = eligibleIds.slice(0, limit);
           const brainDir = path.join(homeDir, '.gemini', 'antigravity', 'brain');
-          let deletedCount = 0;
-          let failedCount = 0;
-          let diskCleanupFailedCount = 0;
+          const convDir = path.join(homeDir, '.gemini', 'antigravity', 'conversations');
+
+          // Measure disk sizes ONLY for the selected batch to avoid crawling 300+ dirs twice.
+          const diskById = new Map();
           for (const id of targetIds) {
+            diskById.set(id, measureSubagentDiskBytesFast(id, brainDir, convDir));
+          }
+
+          const deletedIds = [];
+          const failedIds = [];
+          let diskCleanupFailedCount = 0;
+          let freedBytes = 0;
+
+          await runWithConcurrency(targetIds, SUBAGENT_BATCH_CONCURRENCY, async (id) => {
+            const sizes = diskById.get(id) || { brainBytes: 0, convBytes: 0 };
             let deleted = false;
             try {
               await callConversationService('DeleteConversation', { conversationId: id });
               deleted = true;
-              deletedCount += 1;
+              deletedIds.push(id);
             } catch {
-              failedCount += 1;
+              failedIds.push(id);
             }
             if (deleted) {
+              freedBytes += sizes.convBytes;
               try {
                 const brainTarget = path.join(brainDir, id);
                 if (fs.existsSync(brainTarget) && isStrictlyInsideDir(brainTarget, brainDir)) {
                   const st = fs.lstatSync(brainTarget);
                   if (!st.isSymbolicLink() && st.isDirectory()) {
                     fs.rmSync(brainTarget, { recursive: true, force: true });
+                    freedBytes += sizes.brainBytes;
                   }
                 }
               } catch {
                 diskCleanupFailedCount += 1;
               }
             }
-          }
-          const afterAudit = collectSubagentResidue({ homeDir, sqliteModule: customDeps.sqliteModule });
-          const freedMb = Math.max(0, Number((audit.killedDiskMb - afterAudit.killedDiskMb).toFixed(1)));
+          });
+
+          const deletedCount = deletedIds.length;
+          const failedCount = failedIds.length;
+          const freedMb = Math.max(0, round1(freedBytes / (1024 * 1024)));
+          const remainingEligibleCount = Math.max(0, eligibleIds.length - targetIds.length);
+          const prevSnapKilled = lastSnapshotPayload?.snapshot?.filesystem?.workers?.antigravity?.killedCount;
+          const remainingKilledCount =
+            excludeSet.size > 0 && Number.isFinite(Number(prevSnapKilled))
+              ? Math.max(remainingEligibleCount, Math.max(0, Number(prevSnapKilled) - deletedCount))
+              : Math.max(0, eligibleIds.length - deletedCount);
+
           if (targetIds.length > 0 && deletedCount === 0 && failedCount > 0) {
             return {
               status: 500,
@@ -1122,11 +1584,50 @@ export function createHostPerfController(customDeps = {}) {
                 deletedCount,
                 failedCount,
                 diskCleanupFailedCount,
-                remainingKilledCount: afterAudit.killedCount,
+                deletedIds,
+                failedIds,
+                totalBeforeBatch: eligibleIds.length,
+                remainingKilledCount,
+                remainingEligibleCount,
                 freedMb,
               },
             };
           }
+
+          const deletedSetLower = new Set(deletedIds.map((id) => id.toLowerCase()));
+          const statePatch = patchCachedSnapshot((snap) => {
+            const prevAw = snap.filesystem?.workers?.antigravity;
+            if (!snap.filesystem || !prevAw) return;
+            const nextKilledCount =
+              excludeSet.size > 0
+                ? Math.max(remainingEligibleCount, Math.max(0, Number(prevAw.killedCount || 0) - deletedCount))
+                : remainingKilledCount;
+            const nextKilledDiskMb = Math.max(
+              0,
+              round1((Number(prevAw.killedDiskMb) || 0) - freedMb)
+            );
+            const nextAw = {
+              ...prevAw,
+              totalConversations: Math.max(0, Number(prevAw.totalConversations || 0) - deletedCount),
+              totalSubagents: Math.max(0, Number(prevAw.totalSubagents || 0) - deletedCount),
+              killedCount: nextKilledCount,
+              killedDiskMb: nextKilledCount === 0 ? 0 : nextKilledDiskMb,
+              killedIds: Array.isArray(prevAw.killedIds)
+                ? prevAw.killedIds.filter((id) => !deletedSetLower.has(String(id || '').toLowerCase()))
+                : [],
+              samples: Array.isArray(prevAw.samples)
+                ? prevAw.samples.filter((s) => !deletedSetLower.has(String(s?.id || '').toLowerCase()))
+                : [],
+            };
+            snap.filesystem = {
+              ...snap.filesystem,
+              workers: {
+                ...snap.filesystem.workers,
+                antigravity: nextAw,
+              },
+            };
+          }, repoRoot);
+
           return {
             status: 200,
             payload: {
@@ -1135,8 +1636,13 @@ export function createHostPerfController(customDeps = {}) {
               deletedCount,
               failedCount,
               diskCleanupFailedCount,
-              remainingKilledCount: afterAudit.killedCount,
+              deletedIds,
+              failedIds,
+              totalBeforeBatch: eligibleIds.length,
+              remainingKilledCount,
+              remainingEligibleCount,
               freedMb,
+              statePatch,
             },
           };
         });
@@ -1147,27 +1653,53 @@ export function createHostPerfController(customDeps = {}) {
           const currentConvId = String(body?.currentConversationId || env?.ANTIGRAVITY_CONVERSATION_ID || '')
             .trim()
             .toLowerCase();
-          const audit = collectSubagentResidue({ homeDir, sqliteModule: customDeps.sqliteModule });
-          const targetIds = (audit.staleIdleIds || [])
-            .filter((id) => STRICT_UUID_RE.test(id) && id.toLowerCase() !== currentConvId)
-            .slice(0, limit);
-          let archivedCount = 0;
-          let failedCount = 0;
+          const excludeSet = new Set(
+            (Array.isArray(body?.excludeIds) ? body.excludeIds : [])
+              .map((id) => String(id || '').trim().toLowerCase())
+              .filter((id) => STRICT_UUID_RE.test(id))
+          );
+
+          const fastAudit = querySubagentCandidatesFast({
+            homeDir,
+            sqliteModule: customDeps.sqliteModule,
+          });
+          const eligibleIds = (fastAudit.staleIdleIds || []).filter(
+            (id) =>
+              STRICT_UUID_RE.test(id) &&
+              id.toLowerCase() !== currentConvId &&
+              !excludeSet.has(id.toLowerCase())
+          );
+          const targetIds = eligibleIds.slice(0, limit);
+          const brainDir = path.join(homeDir, '.gemini', 'antigravity', 'brain');
+          const convDir = path.join(homeDir, '.gemini', 'antigravity', 'conversations');
+
+          const diskById = new Map();
           for (const id of targetIds) {
+            diskById.set(id, measureSubagentDiskBytesFast(id, brainDir, convDir));
+          }
+
+          const archivedIds = [];
+          const failedIds = [];
+          let hiddenBytes = 0;
+
+          await runWithConcurrency(targetIds, SUBAGENT_BATCH_CONCURRENCY, async (id) => {
             try {
               await callConversationService('UpdateConversation', {
                 conversationId: id,
                 annotations: { archived: true },
               });
-              archivedCount += 1;
+              archivedIds.push(id);
+              hiddenBytes += diskById.get(id)?.bytes || 0;
             } catch {
-              failedCount += 1;
+              failedIds.push(id);
             }
-          }
-          const afterAudit = collectSubagentResidue({ homeDir, sqliteModule: customDeps.sqliteModule });
-          const remainingStaleCount = afterAudit.sqliteAvailable
-            ? Math.min(afterAudit.staleIdleCount, Math.max(0, (audit.staleIdleCount || 0) - archivedCount))
-            : Math.max(0, (audit.staleIdleCount || 0) - archivedCount);
+          });
+
+          const archivedCount = archivedIds.length;
+          const failedCount = failedIds.length;
+          const hiddenDiskMb = Math.max(0, round1(hiddenBytes / (1024 * 1024)));
+          const remainingStaleCount = Math.max(0, eligibleIds.length - archivedCount);
+
           if (targetIds.length > 0 && archivedCount === 0 && failedCount > 0) {
             return {
               status: 500,
@@ -1177,10 +1709,40 @@ export function createHostPerfController(customDeps = {}) {
                 error: 'Failed to archive stale subagents',
                 archivedCount,
                 failedCount,
+                archivedIds,
+                failedIds,
                 remainingStaleCount,
               },
             };
           }
+
+          const archivedSetLower = new Set(archivedIds.map((id) => id.toLowerCase()));
+          const statePatch = patchCachedSnapshot((snap) => {
+            const prevAw = snap.filesystem?.workers?.antigravity;
+            if (!snap.filesystem || !prevAw) return;
+            const nextAw = {
+              ...prevAw,
+              staleIdleCount: Math.max(0, Math.min(remainingStaleCount, Number(prevAw.staleIdleCount || 0) - archivedCount)),
+              staleIdleDiskMb:
+                remainingStaleCount === 0
+                  ? 0
+                  : Math.max(0, round1((Number(prevAw.staleIdleDiskMb) || 0) - hiddenDiskMb)),
+              staleIdleIds: Array.isArray(prevAw.staleIdleIds)
+                ? prevAw.staleIdleIds.filter((id) => !archivedSetLower.has(String(id || '').toLowerCase()))
+                : [],
+              samples: Array.isArray(prevAw.samples)
+                ? prevAw.samples.filter((s) => !archivedSetLower.has(String(s?.id || '').toLowerCase()))
+                : [],
+            };
+            snap.filesystem = {
+              ...snap.filesystem,
+              workers: {
+                ...snap.filesystem.workers,
+                antigravity: nextAw,
+              },
+            };
+          }, repoRoot);
+
           return {
             status: 200,
             payload: {
@@ -1188,7 +1750,10 @@ export function createHostPerfController(customDeps = {}) {
               kind,
               archivedCount,
               failedCount,
+              archivedIds,
+              failedIds,
               remainingStaleCount,
+              statePatch,
             },
           };
         });
@@ -1227,25 +1792,32 @@ export function createHostPerfController(customDeps = {}) {
           }
           const releasedIds = [];
           let failedCount = 0;
-          for (const item of targets) {
-            try {
-              if (customDeps.execFileSync) {
+          if (customDeps.execFileSync) {
+            for (const item of targets) {
+              try {
                 customDeps.execFileSync(
                   'orca',
                   ['orchestration', 'worker-release', '--environment', 'local', '--dispatch', item.dispatchId],
                   { encoding: 'utf8', timeout: 8000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
                 );
-              } else {
+                releasedIds.push(item.dispatchId);
+              } catch {
+                failedCount += 1;
+              }
+            }
+          } else {
+            await runWithConcurrency(targets, SUBAGENT_BATCH_CONCURRENCY, async (item) => {
+              try {
                 await execFileAsync(
                   'orca',
                   ['orchestration', 'worker-release', '--environment', 'local', '--dispatch', item.dispatchId],
                   { encoding: 'utf8', timeout: 8000 }
                 );
+                releasedIds.push(item.dispatchId);
+              } catch {
+                failedCount += 1;
               }
-              releasedIds.push(item.dispatchId);
-            } catch {
-              failedCount += 1;
-            }
+            });
           }
           if (targets.length > 0 && releasedIds.length === 0 && failedCount > 0) {
             return {
@@ -1260,6 +1832,33 @@ export function createHostPerfController(customDeps = {}) {
               },
             };
           }
+          const releasedSet = new Set(releasedIds);
+          const statePatch = patchCachedSnapshot((snap) => {
+            const prevOw = snap.filesystem?.workers?.orca;
+            if (!snap.filesystem || !prevOw) return;
+            const prevUnreleased = Number(prevOw.unreleasedCount || targets.length || 0);
+            const nextOw = {
+              ...prevOw,
+              unreleasedCount: Math.max(0, prevUnreleased - releasedIds.length),
+              releasedCount: Number(prevOw.releasedCount || 0) + releasedIds.length,
+              unreleasedDispatches: Array.isArray(prevOw.unreleasedDispatches)
+                ? prevOw.unreleasedDispatches.filter((d) => !releasedSet.has(d?.dispatchId))
+                : [],
+              samples: Array.isArray(prevOw.samples)
+                ? prevOw.samples.map((s) =>
+                    releasedSet.has(s?.dispatchId) ? { ...s, terminalState: 'released' } : s
+                  )
+                : [],
+            };
+            snap.filesystem = {
+              ...snap.filesystem,
+              workers: {
+                ...snap.filesystem.workers,
+                orca: nextOw,
+              },
+            };
+          }, repoRoot);
+
           return {
             status: 200,
             payload: {
@@ -1268,6 +1867,7 @@ export function createHostPerfController(customDeps = {}) {
               releasedCount: releasedIds.length,
               failedCount,
               releasedIds,
+              statePatch,
             },
           };
         });
@@ -1310,16 +1910,23 @@ export function createHostPerfController(customDeps = {}) {
         case 'host_perf_fix_preview':
           return jsonResponse(await handleFixPreview(data));
         case 'host_perf_fix_apply': {
-          const out = await runExclusiveMutation('fix_apply', async () => ({
-            status: 200,
-            payload: await handleFixApply(data),
-          }));
+          const out = await runExclusiveMutation('fix_apply', async () => {
+            const result = await handleFixApply(data);
+            const statePatch = patchFixResultIntoSnapshot(result, data?.repo);
+            return {
+              status: 200,
+              payload: { ...result, statePatch },
+            };
+          });
           return jsonResponse(out.payload, out.status);
         }
         case 'host_perf_cache_preview':
           return jsonResponse(await handleCleanCachePreview());
-        case 'host_perf_locks_purge':
-          return jsonResponse(handleLocksPurge());
+        case 'host_perf_locks_purge': {
+          const result = handleLocksPurge();
+          const statePatch = buildCompactStatePatch(defaultRepo);
+          return jsonResponse({ ...result, statePatch });
+        }
         case 'host_perf_config':
           return jsonResponse(handleConfigSave(data));
         case 'host_perf_action': {
