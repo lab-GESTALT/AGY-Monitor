@@ -73,6 +73,12 @@
   border-color: var(--accent-primary-border);
 }
 
+.host-perf-auto-pill.is-idle {
+  color: var(--text-secondary);
+  background: var(--surface-subtle);
+  border-color: color-mix(in srgb, var(--text-secondary) 32%, var(--border-hairline));
+}
+
 .host-perf-auto-pill.is-low-ram {
   color: var(--metric-warn);
   background: var(--metric-warn-soft);
@@ -181,6 +187,10 @@
 .host-perf-foot-chip {
   font-size: var(--fs-xs);
   color: var(--text-secondary);
+}
+
+.host-perf-foot-chip[hidden] {
+  display: none !important;
 }
 
 .host-perf-top-ram-line {

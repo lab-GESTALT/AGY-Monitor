@@ -2042,9 +2042,20 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
   'hostPerf.workerSampleMeta': '{mb} MB · {steps} 步 · {hours}h',
   'hostPerf.remoteReadonlyNotice': '当前连接到远程 SSH 端点，宿主机性能变更操作仅限本地主机。',
   'hostPerf.autoRefreshLowRam': '自动 45s · 省内存',
+  'hostPerf.autoRefreshIdle': '自动 45s · 空闲降频',
+  'hostPerf.swapCompLine': '分页 {swap} · 压缩内存 {comp}',
+  'hostPerf.btnCopyInspectProc': '复制进程排查命令',
   'hostPerf.topRamLine': '内存前排：{items}',
   'hostPerf.f.external-memory-pressure-spike.title': '外部进程 {processName} (PID {pid}) 占用 {ramMb} MB（约 {ramPctOfTotal}%），可用内存降至 {freeRamMb} MB',
   'hostPerf.f.external-memory-pressure-spike.action': '主因来自外部进程瞬时高内存占用；守卫已自动降频并收紧本地测试/子代理并发，待外部任务结束或自动卸载后内存将自行回落。',
+  'hostPerf.f.antigravity-sidecar-io-storm.title': 'Antigravity Sidecar 读盘风暴 (PID {pid}：实时 {readMbPerSec} MB/s，累计读 {readMb} MB，单核 {oneCorePct}%，RAM {ramMb} MB)',
+  'hostPerf.f.antigravity-sidecar-io-storm.action': '疑似插件或监控 Sidecar 持续全量扫描 SQLite/工作区；可点击「交接开新会话」减压或到「守卫设置」调优轮询/并发。',
+  'hostPerf.f.memory-compression-swap-thrash.title': 'Windows 内存压缩与页面文件换页升高（页面文件 {pagefileUsedMb} MB，Memory Compression {compressionRamMb} MB，空闲 {freeRamMb} MB）',
+  'hostPerf.f.memory-compression-swap-thrash.action': '宿主机正发生重度内存压缩与磁盘换页；先点击「一键安全释放」或「交接开新会话」，并关闭闲置高内存桌面应用。',
+  'hostPerf.f.runaway-background-cpu-burn.title': '后台进程高 CPU 持续空转：{processName} (PID {pid}) 单核 {oneCorePct}%（累计 {cpuSec}s，RAM {ramMb} MB，异常进程 {offenderCount} 个）',
+  'hostPerf.f.runaway-background-cpu-burn.action': '先复制只读排查命令确认该外部后台进程是否陷入死循环或卡在轮询，确认无关键任务后再手动重启或限流（绝不自动强杀外部应用）。',
+  'hostPerf.f.magpie-background-io-burn.guiTitle': 'Magpie GUI 窗口高 CPU 占用 (PID {pid}：单核 {oneCorePct}%，实时读 {readMbPerSec} MB/s，累计 {readMb} MB)',
+  'hostPerf.f.magpie-background-io-burn.guiAction': '关闭或重启当前 Magpie GUI 窗口以释放前台渲染与轮询 CPU 占用；日常无需打开界面时可仅保留托盘进程，下方可复制只读排查命令。',
 });
 return { I18N_MESSAGES_ZH_CN };
 })();
@@ -2809,9 +2820,20 @@ const I18N_MESSAGES_EN_US = Object.freeze({
   'hostPerf.workerSampleMeta': '{mb} MB · {steps} steps · {hours}h',
   'hostPerf.remoteReadonlyNotice': 'Connected to a remote SSH endpoint; host remediation mutations are local-only.',
   'hostPerf.autoRefreshLowRam': 'Auto 45s · Low RAM',
+  'hostPerf.autoRefreshIdle': 'Auto 45s · Idle',
+  'hostPerf.swapCompLine': 'Swap {swap} · MemComp {comp}',
+  'hostPerf.btnCopyInspectProc': 'Copy Inspect Command',
   'hostPerf.topRamLine': 'Top RAM: {items}',
   'hostPerf.f.external-memory-pressure-spike.title': 'External process {processName} (PID {pid}) using {ramMb} MB ({ramPctOfTotal}%), free RAM dropped to {freeRamMb} MB',
   'hostPerf.f.external-memory-pressure-spike.action': 'Driven by an external process memory spike; guard automatically throttled local concurrency and auto-refresh cadence until external memory releases.',
+  'hostPerf.f.antigravity-sidecar-io-storm.title': 'Antigravity Sidecar I/O storm (PID {pid}: {readMbPerSec} MB/s live, {readMb} MB read, {oneCorePct}% core, {ramMb} MB RAM)',
+  'hostPerf.f.antigravity-sidecar-io-storm.action': 'A plugin or monitor sidecar may be scanning SQLite or workspace files continuously; click Handoff Session to relieve pressure or Tune Guard.',
+  'hostPerf.f.memory-compression-swap-thrash.title': 'High Windows memory compression and swap thrashing (pagefile {pagefileUsedMb} MB, Memory Compression {compressionRamMb} MB, {freeRamMb} MB free)',
+  'hostPerf.f.memory-compression-swap-thrash.action': 'Heavy memory compression and paging detected; run Safe Release or Handoff Session and close idle high-RAM desktop apps.',
+  'hostPerf.f.runaway-background-cpu-burn.title': 'Runaway background CPU burn: {processName} (PID {pid}) at {oneCorePct}% core ({cpuSec}s CPU, {ramMb} MB RAM, {offenderCount} offender(s))',
+  'hostPerf.f.runaway-background-cpu-burn.action': 'Copy the read-only inspect command to check whether this external process is stuck in a loop before manually restarting it (external user apps are never auto-killed).',
+  'hostPerf.f.magpie-background-io-burn.guiTitle': 'Magpie GUI window high CPU load (PID {pid}: {oneCorePct}% core, {readMbPerSec} MB/s live, {readMb} MB read)',
+  'hostPerf.f.magpie-background-io-burn.guiAction': 'Close or restart the Magpie GUI window to stop foreground polling/rendering CPU burn; keep only the tray process when idle or copy the read-only inspect command below.',
 });
 return { I18N_MESSAGES_EN_US };
 })();
@@ -25098,6 +25120,8 @@ const { HostPerfView } = (() => {
 const AUTO_REFRESH_STORAGE_KEY = 'agy.hostPerfAutoRefresh';
 const AUTO_REFRESH_INTERVAL_MS = 15_000;
 const AUTO_REFRESH_LOW_RAM_INTERVAL_MS = 45_000;
+const AUTO_REFRESH_IDLE_INTERVAL_MS = 45_000;
+const AUTO_REFRESH_IDLE_AFTER_MS = 180_000;
 const AUTO_LEDGER_CADENCE_MS = 60_000;
 
 const PREVENTION_PRESETS = Object.freeze({
@@ -25166,12 +25190,15 @@ const FINDING_ACTION_TIER = Object.freeze({
   'antigravity-gpu-dwm-repaint-storm': 1,
   'antigravity-renderer-ram-bloat': 1,
   'antigravity-gpu-vram-bloat': 1,
+  'antigravity-sidecar-io-storm': 1,
+  'memory-compression-swap-thrash': 1,
   'codex-storage-wal-contention': 2,
   'orca-main-thread-stall': 2,
   'parent-workspace-watcher-churn': 2,
   'antigravity-disk-cache-bloat': 2,
   'multi-virtual-display-compositor-amplification': 2,
   'host-network-inspector-amplification': 2,
+  'runaway-background-cpu-burn': 2,
 });
 
 const SEVERITY_RANK = Object.freeze({
@@ -25289,6 +25316,16 @@ function detectMatchingPreset(cfg) {
   return '';
 }
 
+function resolveLocalizedKey(primaryKey, fallbackKey, vars, rawFallback) {
+  const primary = t(primaryKey, vars);
+  if (primary !== primaryKey) return primary;
+  if (fallbackKey) {
+    const secondary = t(fallbackKey, vars);
+    if (secondary !== fallbackKey) return secondary;
+  }
+  return rawFallback;
+}
+
 function localizeFinding(f) {
   const id = String(f?.id || '');
   const ev = f?.evidence || {};
@@ -25299,6 +25336,11 @@ function localizeFinding(f) {
     dwmOneCorePct: ev.dwmOneCorePct ?? 0,
     maxRendererWriteMb: ev.maxRendererWriteMb ?? 0,
     maxRendererWriteMbPerSec: ev.maxRendererWriteMbPerSec ?? 0,
+    readMbPerSec: ev.readMbPerSec ?? 0,
+    pagefileUsedMb: ev.pagefileUsedMb ?? 0,
+    compressionRamMb: ev.compressionRamMb ?? 0,
+    cpuSec: ev.cpuSec ?? 0,
+    offenderCount: ev.offenderCount ?? 1,
     processName: ev.processName ?? 'process',
     pid: ev.pid ?? 0,
     ramMb: ev.ramMb ?? 0,
@@ -25336,13 +25378,22 @@ function localizeFinding(f) {
     swarmEventFiles: ev.swarmEventFiles ?? 0,
     unreleasedCount: ev.unreleasedCount ?? 0,
   };
-  const titleKey = `hostPerf.f.${id}.title`;
-  const actionKey = `hostPerf.f.${id}.action`;
-  const localizedTitle = t(titleKey, vars);
-  const localizedAction = t(actionKey, vars);
+  const isMagpieGuiCpu = id === 'magpie-background-io-burn' && ev.mode === 'gui-cpu';
+  const baseTitleKey = `hostPerf.f.${id}.title`;
+  const baseActionKey = `hostPerf.f.${id}.action`;
   return {
-    title: localizedTitle !== titleKey ? localizedTitle : f.summary || f.title || id,
-    action: localizedAction !== actionKey ? localizedAction : f.action || f.recommendation || '',
+    title: resolveLocalizedKey(
+      isMagpieGuiCpu ? 'hostPerf.f.magpie-background-io-burn.guiTitle' : baseTitleKey,
+      isMagpieGuiCpu ? baseTitleKey : '',
+      vars,
+      f.summary || f.title || id
+    ),
+    action: resolveLocalizedKey(
+      isMagpieGuiCpu ? 'hostPerf.f.magpie-background-io-burn.guiAction' : baseActionKey,
+      isMagpieGuiCpu ? baseActionKey : '',
+      vars,
+      f.action || f.recommendation || ''
+    ),
   };
 }
 
@@ -25380,6 +25431,7 @@ const HostPerfView = defineComponent({
     let lastFixPreview = null;
     let lastCachePreview = null;
     let lastAutoRecordMs = 0;
+    let lastInteractionAtMs = Date.now();
     let lastKnownStatus = null;
     let autoRefreshTimer = null;
     let killBrowsersArmed = false;
@@ -25592,12 +25644,29 @@ const HostPerfView = defineComponent({
       return freeRamMb < (Number.isFinite(critGb) && critGb > 0 ? critGb : 3.5) * 1024;
     }
 
+    function isIdleBackoffActive(nowMs = Date.now()) {
+      return nowMs - lastInteractionAtMs >= AUTO_REFRESH_IDLE_AFTER_MS;
+    }
+
+    function markUserInteraction() {
+      const wasIdle = isIdleBackoffActive();
+      lastInteractionAtMs = Date.now();
+      if (wasIdle && !isDestroyed) {
+        syncAutoPillUi();
+        if (autoRefreshEnabled && isTabActivelyVisible() && !isSampling) {
+          scheduleNextAutoRefresh();
+        }
+      }
+    }
+
     function scheduleNextAutoRefresh() {
       clearAutoRefreshTimer();
       if (isDestroyed || !autoRefreshEnabled || !isTabActivelyVisible()) return;
       const intervalMs = isLowRamBackoffActive()
         ? AUTO_REFRESH_LOW_RAM_INTERVAL_MS
-        : AUTO_REFRESH_INTERVAL_MS;
+        : isIdleBackoffActive()
+          ? AUTO_REFRESH_IDLE_INTERVAL_MS
+          : AUTO_REFRESH_INTERVAL_MS;
       autoRefreshTimer = setTimeout(() => {
         autoRefreshTimer = null;
         if (isDestroyed || !autoRefreshEnabled || !isTabActivelyVisible()) return;
@@ -25643,6 +25712,7 @@ const HostPerfView = defineComponent({
         'aria-label': t('hostPerf.autoRefreshAria'),
         title: t('hostPerf.autoRefreshAria'),
         onClick: () => {
+          markUserInteraction();
           autoRefreshEnabled = !autoRefreshEnabled;
           saveAutoRefreshPreference(autoRefreshEnabled);
           syncAutoPillUi();
@@ -25658,15 +25728,22 @@ const HostPerfView = defineComponent({
 
     function syncAutoPillUi() {
       const lowRamBackoff = autoRefreshEnabled && isLowRamBackoffActive();
+      const idleBackoff = autoRefreshEnabled && !lowRamBackoff && isIdleBackoffActive();
       patchText(
         autoRefreshBtn,
         lowRamBackoff
           ? t('hostPerf.autoRefreshLowRam')
-          : autoRefreshEnabled
-            ? t('hostPerf.autoRefreshOn')
-            : t('hostPerf.autoRefreshOff')
+          : idleBackoff
+            ? t('hostPerf.autoRefreshIdle')
+            : autoRefreshEnabled
+              ? t('hostPerf.autoRefreshOn')
+              : t('hostPerf.autoRefreshOff')
       );
-      patchClasses(autoRefreshBtn, { 'is-active': autoRefreshEnabled, 'is-low-ram': lowRamBackoff });
+      patchClasses(autoRefreshBtn, {
+        'is-active': autoRefreshEnabled,
+        'is-low-ram': lowRamBackoff,
+        'is-idle': idleBackoff,
+      });
       patchAttr(autoRefreshBtn, 'aria-pressed', autoRefreshEnabled ? 'true' : 'false');
     }
 
@@ -25692,6 +25769,7 @@ const HostPerfView = defineComponent({
         'aria-label': t('hostPerf.ariaSample'),
         title: t('hostPerf.ariaSample'),
         onClick: () => {
+          markUserInteraction();
           void runLiveSample({ silent: false, isAuto: false });
         },
       },
@@ -25786,9 +25864,11 @@ const HostPerfView = defineComponent({
 
     const gpuVramLineEl = h('span', { className: 'host-perf-foot-chip text-mono', text: '--' });
     const diskCacheLineEl = h('span', { className: 'host-perf-foot-chip text-mono', text: '--' });
+    const swapCompLineEl = h('span', { className: 'host-perf-foot-chip text-mono', hidden: true });
     const memFooterEl = h('div', { className: 'host-perf-mem-footer' }, [
       gpuVramLineEl,
       diskCacheLineEl,
+      swapCompLineEl,
     ]);
     const topRamLineEl = h('div', { className: 'host-perf-top-ram-line text-mono', hidden: true });
 
@@ -25816,6 +25896,7 @@ const HostPerfView = defineComponent({
       options: getSubTabOptions(),
       ariaLabel: t('hostPerf.subAria'),
       onUpdateModelValue: (nextTab) => {
+        markUserInteraction();
         activeSubTab = nextTab;
         syncSubTabVisibility();
       },
@@ -25860,9 +25941,8 @@ const HostPerfView = defineComponent({
         type: 'button',
         className: 'host-perf-defense-chip text-mono',
         onClick: () => {
-          activeSubTab = 'guard';
-          subTabControl.setProps({ modelValue: 'guard', options: getSubTabOptions() });
-          syncSubTabVisibility();
+          markUserInteraction();
+          openGuardSubTab();
         },
       },
       [t('hostPerf.guardActiveChip', { total: 0, guarded: 0 })]
@@ -25893,6 +25973,7 @@ const HostPerfView = defineComponent({
       options: getMaintOptions(),
       ariaLabel: t('hostPerf.maintAria'),
       onUpdateModelValue: (nextMaint) => {
+        markUserInteraction();
         activeMaintTab = nextMaint;
         disarmKillBrowsers();
         disarmPurgeKilled();
@@ -26035,6 +26116,7 @@ const HostPerfView = defineComponent({
       options: getPresetOptions(),
       ariaLabel: t('hostPerf.presetAria'),
       onUpdateModelValue: (nextPreset) => {
+        markUserInteraction();
         activePreset = nextPreset;
         void applyPreventionPreset(nextPreset);
       },
@@ -26182,6 +26264,12 @@ const HostPerfView = defineComponent({
     // -----------------------------------------------------------------------
     // Rendering Helpers
     // -----------------------------------------------------------------------
+    function openGuardSubTab() {
+      activeSubTab = 'guard';
+      subTabControl.setProps({ modelValue: 'guard', options: getSubTabOptions() });
+      syncSubTabVisibility();
+    }
+
     function syncSubTabVisibility() {
       closeAllInfoBadges();
       patchAttr(subPaneHealth, 'hidden', activeSubTab !== 'health');
@@ -26416,6 +26504,33 @@ const HostPerfView = defineComponent({
         patchText(diskCacheLineEl, t('hostPerf.diskCacheLine', { mb: '--' }));
       }
 
+      const pagefiles = Array.isArray(snap?.pagefiles) ? snap.pagefiles : [];
+      const pagefileUsedMb = pagefiles.reduce(
+        (sum, pf) => sum + Math.max(0, Number(pf?.CurrentUsage) || 0),
+        0
+      );
+      let compressionRamMb = 0;
+      for (const p of [
+        ...(Array.isArray(snap?.watched) ? snap.watched : []),
+        ...(Array.isArray(snap?.topRam) ? snap.topRam : []),
+      ]) {
+        if (String(p?.name || '').toLowerCase() === 'memory compression') {
+          compressionRamMb = Math.max(compressionRamMb, Number(p?.ramMb || 0) || 0);
+        }
+      }
+      if (pagefileUsedMb >= 512 || compressionRamMb >= 256) {
+        patchText(
+          swapCompLineEl,
+          t('hostPerf.swapCompLine', {
+            swap: fmtMbShort(pagefileUsedMb),
+            comp: fmtMbShort(compressionRamMb),
+          })
+        );
+        patchAttr(swapCompLineEl, 'hidden', false);
+      } else {
+        patchAttr(swapCompLineEl, 'hidden', true);
+      }
+
       const topRamRows = (Array.isArray(snap?.topRam) ? snap.topRam : [])
         .filter((p) => p && p.name && Number(p.ramMb) >= 256)
         .slice(0, 3);
@@ -26445,6 +26560,9 @@ const HostPerfView = defineComponent({
           },
           [label]
         );
+
+      const formatInspectProcCmd = (pid) =>
+        `Get-Process -Id ${Number(pid || 0)} | Select-Object Id,Name,CPU,WorkingSet64`;
 
       if (id === 'killed-orphan-subagents-bloat') {
         const kCount = Number(ev.killedCount || 0);
@@ -26500,11 +26618,21 @@ const HostPerfView = defineComponent({
           })
         );
       } else if (id === 'magpie-background-io-burn') {
-        buttons.push(
-          mkBtn(t('hostPerf.btnArchiveMagpie'), true, () => {
-            void runNamedAction('archive_magpie_log', {}, t('hostPerf.actMagpieLogDone'));
-          })
-        );
+        const isGuiCpu = ev.mode === 'gui-cpu';
+        if (isGuiCpu && Number(ev.pid || 0) > 0) {
+          buttons.push(
+            mkBtn(t('hostPerf.btnCopyInspectProc'), true, () => {
+              copyTextToClipboard(formatInspectProcCmd(ev.pid));
+            })
+          );
+        }
+        if (!isGuiCpu || Number(ev.usageJsonlMb || 0) >= 20) {
+          buttons.push(
+            mkBtn(t('hostPerf.btnArchiveMagpie'), !isGuiCpu, () => {
+              void runNamedAction('archive_magpie_log', {}, t('hostPerf.actMagpieLogDone'));
+            })
+          );
+        }
         if (ev.preset && ev.preset !== 'essentials') {
           buttons.push(
             mkBtn(t('hostPerf.btnSetMagpieEssentials'), false, () => {
@@ -26563,14 +26691,36 @@ const HostPerfView = defineComponent({
       } else if (id === 'external-memory-pressure-spike') {
         buttons.push(
           mkBtn(t('hostPerf.btnTuneGuard'), false, () => {
-            activeSubTab = 'guard';
-            subTabControl.setProps({ modelValue: 'guard', options: getSubTabOptions() });
-            syncSubTabVisibility();
+            markUserInteraction();
+            openGuardSubTab();
           })
         );
         buttons.push(
           mkBtn(t('hostPerf.btnQuickRelease'), false, () => {
             void runNamedAction('quick_release', {}, t('hostPerf.quickReleaseDone'));
+          })
+        );
+      } else if (id === 'antigravity-sidecar-io-storm') {
+        buttons.push(
+          mkBtn(t('hostPerf.btnHandoffSession'), true, () => {
+            void runHandoffNewSession();
+          })
+        );
+        buttons.push(
+          mkBtn(t('hostPerf.btnTuneGuard'), false, () => {
+            markUserInteraction();
+            openGuardSubTab();
+          })
+        );
+      } else if (id === 'memory-compression-swap-thrash') {
+        buttons.push(
+          mkBtn(t('hostPerf.btnQuickRelease'), true, () => {
+            void runNamedAction('quick_release', {}, t('hostPerf.quickReleaseDone'));
+          })
+        );
+        buttons.push(
+          mkBtn(t('hostPerf.btnHandoffSession'), false, () => {
+            void runHandoffNewSession();
           })
         );
       } else if (
@@ -26597,9 +26747,8 @@ const HostPerfView = defineComponent({
         );
         buttons.push(
           mkBtn(t('hostPerf.btnTuneGuard'), false, () => {
-            activeSubTab = 'guard';
-            subTabControl.setProps({ modelValue: 'guard', options: getSubTabOptions() });
-            syncSubTabVisibility();
+            markUserInteraction();
+            openGuardSubTab();
           })
         );
       } else if (id === 'antigravity-disk-cache-bloat') {
@@ -26626,6 +26775,12 @@ const HostPerfView = defineComponent({
         buttons.push(
           mkBtn(t('hostPerf.btnCopyPauseGlasswire'), false, () => {
             copyTextToClipboard(PAUSE_GLASSWIRE_CMD);
+          })
+        );
+      } else if (id === 'runaway-background-cpu-burn') {
+        buttons.push(
+          mkBtn(t('hostPerf.btnCopyInspectProc'), false, () => {
+            copyTextToClipboard(formatInspectProcCmd(ev.pid));
           })
         );
       }
@@ -27884,6 +28039,13 @@ const HostPerfView = defineComponent({
         triggerBtn?.focus?.();
       }
     };
+    const onRootInteraction = () => {
+      markUserInteraction();
+    };
+    rootEl.addEventListener('pointerdown', onRootInteraction);
+    rootEl.addEventListener('keydown', onRootInteraction);
+    rootEl.addEventListener('click', onRootInteraction);
+
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('visibilitychange', onVisibilityChange);
       document.addEventListener('click', onDocClickCloseInfo);
@@ -27892,10 +28054,14 @@ const HostPerfView = defineComponent({
 
     const unsubUi = uiStore.subscribe(
       (st) => getVisibleMonitorView(st),
-      () => {
+      (visibleView) => {
         closeAllInfoBadges();
+        if (visibleView === 'host_perf') {
+          markUserInteraction();
+        }
         void syncAutoRefreshLifecycle();
-      }
+      },
+      { immediate: false }
     );
 
     const unsubI18n = i18nStore.subscribe(
@@ -27938,6 +28104,9 @@ const HostPerfView = defineComponent({
         document.removeEventListener('click', onDocClickCloseInfo);
         document.removeEventListener('keydown', onDocKeydownCloseInfo);
       }
+      rootEl.removeEventListener('pointerdown', onRootInteraction);
+      rootEl.removeEventListener('keydown', onRootInteraction);
+      rootEl.removeEventListener('click', onRootInteraction);
       unsubUi();
       unsubI18n();
       subTabControl.destroy();

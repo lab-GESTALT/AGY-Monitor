@@ -178,19 +178,22 @@ export function isSqliteDbReadyForRead(
  * 实际打开前由 `withReadOnlySqliteDb` 经 `isSqliteDbReadyForRead` 拦截未完成 `schema init` 的空文件。
  *
  * @param {string} dbPath
- * @returns {{ exists: boolean, mtimeMs: number, sig: string }}
+ * @param {{ skipWalCheck?: boolean }} [opts={}]
+ * @returns {{ exists: boolean, mtimeMs: number, sig: string, dbSize: number, walSize: number, totalBytes: number }}
  */
 export function computeSqliteWalSig(dbPath, { skipWalCheck = false } = {}) {
   if (!dbPath || typeof dbPath !== 'string') {
-    return { exists: false, mtimeMs: 0, sig: '' };
+    return { exists: false, mtimeMs: 0, sig: '', dbSize: 0, walSize: 0, totalBytes: 0 };
   }
   let dbStat = null;
   try {
     dbStat = statSync(dbPath, { throwIfNoEntry: false });
   } catch {
-    return { exists: false, mtimeMs: 0, sig: '' };
+    return { exists: false, mtimeMs: 0, sig: '', dbSize: 0, walSize: 0, totalBytes: 0 };
   }
-  if (!dbStat) return { exists: false, mtimeMs: 0, sig: '' };
+  if (!dbStat) {
+    return { exists: false, mtimeMs: 0, sig: '', dbSize: 0, walSize: 0, totalBytes: 0 };
+  }
 
   let walStat = null;
   if (!skipWalCheck) {
@@ -209,6 +212,9 @@ export function computeSqliteWalSig(dbPath, { skipWalCheck = false } = {}) {
     exists: true,
     mtimeMs: Math.max(dbMtimeMs, walMtimeMs),
     sig: `${Math.floor(dbMtimeMs)}:${dbSize}|${Math.floor(walMtimeMs)}:${walSize}`,
+    dbSize,
+    walSize,
+    totalBytes: dbSize + walSize,
   };
 }
 

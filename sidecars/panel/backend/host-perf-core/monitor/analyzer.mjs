@@ -3,8 +3,21 @@ import {
   EXIT_CODES,
   DEFAULT_THRESHOLDS,
   round1,
+  classifyAntigravityRole,
   summarizeAntigravityRender,
 } from './schema.mjs';
+
+const RUNAWAY_BG_CPU_EXCLUDED = new Set([
+  'idle',
+  'system',
+  'memory compression',
+  'antigravity',
+  'language_server',
+  'dwm',
+  'magpie',
+  'gwctlsrv',
+  'chrome-headless-shell',
+]);
 
 function lower(value) {
   return String(value || '').toLowerCase();
@@ -137,6 +150,42 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
     }
   }
 
+  const pagefiles = Array.isArray(snapshot?.pagefiles) ? snapshot.pagefiles : [];
+  const pagefileUsedMb = round1(
+    pagefiles.reduce((sum, pf) => sum + Math.max(0, Number(pf?.CurrentUsage) || 0), 0)
+  );
+  let compressionRamMb = 0;
+  for (const p of [...watched, ...(Array.isArray(snapshot?.topRam) ? snapshot.topRam : [])]) {
+    if (lower(p?.name) === 'memory compression') {
+      compressionRamMb = Math.max(compressionRamMb, Number(p?.ramMb) || 0);
+    }
+  }
+  compressionRamMb = round1(compressionRamMb);
+  if (
+    pagefileUsedMb >= thresholds.pagefileUsedWarnMb ||
+    compressionRamMb >= thresholds.memoryCompressionWarnMb
+  ) {
+    const swapCritical =
+      pagefileUsedMb >= thresholds.pagefileUsedCriticalMb ||
+      compressionRamMb >= thresholds.memoryCompressionCriticalMb ||
+      (pagefileUsedMb >= thresholds.pagefileUsedWarnMb &&
+        compressionRamMb >= thresholds.memoryCompressionWarnMb);
+    findings.push({
+      id: 'memory-compression-swap-thrash',
+      severity: swapCritical ? 'critical' : 'warning',
+      category: 'memory',
+      summary: `检测到 Windows 内存压缩与页面文件换页压力升高（页面文件已用 ${pagefileUsedMb} MB，Memory Compression=${compressionRamMb} MB，物理空闲 ${snapshot?.memory?.freeRamMb ?? 0} MB）`,
+      action:
+        '宿主机已开始重度内存压缩与磁盘换页，建议立即关闭闲置高内存桌面应用或多余 IDE/浏览器标签，并回收已完工子代理。',
+      evidence: {
+        pagefileUsedMb,
+        compressionRamMb,
+        freeRamMb: snapshot?.memory?.freeRamMb ?? null,
+        usedPct: snapshot?.memory?.usedPct ?? null,
+      },
+    });
+  }
+
   const agyGpu = watched.find(
     (p) => lower(p.name) === 'antigravity' && lower(p.cmd).includes('--type=gpu-process')
   );
@@ -176,17 +225,26 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
       maxRendererOneCorePct >= thresholds.antigravityRendererActiveOneCorePct;
 
   if (gpuAndDwmLockstep || rendererStorm) {
+    const gpuOrDwmActive =
+      Number(agyGpu?.oneCorePct || 0) >= 30 ||
+      Number(dwm?.oneCorePct || 0) >= 20 ||
+      maxRendererOneCorePct >= thresholds.antigravityRendererActiveOneCorePct;
+    const isCriticalStorm = gpuAndDwmLockstep || gpuOrDwmActive;
+    const ipcOnly = !isCriticalStorm;
     const rateNote =
       maxRendererWriteMbPerSec !== null ? `，实时写入 ${maxRendererWriteMbPerSec} MB/s` : '';
     findings.push({
       id: 'antigravity-gpu-dwm-repaint-storm',
-      severity: 'critical',
+      severity: isCriticalStorm ? 'critical' : 'warning',
       category: 'gpu-dwm',
-      summary:
-        `检测到 Antigravity GPU/Renderer 与 DWM 重绘风暴（GPU=${agyGpu?.oneCorePct ?? 0}% 单核，DWM=${dwm?.oneCorePct ?? 0}% 单核${rateNote}，Renderer 累计写入 ${maxRendererWriteMb} MB` +
-        (occlusionDisabled ? '，且宿主禁用了 CalculateNativeWinOcclusion' : '') +
-        '）',
-      action: '立即通过「交接开新会话」切到干净对话并关闭旧会话页签，释放累积 DOM 与 GPU 缓冲，同时保持 .vscode/settings.json 开启 workbench.reduceMotion（注意：/compact 仅压缩云端上下文，不会卸载本地 DOM）。',
+      summary: ipcOnly
+        ? `检测到 Antigravity Renderer 高频本地写入（实时写入 ${maxRendererWriteMbPerSec ?? 0} MB/s，累计写入 ${maxRendererWriteMb} MB，单核=${maxRendererOneCorePct}%；GPU=${agyGpu?.oneCorePct ?? 0}% 与 DWM=${dwm?.oneCorePct ?? 0}% 未联动，属纯 IPC/状态落盘负载）`
+        : `检测到 Antigravity GPU/Renderer 与 DWM 重绘风暴（GPU=${agyGpu?.oneCorePct ?? 0}% 单核，DWM=${dwm?.oneCorePct ?? 0}% 单核${rateNote}，Renderer 累计写入 ${maxRendererWriteMb} MB` +
+          (occlusionDisabled ? '，且宿主禁用了 CalculateNativeWinOcclusion' : '') +
+          '）',
+      action: ipcOnly
+        ? '当前为 Renderer 本地状态/IPC 高频写盘而非 GPU/DWM 重绘锁死，建议排查是否有内置页面或扩展持续写盘；长会话累积明显时可择机交接开新会话。'
+        : '立即通过「交接开新会话」切到干净对话并关闭旧会话页签，释放累积 DOM 与 GPU 缓冲，同时保持 .vscode/settings.json 开启 workbench.reduceMotion（注意：/compact 仅压缩云端上下文，不会卸载本地 DOM）。',
       evidence: {
         gpuOneCorePct: agyGpu?.oneCorePct ?? 0,
         dwmOneCorePct: dwm?.oneCorePct ?? 0,
@@ -194,8 +252,46 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
         maxRendererWriteMbPerSec,
         maxRendererOneCorePct,
         occlusionDisabled,
+        ipcOnly,
       },
     });
+  }
+
+  const agySidecars = watched
+    .filter((p) => lower(p.name) === 'antigravity' && classifyAntigravityRole(p.cmd) === 'sidecar')
+    .sort(
+      (a, b) =>
+        (Number(b.readMbPerSec ?? 0) || 0) - (Number(a.readMbPerSec ?? 0) || 0) ||
+        (Number(b.oneCorePct) || 0) - (Number(a.oneCorePct) || 0)
+    );
+  if (agySidecars.length > 0) {
+    const s = agySidecars[0];
+    const hasSidecarLiveRate =
+      typeof s.readMbPerSec === 'number' && Number.isFinite(s.readMbPerSec);
+    const sidecarTriggered =
+      (hasSidecarLiveRate && s.readMbPerSec >= thresholds.antigravitySidecarReadMbPerSecWarn) ||
+      (Number(s.oneCorePct) >= thresholds.antigravitySidecarOneCorePct && Number(s.readMb) >= 5000);
+    if (sidecarTriggered) {
+      const sidecarCritical =
+        Number(s.readMbPerSec || 0) >= thresholds.antigravitySidecarReadMbPerSecCritical ||
+        Number(s.oneCorePct || 0) >= 75;
+      const readMbPerSec = hasSidecarLiveRate ? s.readMbPerSec : null;
+      findings.push({
+        id: 'antigravity-sidecar-io-storm',
+        severity: sidecarCritical ? 'critical' : 'warning',
+        category: 'antigravity-sidecar',
+        summary: `检测到 Antigravity Sidecar 持续读盘风暴（PID ${Number(s.pid) || 0}：实时读取 ${readMbPerSec ?? 0} MB/s，累计读取 ${Number(s.readMb) || 0} MB，单核=${Number(s.oneCorePct) || 0}%，RAM ${Number(s.ramMb) || 0} MB）`,
+        action:
+          '检查是否存在高频全量扫描 SQLite/WAL 或工作区文件的插件 Sidecar（如面板监控/索引进程），降低轮询频率或重启异常 Sidecar。',
+        evidence: {
+          pid: Number(s.pid) || 0,
+          readMbPerSec,
+          readMb: Number(s.readMb) || 0,
+          oneCorePct: Number(s.oneCorePct) || 0,
+          ramMb: Number(s.ramMb) || 0,
+        },
+      });
+    }
   }
 
   const agyRender =
@@ -289,34 +385,133 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
     });
   }
 
-  const magpieTray = watched.find(
-    (p) => lower(p.name) === 'magpie' && (lower(p.cmd).includes('tray') || Number(p.cpuSec) > 60)
+  const magpiePool = new Map();
+  for (const p of [...watched, ...(Array.isArray(snapshot?.topCpu) ? snapshot.topCpu : [])]) {
+    if (!p || typeof p.pid !== 'number' || lower(p.name) !== 'magpie') continue;
+    const prev = magpiePool.get(p.pid);
+    if (!prev || (Number(p.oneCorePct) || 0) > (Number(prev.oneCorePct) || 0)) {
+      magpiePool.set(p.pid, p);
+    }
+  }
+  const magpieRows = [...magpiePool.values()].sort((a, b) => {
+    const cpuDiff = (Number(b.oneCorePct) || 0) - (Number(a.oneCorePct) || 0);
+    if (cpuDiff !== 0) return cpuDiff;
+    const rateDiff = (Number(b.readMbPerSec ?? 0) || 0) - (Number(a.readMbPerSec ?? 0) || 0);
+    if (rateDiff !== 0) return rateDiff;
+    const aPriority = lower(a.cmd).includes('tray') || Number(a.cpuSec) > 60 ? 1 : 0;
+    const bPriority = lower(b.cmd).includes('tray') || Number(b.cpuSec) > 60 ? 1 : 0;
+    if (bPriority !== aPriority) return bPriority - aPriority;
+    return (Number(b.cpuSec) || 0) - (Number(a.cpuSec) || 0);
+  });
+  const hotMagpie = magpieRows[0] || null;
+  const isGui = Boolean(hotMagpie && /\bgui\b/i.test(String(hotMagpie.cmd || '')));
+  const hasLiveRate = Boolean(
+    hotMagpie &&
+      typeof hotMagpie.readMbPerSec === 'number' &&
+      Number.isFinite(hotMagpie.readMbPerSec)
   );
   const magpieFs = snapshot?.filesystem?.magpie;
   const usageJsonlMb = Number(magpieFs?.usageJsonlMb) || 0;
   const magpiePresetAll = magpieFs?.preset === 'all';
+  const magpieCpuCritical = Boolean(
+    hotMagpie && Number(hotMagpie.oneCorePct) >= thresholds.magpieCriticalOneCorePct
+  );
+  const magpieCpuWarn = Boolean(
+    hotMagpie && Number(hotMagpie.oneCorePct) >= thresholds.magpieOneCorePct
+  );
+  const magpieIoTriggered = Boolean(
+    hotMagpie &&
+      (hasLiveRate
+        ? hotMagpie.readMbPerSec >= thresholds.magpieReadMbPerSec
+        : Number(hotMagpie.readMb) >= thresholds.magpieReadMb &&
+          (Number(hotMagpie.cpuSec) > 60 || lower(hotMagpie.cmd).includes('tray')))
+  );
   const magpieCritical =
-    (magpieTray && Number(magpieTray.oneCorePct) >= thresholds.magpieCriticalOneCorePct) ||
-    usageJsonlMb >= thresholds.magpieUsageJsonlCriticalMb;
+    magpieCpuCritical || usageJsonlMb >= thresholds.magpieUsageJsonlCriticalMb;
   const magpieWarn =
-    (magpieTray &&
-      (Number(magpieTray.oneCorePct) >= thresholds.magpieOneCorePct ||
-        Number(magpieTray.readMb) >= thresholds.magpieReadMb)) ||
+    magpieCpuWarn ||
+    magpieIoTriggered ||
     usageJsonlMb >= thresholds.magpieUsageJsonlWarnMb ||
     magpiePresetAll;
 
   if (magpieCritical || magpieWarn) {
+    const mode =
+      (magpieCpuCritical || magpieCpuWarn) &&
+      isGui &&
+      !magpiePresetAll &&
+      usageJsonlMb < thresholds.magpieUsageJsonlWarnMb
+        ? 'gui-cpu'
+        : magpiePresetAll || usageJsonlMb >= thresholds.magpieUsageJsonlWarnMb
+          ? 'config-bloat'
+          : 'tray-load';
+    const magpieReadMbPerSec = hasLiveRate ? hotMagpie.readMbPerSec : null;
     findings.push({
       id: 'magpie-background-io-burn',
       severity: magpieCritical ? 'critical' : 'warning',
       category: 'magpie',
-      summary: `检测到 Magpie 后台高负载或配置膨胀（单核=${magpieTray?.oneCorePct ?? 0}%，累计读取 ${magpieTray?.readMb ?? 0} MB，usage.jsonl=${usageJsonlMb} MB，preset=${magpieFs?.preset ?? 'unknown'}）`,
-      action: '将 ~/.config/magpie/plugins.yml 切换为 preset: essentials，将超大 ~/.config/magpie/usage.jsonl 归档至 ~/.config/magpie/backups/，并重启一次 magpie.exe tray。',
+      summary:
+        mode === 'gui-cpu'
+          ? `检测到 Magpie GUI 窗口高 CPU 占用（PID ${hotMagpie?.pid ?? 0}，单核=${hotMagpie?.oneCorePct ?? 0}%，实时读取 ${magpieReadMbPerSec ?? 0} MB/s，累计读取 ${hotMagpie?.readMb ?? 0} MB）`
+          : `检测到 Magpie 后台高负载或配置膨胀（PID ${hotMagpie?.pid ?? 0}，单核=${hotMagpie?.oneCorePct ?? 0}%，实时读取 ${magpieReadMbPerSec ?? 0} MB/s，累计读取 ${hotMagpie?.readMb ?? 0} MB，usage.jsonl=${usageJsonlMb} MB，preset=${magpieFs?.preset ?? 'unknown'}）`,
+      action:
+        mode === 'gui-cpu'
+          ? '关闭或重启当前 Magpie GUI 窗口以释放前台渲染与轮询 CPU 占用；日常无需打开可视化界面时可仅保留托盘进程。'
+          : '将 ~/.config/magpie/plugins.yml 切换为 preset: essentials，将超大 ~/.config/magpie/usage.jsonl 归档至 ~/.config/magpie/backups/，并重启一次 magpie.exe tray。',
       evidence: {
-        oneCorePct: magpieTray?.oneCorePct ?? 0,
-        readMb: magpieTray?.readMb ?? 0,
+        pid: hotMagpie?.pid ?? null,
+        oneCorePct: hotMagpie?.oneCorePct ?? 0,
+        readMb: hotMagpie?.readMb ?? 0,
+        readMbPerSec: magpieReadMbPerSec,
         usageJsonlMb,
         preset: magpieFs?.preset ?? null,
+        mode,
+        isGui,
+      },
+    });
+  }
+
+  const bgCpuPool = new Map();
+  for (const p of [...(Array.isArray(snapshot?.topCpu) ? snapshot.topCpu : []), ...watched]) {
+    if (!p || typeof p.pid !== 'number') continue;
+    const prev = bgCpuPool.get(p.pid);
+    if (!prev || (Number(p.oneCorePct) || 0) > (Number(prev.oneCorePct) || 0)) {
+      bgCpuPool.set(p.pid, p);
+    }
+  }
+  const bgCpuOffenders = [...bgCpuPool.values()]
+    .filter((p) => {
+      const pname = lower(p.name);
+      if (!pname || RUNAWAY_BG_CPU_EXCLUDED.has(pname)) return false;
+      return (
+        Number(p.oneCorePct) >= thresholds.runawayBgCpuOneCorePct &&
+        Number(p.cpuSec) >= thresholds.runawayBgCpuMinSec
+      );
+    })
+    .sort((a, b) => (Number(b.oneCorePct) || 0) - (Number(a.oneCorePct) || 0));
+
+  if (bgCpuOffenders.length > 0) {
+    const topBg = bgCpuOffenders[0];
+    const totalOneCorePct = round1(
+      bgCpuOffenders.reduce((sum, p) => sum + (Number(p.oneCorePct) || 0), 0)
+    );
+    const bgCritical = Number(topBg.oneCorePct) >= 200 || totalOneCorePct >= 250;
+    const isCodexDesktop = lower(topBg.name) === 'chatgpt';
+    findings.push({
+      id: 'runaway-background-cpu-burn',
+      severity: bgCritical ? 'critical' : 'warning',
+      category: 'cpu',
+      summary: `检测到后台进程长期高 CPU 空转：${topBg.name} (PID ${topBg.pid}) 单核=${topBg.oneCorePct}%（累计 CPU ${topBg.cpuSec}s，RAM ${topBg.ramMb} MB${bgCpuOffenders.length > 1 ? `，共 ${bgCpuOffenders.length} 个异常进程合计 ${totalOneCorePct}%` : ''}）`,
+      action: isCodexDesktop
+        ? '检测到 Codex Desktop (ChatGPT) 后台子进程长时间持续满核占用，建议排查是否卡在后台轮询或渲染循环并适时重启 Codex Desktop 窗口。'
+        : '排查该高占用后台进程是否陷入死循环或失控后台任务，确认无关键任务后适时重启或限制并发。',
+      evidence: {
+        processName: String(topBg.name || 'process'),
+        pid: Number(topBg.pid) || 0,
+        oneCorePct: Number(topBg.oneCorePct) || 0,
+        cpuSec: Number(topBg.cpuSec) || 0,
+        ramMb: Number(topBg.ramMb) || 0,
+        offenderCount: bgCpuOffenders.length,
+        isCodexDesktop,
       },
     });
   }

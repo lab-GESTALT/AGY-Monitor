@@ -80,7 +80,7 @@ export function collectWindowsProcessTelemetry(
     `$os = Get-CimInstance Win32_OperatingSystem`,
     `$cores = (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors`,
     `$p1 = @(Get-Process -ErrorAction SilentlyContinue | Select-Object Id,Name,CPU,WorkingSet64,Handles)`,
-    `$cim1 = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Select-Object ProcessId,ReadTransferCount,WriteTransferCount)`,
+    `$cim1 = @(Get-CimInstance Win32_Process -Property ProcessId,ReadTransferCount,WriteTransferCount -ErrorAction SilentlyContinue)`,
     `$cm1 = @{}; foreach ($c1 in $cim1) { $cm1[[int]$c1.ProcessId] = $c1 }`,
     `Start-Sleep -Seconds ${safeSample}`,
     `$p2 = @(Get-Process -ErrorAction SilentlyContinue | Select-Object Id,Name,CPU,WorkingSet64,PrivateMemorySize64,Handles)`,
@@ -104,7 +104,7 @@ export function collectWindowsProcessTelemetry(
     `    }`,
     `  } catch {}`,
     `}`,
-    `$cim = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Select-Object ProcessId,Name,ReadTransferCount,WriteTransferCount,PageFaults,CommandLine)`,
+    `$cim = @(Get-CimInstance Win32_Process -Property ProcessId,Name,ReadTransferCount,WriteTransferCount,PageFaults,CommandLine -ErrorAction SilentlyContinue)`,
     `$cm = @{}; foreach ($c in $cim) { $cm[[int]$c.ProcessId] = $c }`,
     `$rows = @(foreach ($y in $p2) {`,
     `  $prev = $m[[int]$y.Id]`,
@@ -121,7 +121,7 @@ export function collectWindowsProcessTelemetry(
     `    oneCorePct = [math]::Round(($d / ${safeSample}.0) * 100, 1)`,
     `    allCoresPct = [math]::Round(($d / ${safeSample}.0 / [math]::Max(1, $cores)) * 100, 1)`,
     `    cpuSec = if ($null -ne $y.CPU) { [math]::Round([double]$y.CPU, 1) } else { 0 }`,
-    `    ramMb = [math]::Round(([double]$y.WorkingSet64) / 1MB, 1)`,
+    `    ramMb = if ($null -ne $y.WorkingSet64) { [math]::Round(([double]$y.WorkingSet64) / 1MB, 1) } else { 0 }`,
     `    privateMb = if ($null -ne $y.PrivateMemorySize64) { [math]::Round(([double]$y.PrivateMemorySize64) / 1MB, 1) } else { 0 }`,
     `    dedicatedVramMb = if ($null -ne $gmem) { [math]::Round(($gmem.ded) / 1MB, 1) } else { 0 }`,
     `    sharedGpuMb = if ($null -ne $gmem) { [math]::Round(($gmem.shr) / 1MB, 1) } else { 0 }`,
@@ -167,6 +167,9 @@ export function collectWindowsProcessTelemetry(
   const pagefiles = toArray(parsed.pagefiles).map((pf) => ({
     ...pf,
     Name: pf?.Name ? sanitizePath(String(pf.Name), homeDir) : '',
+    AllocatedBaseSize: Number(pf?.AllocatedBaseSize) || 0,
+    CurrentUsage: Number(pf?.CurrentUsage) || 0,
+    PeakUsage: Number(pf?.PeakUsage) || 0,
   }));
 
   return {

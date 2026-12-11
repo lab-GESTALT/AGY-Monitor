@@ -45,10 +45,20 @@ export const DEFAULT_THRESHOLDS = Object.freeze({
   killedSubagentsWarnMb: 100,
   staleIdleSubagentsWarnCount: 20,
   orcaUnreleasedWorkersWarnCount: 1,
+  antigravitySidecarReadMbPerSecWarn: 20,
+  antigravitySidecarReadMbPerSecCritical: 50,
+  antigravitySidecarOneCorePct: 35,
+  pagefileUsedWarnMb: 3072,
+  pagefileUsedCriticalMb: 6144,
+  memoryCompressionWarnMb: 1024,
+  memoryCompressionCriticalMb: 1536,
+  runawayBgCpuOneCorePct: 100,
+  runawayBgCpuMinSec: 300,
+  magpieReadMbPerSec: 15,
 });
 
 export const WATCHED_PROCESS_REGEX_PS =
-  '^(Antigravity|language_server|dwm|magpie|chrome|chrome-headless-shell|node|msedgewebview2|GWCtlSrv|everything|GameViewer|codex|Orca|ffmpeg|python|alma-server|Alma|ollama|vmmem|vmmemWSL)$';
+  '^(Antigravity|language_server|dwm|magpie|chrome|chrome-headless-shell|node|msedgewebview2|GWCtlSrv|everything|GameViewer|codex|ChatGPT|Memory Compression|Orca|ffmpeg|python|alma-server|Alma|ollama|vmmem|vmmemWSL)$';
 
 const SECRET_ASSIGN_RE =
   /((?:--)?(?:token|secret|apikey|api_key|api-key|password|passwd|authorization|access_token|refresh_token))([=:]\s*|\s+)([^\s"']+)/gi;
@@ -101,6 +111,7 @@ export function classifyAntigravityRole(cmd) {
   if (lower.includes('--type=renderer')) return 'renderer';
   if (lower.includes('--type=utility')) return 'utility';
   if (lower.includes('--type=crashpad-handler')) return 'crashpad';
+  if (lower.includes('sidecar_sdk') || lower.includes('register_loader.js')) return 'sidecar';
   return 'main';
 }
 
@@ -111,6 +122,10 @@ export function summarizeAntigravityRender(watched = [], antigravityCache = null
   let rendererTotalRamMb = 0;
   let rendererPeakRamMb = 0;
   let rendererTotalPrivateMb = 0;
+  let sidecarCount = 0;
+  let sidecarTotalRamMb = 0;
+  let sidecarMaxReadMbPerSec = 0;
+  let sidecarMaxOneCorePct = 0;
   let gpuProcessPid = null;
   let gpuProcessRamMb = 0;
   let gpuProcessPrivateMb = 0;
@@ -128,6 +143,7 @@ export function summarizeAntigravityRender(watched = [], antigravityCache = null
     const sharedGpuMb = round1(Number(p.sharedGpuMb) || 0);
     const oneCorePct = round1(Number(p.oneCorePct) || 0);
     const writeMb = round1(Number(p.writeMb) || 0);
+    const readMbPerSec = round1(Number(p.readMbPerSec) || 0);
 
     totalDedicatedVramMb = round1(totalDedicatedVramMb + dedicatedVramMb);
     totalSharedGpuMb = round1(totalSharedGpuMb + sharedGpuMb);
@@ -137,6 +153,11 @@ export function summarizeAntigravityRender(watched = [], antigravityCache = null
       rendererTotalRamMb = round1(rendererTotalRamMb + ramMb);
       rendererPeakRamMb = Math.max(rendererPeakRamMb, ramMb);
       rendererTotalPrivateMb = round1(rendererTotalPrivateMb + privateMb);
+    } else if (role === 'sidecar') {
+      sidecarCount += 1;
+      sidecarTotalRamMb = round1(sidecarTotalRamMb + ramMb);
+      sidecarMaxReadMbPerSec = round1(Math.max(sidecarMaxReadMbPerSec, readMbPerSec));
+      sidecarMaxOneCorePct = round1(Math.max(sidecarMaxOneCorePct, oneCorePct));
     } else if (role === 'gpu-process') {
       if (gpuProcessPid === null || dedicatedVramMb > gpuProcessDedicatedVramMb || ramMb > gpuProcessRamMb) {
         gpuProcessPid = Number(p.pid) || 0;
@@ -156,6 +177,7 @@ export function summarizeAntigravityRender(watched = [], antigravityCache = null
       sharedGpuMb,
       oneCorePct,
       writeMb,
+      readMbPerSec,
     });
   }
 
@@ -167,6 +189,10 @@ export function summarizeAntigravityRender(watched = [], antigravityCache = null
     rendererTotalRamMb,
     rendererPeakRamMb,
     rendererTotalPrivateMb,
+    sidecarCount,
+    sidecarTotalRamMb,
+    sidecarMaxReadMbPerSec,
+    sidecarMaxOneCorePct,
     gpuProcessPid,
     gpuProcessRamMb,
     gpuProcessPrivateMb,

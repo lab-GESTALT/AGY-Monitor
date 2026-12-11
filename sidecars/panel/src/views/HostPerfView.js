@@ -23,6 +23,8 @@ import { SegmentedControl } from '../components/ui/SegmentedControl.js';
 const AUTO_REFRESH_STORAGE_KEY = 'agy.hostPerfAutoRefresh';
 const AUTO_REFRESH_INTERVAL_MS = 15_000;
 const AUTO_REFRESH_LOW_RAM_INTERVAL_MS = 45_000;
+const AUTO_REFRESH_IDLE_INTERVAL_MS = 45_000;
+const AUTO_REFRESH_IDLE_AFTER_MS = 180_000;
 const AUTO_LEDGER_CADENCE_MS = 60_000;
 
 const PREVENTION_PRESETS = Object.freeze({
@@ -91,12 +93,15 @@ const FINDING_ACTION_TIER = Object.freeze({
   'antigravity-gpu-dwm-repaint-storm': 1,
   'antigravity-renderer-ram-bloat': 1,
   'antigravity-gpu-vram-bloat': 1,
+  'antigravity-sidecar-io-storm': 1,
+  'memory-compression-swap-thrash': 1,
   'codex-storage-wal-contention': 2,
   'orca-main-thread-stall': 2,
   'parent-workspace-watcher-churn': 2,
   'antigravity-disk-cache-bloat': 2,
   'multi-virtual-display-compositor-amplification': 2,
   'host-network-inspector-amplification': 2,
+  'runaway-background-cpu-burn': 2,
 });
 
 const SEVERITY_RANK = Object.freeze({
@@ -214,6 +219,16 @@ function detectMatchingPreset(cfg) {
   return '';
 }
 
+function resolveLocalizedKey(primaryKey, fallbackKey, vars, rawFallback) {
+  const primary = t(primaryKey, vars);
+  if (primary !== primaryKey) return primary;
+  if (fallbackKey) {
+    const secondary = t(fallbackKey, vars);
+    if (secondary !== fallbackKey) return secondary;
+  }
+  return rawFallback;
+}
+
 function localizeFinding(f) {
   const id = String(f?.id || '');
   const ev = f?.evidence || {};
@@ -224,6 +239,11 @@ function localizeFinding(f) {
     dwmOneCorePct: ev.dwmOneCorePct ?? 0,
     maxRendererWriteMb: ev.maxRendererWriteMb ?? 0,
     maxRendererWriteMbPerSec: ev.maxRendererWriteMbPerSec ?? 0,
+    readMbPerSec: ev.readMbPerSec ?? 0,
+    pagefileUsedMb: ev.pagefileUsedMb ?? 0,
+    compressionRamMb: ev.compressionRamMb ?? 0,
+    cpuSec: ev.cpuSec ?? 0,
+    offenderCount: ev.offenderCount ?? 1,
     processName: ev.processName ?? 'process',
     pid: ev.pid ?? 0,
     ramMb: ev.ramMb ?? 0,
@@ -261,13 +281,22 @@ function localizeFinding(f) {
     swarmEventFiles: ev.swarmEventFiles ?? 0,
     unreleasedCount: ev.unreleasedCount ?? 0,
   };
-  const titleKey = `hostPerf.f.${id}.title`;
-  const actionKey = `hostPerf.f.${id}.action`;
-  const localizedTitle = t(titleKey, vars);
-  const localizedAction = t(actionKey, vars);
+  const isMagpieGuiCpu = id === 'magpie-background-io-burn' && ev.mode === 'gui-cpu';
+  const baseTitleKey = `hostPerf.f.${id}.title`;
+  const baseActionKey = `hostPerf.f.${id}.action`;
   return {
-    title: localizedTitle !== titleKey ? localizedTitle : f.summary || f.title || id,
-    action: localizedAction !== actionKey ? localizedAction : f.action || f.recommendation || '',
+    title: resolveLocalizedKey(
+      isMagpieGuiCpu ? 'hostPerf.f.magpie-background-io-burn.guiTitle' : baseTitleKey,
+      isMagpieGuiCpu ? baseTitleKey : '',
+      vars,
+      f.summary || f.title || id
+    ),
+    action: resolveLocalizedKey(
+      isMagpieGuiCpu ? 'hostPerf.f.magpie-background-io-burn.guiAction' : baseActionKey,
+      isMagpieGuiCpu ? baseActionKey : '',
+      vars,
+      f.action || f.recommendation || ''
+    ),
   };
 }
 
@@ -305,6 +334,7 @@ export const HostPerfView = defineComponent({
     let lastFixPreview = null;
     let lastCachePreview = null;
     let lastAutoRecordMs = 0;
+    let lastInteractionAtMs = Date.now();
     let lastKnownStatus = null;
     let autoRefreshTimer = null;
     let killBrowsersArmed = false;
@@ -517,12 +547,29 @@ export const HostPerfView = defineComponent({
       return freeRamMb < (Number.isFinite(critGb) && critGb > 0 ? critGb : 3.5) * 1024;
     }
 
+    function isIdleBackoffActive(nowMs = Date.now()) {
+      return nowMs - lastInteractionAtMs >= AUTO_REFRESH_IDLE_AFTER_MS;
+    }
+
+    function markUserInteraction() {
+      const wasIdle = isIdleBackoffActive();
+      lastInteractionAtMs = Date.now();
+      if (wasIdle && !isDestroyed) {
+        syncAutoPillUi();
+        if (autoRefreshEnabled && isTabActivelyVisible() && !isSampling) {
+          scheduleNextAutoRefresh();
+        }
+      }
+    }
+
     function scheduleNextAutoRefresh() {
       clearAutoRefreshTimer();
       if (isDestroyed || !autoRefreshEnabled || !isTabActivelyVisible()) return;
       const intervalMs = isLowRamBackoffActive()
         ? AUTO_REFRESH_LOW_RAM_INTERVAL_MS
-        : AUTO_REFRESH_INTERVAL_MS;
+        : isIdleBackoffActive()
+          ? AUTO_REFRESH_IDLE_INTERVAL_MS
+          : AUTO_REFRESH_INTERVAL_MS;
       autoRefreshTimer = setTimeout(() => {
         autoRefreshTimer = null;
         if (isDestroyed || !autoRefreshEnabled || !isTabActivelyVisible()) return;
@@ -568,6 +615,7 @@ export const HostPerfView = defineComponent({
         'aria-label': t('hostPerf.autoRefreshAria'),
         title: t('hostPerf.autoRefreshAria'),
         onClick: () => {
+          markUserInteraction();
           autoRefreshEnabled = !autoRefreshEnabled;
           saveAutoRefreshPreference(autoRefreshEnabled);
           syncAutoPillUi();
@@ -583,15 +631,22 @@ export const HostPerfView = defineComponent({
 
     function syncAutoPillUi() {
       const lowRamBackoff = autoRefreshEnabled && isLowRamBackoffActive();
+      const idleBackoff = autoRefreshEnabled && !lowRamBackoff && isIdleBackoffActive();
       patchText(
         autoRefreshBtn,
         lowRamBackoff
           ? t('hostPerf.autoRefreshLowRam')
-          : autoRefreshEnabled
-            ? t('hostPerf.autoRefreshOn')
-            : t('hostPerf.autoRefreshOff')
+          : idleBackoff
+            ? t('hostPerf.autoRefreshIdle')
+            : autoRefreshEnabled
+              ? t('hostPerf.autoRefreshOn')
+              : t('hostPerf.autoRefreshOff')
       );
-      patchClasses(autoRefreshBtn, { 'is-active': autoRefreshEnabled, 'is-low-ram': lowRamBackoff });
+      patchClasses(autoRefreshBtn, {
+        'is-active': autoRefreshEnabled,
+        'is-low-ram': lowRamBackoff,
+        'is-idle': idleBackoff,
+      });
       patchAttr(autoRefreshBtn, 'aria-pressed', autoRefreshEnabled ? 'true' : 'false');
     }
 
@@ -617,6 +672,7 @@ export const HostPerfView = defineComponent({
         'aria-label': t('hostPerf.ariaSample'),
         title: t('hostPerf.ariaSample'),
         onClick: () => {
+          markUserInteraction();
           void runLiveSample({ silent: false, isAuto: false });
         },
       },
@@ -711,9 +767,11 @@ export const HostPerfView = defineComponent({
 
     const gpuVramLineEl = h('span', { className: 'host-perf-foot-chip text-mono', text: '--' });
     const diskCacheLineEl = h('span', { className: 'host-perf-foot-chip text-mono', text: '--' });
+    const swapCompLineEl = h('span', { className: 'host-perf-foot-chip text-mono', hidden: true });
     const memFooterEl = h('div', { className: 'host-perf-mem-footer' }, [
       gpuVramLineEl,
       diskCacheLineEl,
+      swapCompLineEl,
     ]);
     const topRamLineEl = h('div', { className: 'host-perf-top-ram-line text-mono', hidden: true });
 
@@ -741,6 +799,7 @@ export const HostPerfView = defineComponent({
       options: getSubTabOptions(),
       ariaLabel: t('hostPerf.subAria'),
       onUpdateModelValue: (nextTab) => {
+        markUserInteraction();
         activeSubTab = nextTab;
         syncSubTabVisibility();
       },
@@ -785,9 +844,8 @@ export const HostPerfView = defineComponent({
         type: 'button',
         className: 'host-perf-defense-chip text-mono',
         onClick: () => {
-          activeSubTab = 'guard';
-          subTabControl.setProps({ modelValue: 'guard', options: getSubTabOptions() });
-          syncSubTabVisibility();
+          markUserInteraction();
+          openGuardSubTab();
         },
       },
       [t('hostPerf.guardActiveChip', { total: 0, guarded: 0 })]
@@ -818,6 +876,7 @@ export const HostPerfView = defineComponent({
       options: getMaintOptions(),
       ariaLabel: t('hostPerf.maintAria'),
       onUpdateModelValue: (nextMaint) => {
+        markUserInteraction();
         activeMaintTab = nextMaint;
         disarmKillBrowsers();
         disarmPurgeKilled();
@@ -960,6 +1019,7 @@ export const HostPerfView = defineComponent({
       options: getPresetOptions(),
       ariaLabel: t('hostPerf.presetAria'),
       onUpdateModelValue: (nextPreset) => {
+        markUserInteraction();
         activePreset = nextPreset;
         void applyPreventionPreset(nextPreset);
       },
@@ -1107,6 +1167,12 @@ export const HostPerfView = defineComponent({
     // -----------------------------------------------------------------------
     // Rendering Helpers
     // -----------------------------------------------------------------------
+    function openGuardSubTab() {
+      activeSubTab = 'guard';
+      subTabControl.setProps({ modelValue: 'guard', options: getSubTabOptions() });
+      syncSubTabVisibility();
+    }
+
     function syncSubTabVisibility() {
       closeAllInfoBadges();
       patchAttr(subPaneHealth, 'hidden', activeSubTab !== 'health');
@@ -1341,6 +1407,33 @@ export const HostPerfView = defineComponent({
         patchText(diskCacheLineEl, t('hostPerf.diskCacheLine', { mb: '--' }));
       }
 
+      const pagefiles = Array.isArray(snap?.pagefiles) ? snap.pagefiles : [];
+      const pagefileUsedMb = pagefiles.reduce(
+        (sum, pf) => sum + Math.max(0, Number(pf?.CurrentUsage) || 0),
+        0
+      );
+      let compressionRamMb = 0;
+      for (const p of [
+        ...(Array.isArray(snap?.watched) ? snap.watched : []),
+        ...(Array.isArray(snap?.topRam) ? snap.topRam : []),
+      ]) {
+        if (String(p?.name || '').toLowerCase() === 'memory compression') {
+          compressionRamMb = Math.max(compressionRamMb, Number(p?.ramMb || 0) || 0);
+        }
+      }
+      if (pagefileUsedMb >= 512 || compressionRamMb >= 256) {
+        patchText(
+          swapCompLineEl,
+          t('hostPerf.swapCompLine', {
+            swap: fmtMbShort(pagefileUsedMb),
+            comp: fmtMbShort(compressionRamMb),
+          })
+        );
+        patchAttr(swapCompLineEl, 'hidden', false);
+      } else {
+        patchAttr(swapCompLineEl, 'hidden', true);
+      }
+
       const topRamRows = (Array.isArray(snap?.topRam) ? snap.topRam : [])
         .filter((p) => p && p.name && Number(p.ramMb) >= 256)
         .slice(0, 3);
@@ -1370,6 +1463,9 @@ export const HostPerfView = defineComponent({
           },
           [label]
         );
+
+      const formatInspectProcCmd = (pid) =>
+        `Get-Process -Id ${Number(pid || 0)} | Select-Object Id,Name,CPU,WorkingSet64`;
 
       if (id === 'killed-orphan-subagents-bloat') {
         const kCount = Number(ev.killedCount || 0);
@@ -1425,11 +1521,21 @@ export const HostPerfView = defineComponent({
           })
         );
       } else if (id === 'magpie-background-io-burn') {
-        buttons.push(
-          mkBtn(t('hostPerf.btnArchiveMagpie'), true, () => {
-            void runNamedAction('archive_magpie_log', {}, t('hostPerf.actMagpieLogDone'));
-          })
-        );
+        const isGuiCpu = ev.mode === 'gui-cpu';
+        if (isGuiCpu && Number(ev.pid || 0) > 0) {
+          buttons.push(
+            mkBtn(t('hostPerf.btnCopyInspectProc'), true, () => {
+              copyTextToClipboard(formatInspectProcCmd(ev.pid));
+            })
+          );
+        }
+        if (!isGuiCpu || Number(ev.usageJsonlMb || 0) >= 20) {
+          buttons.push(
+            mkBtn(t('hostPerf.btnArchiveMagpie'), !isGuiCpu, () => {
+              void runNamedAction('archive_magpie_log', {}, t('hostPerf.actMagpieLogDone'));
+            })
+          );
+        }
         if (ev.preset && ev.preset !== 'essentials') {
           buttons.push(
             mkBtn(t('hostPerf.btnSetMagpieEssentials'), false, () => {
@@ -1488,14 +1594,36 @@ export const HostPerfView = defineComponent({
       } else if (id === 'external-memory-pressure-spike') {
         buttons.push(
           mkBtn(t('hostPerf.btnTuneGuard'), false, () => {
-            activeSubTab = 'guard';
-            subTabControl.setProps({ modelValue: 'guard', options: getSubTabOptions() });
-            syncSubTabVisibility();
+            markUserInteraction();
+            openGuardSubTab();
           })
         );
         buttons.push(
           mkBtn(t('hostPerf.btnQuickRelease'), false, () => {
             void runNamedAction('quick_release', {}, t('hostPerf.quickReleaseDone'));
+          })
+        );
+      } else if (id === 'antigravity-sidecar-io-storm') {
+        buttons.push(
+          mkBtn(t('hostPerf.btnHandoffSession'), true, () => {
+            void runHandoffNewSession();
+          })
+        );
+        buttons.push(
+          mkBtn(t('hostPerf.btnTuneGuard'), false, () => {
+            markUserInteraction();
+            openGuardSubTab();
+          })
+        );
+      } else if (id === 'memory-compression-swap-thrash') {
+        buttons.push(
+          mkBtn(t('hostPerf.btnQuickRelease'), true, () => {
+            void runNamedAction('quick_release', {}, t('hostPerf.quickReleaseDone'));
+          })
+        );
+        buttons.push(
+          mkBtn(t('hostPerf.btnHandoffSession'), false, () => {
+            void runHandoffNewSession();
           })
         );
       } else if (
@@ -1522,9 +1650,8 @@ export const HostPerfView = defineComponent({
         );
         buttons.push(
           mkBtn(t('hostPerf.btnTuneGuard'), false, () => {
-            activeSubTab = 'guard';
-            subTabControl.setProps({ modelValue: 'guard', options: getSubTabOptions() });
-            syncSubTabVisibility();
+            markUserInteraction();
+            openGuardSubTab();
           })
         );
       } else if (id === 'antigravity-disk-cache-bloat') {
@@ -1551,6 +1678,12 @@ export const HostPerfView = defineComponent({
         buttons.push(
           mkBtn(t('hostPerf.btnCopyPauseGlasswire'), false, () => {
             copyTextToClipboard(PAUSE_GLASSWIRE_CMD);
+          })
+        );
+      } else if (id === 'runaway-background-cpu-burn') {
+        buttons.push(
+          mkBtn(t('hostPerf.btnCopyInspectProc'), false, () => {
+            copyTextToClipboard(formatInspectProcCmd(ev.pid));
           })
         );
       }
@@ -2809,6 +2942,13 @@ export const HostPerfView = defineComponent({
         triggerBtn?.focus?.();
       }
     };
+    const onRootInteraction = () => {
+      markUserInteraction();
+    };
+    rootEl.addEventListener('pointerdown', onRootInteraction);
+    rootEl.addEventListener('keydown', onRootInteraction);
+    rootEl.addEventListener('click', onRootInteraction);
+
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('visibilitychange', onVisibilityChange);
       document.addEventListener('click', onDocClickCloseInfo);
@@ -2817,10 +2957,14 @@ export const HostPerfView = defineComponent({
 
     const unsubUi = uiStore.subscribe(
       (st) => getVisibleMonitorView(st),
-      () => {
+      (visibleView) => {
         closeAllInfoBadges();
+        if (visibleView === 'host_perf') {
+          markUserInteraction();
+        }
         void syncAutoRefreshLifecycle();
-      }
+      },
+      { immediate: false }
     );
 
     const unsubI18n = i18nStore.subscribe(
@@ -2863,6 +3007,9 @@ export const HostPerfView = defineComponent({
         document.removeEventListener('click', onDocClickCloseInfo);
         document.removeEventListener('keydown', onDocKeydownCloseInfo);
       }
+      rootEl.removeEventListener('pointerdown', onRootInteraction);
+      rootEl.removeEventListener('keydown', onRootInteraction);
+      rootEl.removeEventListener('click', onRootInteraction);
       unsubUi();
       unsubI18n();
       subTabControl.destroy();

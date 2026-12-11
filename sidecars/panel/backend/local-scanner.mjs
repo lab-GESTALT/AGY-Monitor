@@ -41,6 +41,7 @@ import {
   isSqliteDbReadyForRead,
   readAnnotationTitleForCascade,
   readLocalImageDimensionsFromUri,
+  readLocalSqliteLiveTail,
   readLocalSqliteTrajectory,
   readLocalSummaryIndex,
   readLocalSummarySnapshot,
@@ -483,12 +484,84 @@ const REMOTE_BACKGROUND_FETCH_LIMIT = 2;
 const REMOTE_CONSECUTIVE_TIMEOUT_BREAKER = 2;
 const TRANSCRIPT_TAIL_MAX_BYTES = 96 * 1024;
 const MAX_TRANSCRIPT_MEMO_ENTRIES = 64;
+export const SQLITE_UNCHANGED_RUNNING_MIN_BYTES = 1 * 1024 * 1024;
+export const SQLITE_UNCHANGED_RUNNING_RECHECK_MS = 10_000;
+export const LARGE_SQLITE_THROTTLE_BYTES = 16 * 1024 * 1024;
+export const HUGE_SQLITE_THROTTLE_BYTES = 48 * 1024 * 1024;
+export const LARGE_SQLITE_FULL_SCAN_INTERVAL_MS = 8_000;
+export const HUGE_SQLITE_FULL_SCAN_INTERVAL_MS = 15_000;
+const MAX_SQLITE_FULL_READ_MEMO = 256;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const failedFetchCooldownMap = new Map();
 const liveActivityMemo = new Map();
 const transcriptTailMemo = new Map();
 const swarmManifestMemo = new Map();
+const sqliteFullReadAtMemo = new Map();
 let lastKnownLocalLiveCascadeIds = null;
+
+function recordSqliteFullReadAt(cidLower, timestampMs = Date.now()) {
+  if (!cidLower) return;
+  sqliteFullReadAtMemo.delete(cidLower);
+  sqliteFullReadAtMemo.set(cidLower, timestampMs);
+  while (sqliteFullReadAtMemo.size > MAX_SQLITE_FULL_READ_MEMO) {
+    const oldestKey = sqliteFullReadAtMemo.keys().next().value;
+    if (oldestKey === undefined) break;
+    sqliteFullReadAtMemo.delete(oldestKey);
+  }
+}
+
+export function shouldThrottleRunningSqliteScan({
+  dbPath = '',
+  dbTotalBytes = 0,
+  sqliteAvailable = false,
+  cached = null,
+  sigMatches = false,
+  isRunning = false,
+  forceRefresh = false,
+  nowMs = 0,
+  lastFullReadMs = 0,
+} = {}) {
+  if (
+    forceRefresh ||
+    !dbPath ||
+    !sqliteAvailable ||
+    !cached ||
+    !(cached.steps?.length > 0) ||
+    !isRunning ||
+    !cached.wasRunning ||
+    !(lastFullReadMs > 0)
+  ) {
+    return { throttle: false, reason: 'none' };
+  }
+  const totalBytes = Number(dbTotalBytes || 0);
+  const elapsedMs = Math.max(0, Number(nowMs || 0) - Number(lastFullReadMs || 0));
+  if (totalBytes >= HUGE_SQLITE_THROTTLE_BYTES && elapsedMs < HUGE_SQLITE_FULL_SCAN_INTERVAL_MS) {
+    return {
+      throttle: true,
+      reason: 'huge-db-cooldown',
+      intervalMs: HUGE_SQLITE_FULL_SCAN_INTERVAL_MS,
+    };
+  }
+  if (totalBytes >= LARGE_SQLITE_THROTTLE_BYTES && elapsedMs < LARGE_SQLITE_FULL_SCAN_INTERVAL_MS) {
+    return {
+      throttle: true,
+      reason: 'large-db-cooldown',
+      intervalMs: LARGE_SQLITE_FULL_SCAN_INTERVAL_MS,
+    };
+  }
+  if (
+    sigMatches &&
+    totalBytes >= SQLITE_UNCHANGED_RUNNING_MIN_BYTES &&
+    elapsedMs < SQLITE_UNCHANGED_RUNNING_RECHECK_MS
+  ) {
+    return {
+      throttle: true,
+      reason: 'unchanged-running-cooldown',
+      intervalMs: SQLITE_UNCHANGED_RUNNING_RECHECK_MS,
+    };
+  }
+  return { throttle: false, reason: 'none' };
+}
 
 /**
  * 收集目标端点当前仍存活的原始会话源 ID 集合（供「重建缓存」区分“存活待重扫会话”和“原对话已被删除需永久归档留存会话”）。
@@ -567,6 +640,7 @@ export function clearScannerRuntimeMemos(endpointId = null) {
   transcriptTailMemo.clear();
   swarmManifestMemo.clear();
   brainDirListingMemo.clear();
+  sqliteFullReadAtMemo.clear();
   knownExistingTranscriptPaths.clear();
   knownBrainCascadeSet = null;
   lastKnownLocalLiveCascadeIds = null;
@@ -911,6 +985,7 @@ function resolveBestSqliteDbInfo(diskFiles = [], { skipMissingWalFromListing = f
         dbPath: fullPath,
         mtimeMs: walInfo.mtimeMs,
         sig: walInfo.sig,
+        totalBytes: Number(walInfo.totalBytes || 0),
       };
     }
   }
@@ -1940,6 +2015,7 @@ export async function enumerateAndSyncConversations({
       ? resolveBestSqliteDbInfo(diskFiles, { skipMissingWalFromListing: true })
       : null;
     const dbPath = sqliteDbInfo?.dbPath || '';
+    const dbTotalBytes = Number(sqliteDbInfo?.totalBytes || 0);
     const diskFileSig = sqliteDbInfo?.sig || '';
     const hasPbFile = !isRemote && hasLocalPbFile(diskFiles);
     const needFallbackDiskInfo =
@@ -2078,6 +2154,7 @@ export async function enumerateAndSyncConversations({
         lastModifiedMs,
         diskMtimeMs,
         dbPath,
+        dbTotalBytes,
         diskFileSig,
         fallbackDiskSig,
         appSource,
@@ -2117,6 +2194,7 @@ export async function enumerateAndSyncConversations({
         ),
         diskMtimeMs,
         dbPath,
+        dbTotalBytes,
         diskFileSig,
         fallbackDiskSig,
         appSource,
@@ -2148,6 +2226,7 @@ export async function enumerateAndSyncConversations({
         lastModifiedMs: Math.max(diskMtimeMs || 0, localSum?.lastModifiedMs || 0),
         diskMtimeMs,
         dbPath,
+        dbTotalBytes,
         diskFileSig,
         fallbackDiskSig,
         appSource,
@@ -2349,6 +2428,9 @@ export async function enumerateAndSyncConversations({
                   }
                 }
               }
+            }
+            if (loadedViaSqlite) {
+              recordSqliteFullReadAt(cidLower);
             }
             if (!trajRes) {
               const rpcTimeoutMs = isRemote
@@ -2974,9 +3056,52 @@ export async function enumerateAndSyncConversations({
       cacheDirty = true;
       sigMatches = true;
     }
+    const tryThrottleRunningSqlite = () => {
+      const decision = shouldThrottleRunningSqliteScan({
+        dbPath: conv.dbPath,
+        dbTotalBytes: conv.dbTotalBytes,
+        sqliteAvailable,
+        cached,
+        sigMatches,
+        isRunning,
+        forceRefresh,
+        nowMs: nowPollMs,
+        lastFullReadMs: sqliteFullReadAtMemo.get(lowerCid) || 0,
+      });
+      if (!decision.throttle) return false;
+      if (!sigMatches && conv.dbPath) {
+        const tailRes = readLocalSqliteLiveTail(conv.dbPath, 16);
+        const liveAct = resolveBestLiveActivity(
+          conv.cascadeId,
+          tailRes?.steps || [],
+          true,
+          conv.lastModifiedMs || conv.createdTimeMs || 0,
+          { isRemote: false, liveActivityMemoMap: activeLiveActivityMemo }
+        );
+        if (liveAct && liveAct.actionKey !== 'swarm_wait') {
+          conv.liveActivity = liveAct;
+          activeLiveActivityMemo.set(lowerCid, liveAct);
+        } else {
+          if (liveAct?.actionKey === 'swarm_wait') {
+            conv.status = 'IDLE';
+          }
+          conv.liveActivity = null;
+          activeLiveActivityMemo.delete(lowerCid);
+        }
+      } else {
+        const prevLive = activeLiveActivityMemo.get(lowerCid);
+        if (prevLive) {
+          conv.liveActivity = prevLive;
+        }
+      }
+      return true;
+    };
     if (!conv.inSummaries) {
       if (conv.dbPath && sqliteAvailable) {
         if (Boolean(isRunning) !== Boolean(cached.wasRunning) || !sigMatches) {
+          if (!missingSubagentRefs && tryThrottleRunningSqlite()) {
+            return false;
+          }
           return true;
         }
         if (isRunning) {
@@ -3014,13 +3139,13 @@ export async function enumerateAndSyncConversations({
         (!summariesFromLocalDb ||
           conv.appSource !== 'cli' ||
           (forceRefresh && lowerCid === reqLower));
-      if (
-        shouldRetryOfflineUpgrade ||
-        missingSubagentRefs ||
-        !sigMatches ||
-        isRunning ||
-        cached.wasRunning
-      ) {
+      if (shouldRetryOfflineUpgrade || missingSubagentRefs) {
+        return true;
+      }
+      if (!sigMatches || isRunning || cached.wasRunning) {
+        if (tryThrottleRunningSqlite()) {
+          return false;
+        }
         return true;
       }
     }
@@ -3139,6 +3264,7 @@ export async function enumerateAndSyncConversations({
               ),
               diskMtimeMs,
               dbPath: subDbInfo?.dbPath || '',
+              dbTotalBytes: Number(subDbInfo?.totalBytes || 0),
               diskFileSig: subDbInfo?.sig || '',
               fallbackDiskSig: subFallbackInfo?.sig || '',
               appSource: isRemote

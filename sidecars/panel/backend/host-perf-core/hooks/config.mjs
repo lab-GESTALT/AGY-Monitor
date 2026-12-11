@@ -6,6 +6,8 @@ export const CONFIG_FILENAME = 'config.json';
 export const DEFAULT_GUARD_CONFIG = Object.freeze({
   sessionLowRamGb: 4.5,
   criticalLowRamGb: 3.5,
+  highRamUsedPctWarn: 88,
+  highRamUsedPctCritical: 93,
   magpieUsageWarnMb: 20,
   transcriptWarn5Mb: 5,
   transcriptWarn10Mb: 10,
@@ -70,9 +72,16 @@ export function normalizeGuardConfig(parsed) {
   const dbCritRaw = positiveFinite(parsed.conversationDbCriticalMb, DEFAULT_GUARD_CONFIG.conversationDbCriticalMb, 8192);
   const dbCrit = dbCritRaw > dbWarn ? dbCritRaw : Math.min(8192, Math.max(DEFAULT_GUARD_CONFIG.conversationDbCriticalMb, dbWarn * 2));
 
+  const pctWarn = boundedInt(parsed.highRamUsedPctWarn, DEFAULT_GUARD_CONFIG.highRamUsedPctWarn, 50, 98);
+  const pctCritRaw = boundedInt(parsed.highRamUsedPctCritical, DEFAULT_GUARD_CONFIG.highRamUsedPctCritical, 55, 99);
+  const pctCrit =
+    pctCritRaw > pctWarn ? pctCritRaw : Math.min(99, Math.max(DEFAULT_GUARD_CONFIG.highRamUsedPctCritical, pctWarn + 5));
+
   return Object.freeze({
     sessionLowRamGb: positiveFinite(parsed.sessionLowRamGb, DEFAULT_GUARD_CONFIG.sessionLowRamGb, 512),
     criticalLowRamGb: positiveFinite(parsed.criticalLowRamGb, DEFAULT_GUARD_CONFIG.criticalLowRamGb, 512),
+    highRamUsedPctWarn: pctWarn,
+    highRamUsedPctCritical: pctCrit,
     magpieUsageWarnMb: positiveFinite(parsed.magpieUsageWarnMb, DEFAULT_GUARD_CONFIG.magpieUsageWarnMb, 10240),
     transcriptWarn5Mb: warn5,
     transcriptWarn10Mb: warn10,
