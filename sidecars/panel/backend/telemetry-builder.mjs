@@ -58,11 +58,77 @@ import {
 const MAX_RECENT_QUICK_STATS = 30;
 const MAX_CONVERSATION_ASSEMBLY_CACHE = 8;
 const MAX_TELEMETRY_SNAPSHOT_ENDPOINTS = 8;
+const MAX_QUICK_STATS_CACHE = 128;
+const MAX_DYNAMIC_MODEL_MAP_CACHE = 4;
 const inFlightTelemetrySources = new Map();
 const trajectoryModelFacts = new WeakMap();
 let agentStepPrepCache = new WeakMap();
 const conversationAssemblyCache = new Map();
 const lastCompletedTelemetrySnapshotsByEndpoint = new Map();
+let tbFormattedUpstreamMemo = new WeakMap();
+const tbQuickStatsCache = new Map();
+const tbDynamicModelMapCache = [];
+
+function tbSafeTokenCount(val) {
+  if (typeof val === 'number') {
+    return val > 0 && Number.isFinite(val) ? val : 0;
+  }
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function tbComputeStepCostFast(step, pricing) {
+  if (!pricing) return null;
+  if (Array.isArray(pricing.phases) && pricing.phases.length > 0) {
+    return computeStepCost(step, pricing);
+  }
+  const outRate =
+    step?.isImageGenStep &&
+    typeof pricing.imageOutput === 'number' &&
+    Number.isFinite(pricing.imageOutput) &&
+    pricing.imageOutput > 0
+      ? pricing.imageOutput
+      : pricing.output;
+  const inCost = (tbSafeTokenCount(step?.inputTokens) / 1_000_000) * pricing.input;
+  const cacheCost = (tbSafeTokenCount(step?.cacheReadTokens) / 1_000_000) * pricing.cache;
+  const outCost = (tbSafeTokenCount(step?.outputTokens) / 1_000_000) * outRate;
+  return inCost + cacheCost + outCost;
+}
+
+function tbFormatUpstreamCached(rawUpstream, mInfo) {
+  const key = rawUpstream ? String(rawUpstream) : '';
+  if (!mInfo || typeof mInfo !== 'object') {
+    return formatUpstreamModelId(key, mInfo);
+  }
+  let byUpstream = tbFormattedUpstreamMemo.get(mInfo);
+  if (byUpstream) {
+    const hit = byUpstream.get(key);
+    if (hit !== undefined) return hit;
+  } else {
+    byUpstream = new Map();
+    tbFormattedUpstreamMemo.set(mInfo, byUpstream);
+  }
+  const formatted = formatUpstreamModelId(key, mInfo);
+  if (byUpstream.size < 64) {
+    byUpstream.set(key, formatted);
+  }
+  return formatted;
+}
+
+function tbCanonicalizeDynamicModelMap(clientConfigs) {
+  const nextMap = buildDynamicModelMap(clientConfigs);
+  for (let i = 0; i < tbDynamicModelMapCache.length; i++) {
+    const candidate = tbDynamicModelMapCache[i];
+    if (candidate === nextMap || isDeepStrictEqual(candidate, nextMap)) {
+      return candidate;
+    }
+  }
+  if (tbDynamicModelMapCache.length >= MAX_DYNAMIC_MODEL_MAP_CACHE) {
+    tbDynamicModelMapCache.shift();
+  }
+  tbDynamicModelMapCache.push(nextMap);
+  return nextMap;
+}
 
 export function clearTelemetryBuilderMemo(endpointId = null) {
   if (endpointId) {
@@ -74,12 +140,20 @@ export function clearTelemetryBuilderMemo(endpointId = null) {
         conversationAssemblyCache.delete(key);
       }
     }
+    for (const key of Array.from(tbQuickStatsCache.keys())) {
+      if (key.startsWith(prefix)) {
+        tbQuickStatsCache.delete(key);
+      }
+    }
     clearUsageAggregatorMemo(epKey);
     return;
   }
   agentStepPrepCache = new WeakMap();
+  tbFormattedUpstreamMemo = new WeakMap();
   conversationAssemblyCache.clear();
   lastCompletedTelemetrySnapshotsByEndpoint.clear();
+  tbQuickStatsCache.clear();
+  tbDynamicModelMapCache.length = 0;
   clearUsageAggregatorMemo();
 }
 
@@ -166,7 +240,7 @@ function enrichActiveConversationSteps(
   const knownUpstreamByModelKey = sharedUpstreamMap;
   const enrichedActiveSteps = activeSteps.map((st) => {
     const mInfo = resolveStepModel(st);
-    const costUsd = computeStepCost(st, mInfo.pricing);
+    const costUsd = tbComputeStepCostFast(st, mInfo.pricing);
     const metric = speedMetric(st);
 
     sessionCostUsd += costUsd ?? 0;
@@ -201,7 +275,7 @@ function enrichActiveConversationSteps(
     const rawUpstreamModel =
       resolvedResponseModel ||
       (mInfo.modelId && mInfo.modelId !== 'unknown' ? mInfo.modelId : mInfo.shortName);
-    const annotatedUpstreamModel = formatUpstreamModelId(rawUpstreamModel, mInfo);
+    const annotatedUpstreamModel = tbFormatUpstreamCached(rawUpstreamModel, mInfo);
     const modelUpstream = st.isCompactionStep
       ? `${annotatedUpstreamModel}·压缩`
       : annotatedUpstreamModel;
@@ -723,8 +797,10 @@ function prepareAgentSteps(
       isDeepStrictEqual(previous.agentFields, agentFields) &&
       previous.catalogRevision === reuseInputs.catalogRevision &&
       previous.phaseEpoch === reuseInputs.phaseEpoch &&
-      isDeepStrictEqual(previous.dynamicModelMap, reuseInputs.dynamicModelMap) &&
-      isDeepStrictEqual(previous.fallbackStaticContext || null, fallbackStaticContext || null) &&
+      (previous.dynamicModelMap === reuseInputs.dynamicModelMap ||
+        isDeepStrictEqual(previous.dynamicModelMap, reuseInputs.dynamicModelMap)) &&
+      ((previous.fallbackStaticContext || null) === (fallbackStaticContext || null) ||
+        isDeepStrictEqual(previous.fallbackStaticContext || null, fallbackStaticContext || null)) &&
       sameFallbackUpstreams(previous.fallbackUpstreams, facts.fallbackModelKeys, upstream)
     ) {
       return previous.prepared;
@@ -1095,7 +1171,8 @@ function buildActiveConversationAssembly({
     cachedAssembly.subRawStepsList.every((s, idx) => s === subRawStepsList[idx]) &&
     cachedAssembly.catalogRevision === modelInputs.catalogRevision &&
     cachedAssembly.phaseEpoch === modelInputs.phaseEpoch &&
-    isDeepStrictEqual(cachedAssembly.dynamicModelMap, modelInputs.dynamicModelMap) &&
+    (cachedAssembly.dynamicModelMap === modelInputs.dynamicModelMap ||
+      isDeepStrictEqual(cachedAssembly.dynamicModelMap, modelInputs.dynamicModelMap)) &&
     sameFallbackUpstreams(
       cachedAssembly.fallbackUpstreams,
       combinedFallbackKeys,
@@ -1570,7 +1647,7 @@ export async function buildTelemetryPayloadInternal(
   const clientConfigs = userStatus?.cascadeModelConfigData?.clientModelConfigs || [];
   const sessions = await getTelemetrySources(requestedConvId, forceRefresh, endpoint);
   const { conversations, activeConvSummary, activeCascadeId } = sessions;
-  const dynamicModelMap = buildDynamicModelMap(clientConfigs);
+  const dynamicModelMap = tbCanonicalizeDynamicModelMap(clientConfigs);
 
   const resolveStepModel = createStepModelResolver(dynamicModelMap);
 
@@ -1628,16 +1705,83 @@ export async function buildTelemetryPayloadInternal(
     if (cidKey && quickStatsMemo.has(cidKey)) {
       return quickStatsMemo.get(cidKey);
     }
-    const rootEntry = findTrajectoryCacheEntry(rootConv?.cascadeId, cacheStore, { hydrate: true });
-    const rootSteps = rootEntry?.steps || [];
     const rawSubs = Array.isArray(rootConv?.subagents) ? rootConv.subagents : [];
+    const qsCacheKey = cidKey ? `${endpointId}::${cidKey}` : '';
+    let rootEntry = findTrajectoryCacheEntry(rootConv?.cascadeId, cacheStore);
+    const isMainRunning = rootConv?.status === 'CASCADE_RUN_STATUS_RUNNING';
+    const rootVer = rootEntry ? rootEntry._stepsContentVersion || rootEntry.steps || null : null;
+    const rootStepCount = rootEntry?.steps?.length || 0;
+    const rootStaticCtx = rootEntry?.lastKnownStaticContext || null;
+
+    let subLookupEntries = null;
+    const resolveSubEntries = () => {
+      if (subLookupEntries) return subLookupEntries;
+      subLookupEntries = new Array(rawSubs.length);
+      for (let i = 0; i < rawSubs.length; i++) {
+        subLookupEntries[i] = findTrajectoryCacheEntry(rawSubs[i]?.cascadeId, cacheStore);
+      }
+      return subLookupEntries;
+    };
+
+    if (qsCacheKey) {
+      const cachedQs = tbQuickStatsCache.get(qsCacheKey);
+      if (
+        cachedQs &&
+        cachedQs.cacheStore === cacheStore &&
+        cachedQs.rootVer === rootVer &&
+        cachedQs.rootStepCount === rootStepCount &&
+        cachedQs.isMainRunning === isMainRunning &&
+        cachedQs.catalogRevision === modelInputs.catalogRevision &&
+        cachedQs.phaseEpoch === modelInputs.phaseEpoch &&
+        cachedQs.subs.length === rawSubs.length &&
+        (cachedQs.dynamicModelMap === dynamicModelMap ||
+          isDeepStrictEqual(cachedQs.dynamicModelMap, dynamicModelMap)) &&
+        (cachedQs.rootStaticCtx === rootStaticCtx ||
+          isDeepStrictEqual(cachedQs.rootStaticCtx, rootStaticCtx)) &&
+        (!cachedQs.fallbackModelKey ||
+          (knownUpstreamByModelKey.get(cachedQs.fallbackModelKey) || '') ===
+            cachedQs.fallbackUpstreamVal)
+      ) {
+        let subsMatch = true;
+        if (rawSubs.length > 0) {
+          const subs = resolveSubEntries();
+          for (let i = 0; i < rawSubs.length; i++) {
+            const subSum = rawSubs[i];
+            const subEntry = subs[i];
+            const cSub = cachedQs.subs[i];
+            const subVer = subEntry ? subEntry._stepsContentVersion || subEntry.steps || null : null;
+            if (
+              cSub.cascadeId !== (subSum?.cascadeId || '') ||
+              cSub.running !== (subSum?.status === 'CASCADE_RUN_STATUS_RUNNING') ||
+              cSub.ver !== subVer ||
+              cSub.len !== (subEntry?.steps?.length || 0)
+            ) {
+              subsMatch = false;
+              break;
+            }
+          }
+        }
+        if (subsMatch) {
+          tbQuickStatsCache.delete(qsCacheKey);
+          tbQuickStatsCache.set(qsCacheKey, cachedQs);
+          quickStatsMemo.set(cidKey, cachedQs.stats);
+          return cachedQs.stats;
+        }
+      }
+    }
+
+    if (!rootEntry || rootEntry._coldSteps) {
+      rootEntry = findTrajectoryCacheEntry(rootConv?.cascadeId, cacheStore, { hydrate: true });
+    }
+    const rootSteps = rootEntry?.steps || [];
 
     let totalCost = 0;
     let unpricedCalls = 0;
     const accumulateStepsCost = (steps) => {
-      for (const st of steps) {
+      for (let i = 0; i < steps.length; i++) {
+        const st = steps[i];
         const mInfo = resolveStepModel(st);
-        const c = computeStepCost(st, mInfo.pricing);
+        const c = tbComputeStepCostFast(st, mInfo.pricing);
         if (c === null) unpricedCalls += 1;
         else totalCost += c;
       }
@@ -1647,10 +1791,12 @@ export async function buildTelemetryPayloadInternal(
     const lastRootStep = rootSteps.length > 0 ? rootSteps[rootSteps.length - 1] : null;
     let bestMetricStep = lastRootStep;
     let bestMetricSteps = rootSteps;
-    let bestMetricRunning = rootConv?.status === 'CASCADE_RUN_STATUS_RUNNING' && Boolean(lastRootStep);
+    let bestMetricRunning = isMainRunning && Boolean(lastRootStep);
 
-    for (const subSum of rawSubs) {
-      const subEntry = findTrajectoryCacheEntry(subSum?.cascadeId, cacheStore);
+    const subEntries = rawSubs.length > 0 ? resolveSubEntries() : [];
+    for (let i = 0; i < rawSubs.length; i++) {
+      const subSum = rawSubs[i];
+      const subEntry = subEntries[i];
       const subSteps = subEntry?.steps || [];
       if (subSteps.length === 0) continue;
       accumulateStepsCost(subSteps);
@@ -1682,19 +1828,22 @@ export async function buildTelemetryPayloadInternal(
     let modelShort = '';
     let modelUpstream = '';
     let latestTokPerSec = null;
+    let fallbackModelKey = '';
+    let fallbackUpstreamVal = '';
     if (bestMetricStep) {
       const mInfo = resolveStepModel(bestMetricStep);
-      const resolvedResp =
-        bestMetricStep.responseModel ||
-        (bestMetricStep.modelKey && bestMetricStep.modelKey !== 'unknown'
-          ? knownUpstreamByModelKey.get(bestMetricStep.modelKey) || ''
-          : '');
+      let resolvedResp = bestMetricStep.responseModel || '';
+      if (!resolvedResp && bestMetricStep.modelKey && bestMetricStep.modelKey !== 'unknown') {
+        fallbackModelKey = bestMetricStep.modelKey;
+        fallbackUpstreamVal = knownUpstreamByModelKey.get(fallbackModelKey) || '';
+        resolvedResp = fallbackUpstreamVal;
+      }
       modelShort = mInfo.shortName || '';
       const rawQuickUpstream =
         resolvedResp ||
         (mInfo.modelId && mInfo.modelId !== 'unknown' ? mInfo.modelId : mInfo.shortName) ||
         '';
-      modelUpstream = formatUpstreamModelId(rawQuickUpstream, mInfo);
+      modelUpstream = tbFormatUpstreamCached(rawQuickUpstream, mInfo);
       latestTokPerSec = roundMetric(speedMetric(bestMetricStep).value);
     }
     const lastKnownTokPerSec = bestMetricStep
@@ -1712,6 +1861,33 @@ export async function buildTelemetryPayloadInternal(
     };
     if (cidKey) {
       quickStatsMemo.set(cidKey, stats);
+      if (tbQuickStatsCache.size >= MAX_QUICK_STATS_CACHE && !tbQuickStatsCache.has(qsCacheKey)) {
+        const oldestKey = tbQuickStatsCache.keys().next().value;
+        if (oldestKey !== undefined) tbQuickStatsCache.delete(oldestKey);
+      }
+      tbQuickStatsCache.delete(qsCacheKey);
+      tbQuickStatsCache.set(qsCacheKey, {
+        cacheStore,
+        rootVer: rootEntry ? rootEntry._stepsContentVersion || rootEntry.steps || null : null,
+        rootStepCount: rootSteps.length,
+        isMainRunning,
+        catalogRevision: modelInputs.catalogRevision,
+        phaseEpoch: modelInputs.phaseEpoch,
+        dynamicModelMap,
+        rootStaticCtx: rootEntry?.lastKnownStaticContext || null,
+        fallbackModelKey,
+        fallbackUpstreamVal,
+        subs: rawSubs.map((subSum, i) => {
+          const se = subEntries[i];
+          return {
+            cascadeId: subSum?.cascadeId || '',
+            running: subSum?.status === 'CASCADE_RUN_STATUS_RUNNING',
+            ver: se ? se._stepsContentVersion || se.steps || null : null,
+            len: se?.steps?.length || 0,
+          };
+        }),
+        stats,
+      });
     }
     return stats;
   };
@@ -1935,6 +2111,8 @@ export async function buildTelemetryPayloadInternal(
     });
   }
 
+  const activeCascadeIdLower = activeCascadeId ? String(activeCascadeId).toLowerCase() : '';
+  const summaryIndex = tbBuildSummaryIndex(conversations);
   const finalPayload = {
     timestamp: new Date().toISOString(),
     hostPlatform: process.platform || 'unknown',
@@ -1955,16 +2133,23 @@ export async function buildTelemetryPayloadInternal(
     runningConversations,
     conversations: conversations.map((c, idx) => {
       const rawSubs = Array.isArray(c.subagents) ? c.subagents : [];
-      const runningSubCount = rawSubs.filter((s) => s.status === 'CASCADE_RUN_STATUS_RUNNING').length;
+      let runningSubCount = 0;
+      let swarmCountAcc = 0;
+      let cSideCount = 0;
+      for (let sIdx = 0; sIdx < rawSubs.length; sIdx++) {
+        const s = rawSubs[sIdx];
+        if (s.status === 'CASCADE_RUN_STATUS_RUNNING') runningSubCount += 1;
+        if (s.isSwarmWorker) swarmCountAcc += 1;
+        if (s.isSideQuestion) cSideCount += 1;
+      }
       const isConvRunning = c.status === 'CASCADE_RUN_STATUS_RUNNING' || runningSubCount > 0;
       const includeQuickStats =
         idx < MAX_RECENT_QUICK_STATS ||
         isConvRunning ||
-        (Boolean(activeCascadeId) &&
-          String(c.cascadeId || '').toLowerCase() === String(activeCascadeId).toLowerCase());
+        (Boolean(activeCascadeIdLower) &&
+          String(c.cascadeId || '').toLowerCase() === activeCascadeIdLower);
       const qStats = includeQuickStats ? getConversationQuickStats(c) : null;
-      const cSwarmCount = Number(c.swarmCount ?? rawSubs.filter((s) => s.isSwarmWorker).length);
-      const cSideCount = rawSubs.filter((s) => s.isSideQuestion).length;
+      const cSwarmCount = Number(c.swarmCount ?? swarmCountAcc);
       const cNormalSubCount = Math.max(0, rawSubs.length - cSwarmCount - cSideCount);
       const wsInfo = normalizeWorkspaceBucket(
         c.workspaceUri || findTrajectoryCacheEntry(c.cascadeId, cacheStore)?.workspaceUri || ''
@@ -2013,8 +2198,8 @@ export async function buildTelemetryPayloadInternal(
       presets: finalizedPresets,
       trendSeries,
       sourcesBreakdown,
-      topConversations: enrichTopConversationTitles(topConversations, conversations),
-      topWorkspaces: enrichTopWorkspaces(topWorkspaces, conversations),
+      topConversations: enrichTopConversationTitles(topConversations, conversations, summaryIndex),
+      topWorkspaces: enrichTopWorkspaces(topWorkspaces, conversations, summaryIndex),
     },
     modelBreakdown,
   };
@@ -2037,6 +2222,7 @@ export async function buildTelemetryPayloadInternal(
     phaseEpoch: modelInputs.phaseEpoch,
     basePayload: finalPayload,
     sessions,
+    summaryIndex,
     knownUpstreamByModelKey,
     aggContext: {
       activeCascadeId,
@@ -2176,19 +2362,22 @@ function tryBuildFastConversationPayload(requestedConvId, filterOpts = {}) {
   };
 }
 
-function enrichTopConversationTitles(topList, convSummaries) {
-  if (!Array.isArray(topList) || topList.length === 0) return [];
+function tbBuildSummaryIndex(convSummaries) {
   const titleMap = new Map();
+  const jumpableIds = new Set();
   if (Array.isArray(convSummaries)) {
-    for (const c of convSummaries) {
+    for (let i = 0; i < convSummaries.length; i++) {
+      const c = convSummaries[i];
       const cid = String(c?.cascadeId || '').toLowerCase();
+      if (cid) jumpableIds.add(cid);
       const title = String(c?.title || '').trim();
       if (cid && title && !titleMap.has(cid)) {
         titleMap.set(cid, title);
       }
-      if (Array.isArray(c?.subagents)) {
-        for (const sub of c.subagents) {
-          const sid = String(sub?.cascadeId || '').toLowerCase();
+      const subs = c?.subagents;
+      if (Array.isArray(subs)) {
+        for (let j = 0; j < subs.length; j++) {
+          const sid = String(subs[j]?.cascadeId || '').toLowerCase();
           if (sid && title && !titleMap.has(sid)) {
             titleMap.set(sid, title);
           }
@@ -2196,6 +2385,20 @@ function enrichTopConversationTitles(topList, convSummaries) {
       }
     }
   }
+  return { titleMap, jumpableIds };
+}
+
+function tbGetSnapSummaryIndex(snap) {
+  if (!snap) return null;
+  if (!snap.summaryIndex) {
+    snap.summaryIndex = tbBuildSummaryIndex(snap.sessions?.conversations);
+  }
+  return snap.summaryIndex;
+}
+
+function enrichTopConversationTitles(topList, convSummaries, summaryIndex = null) {
+  if (!Array.isArray(topList) || topList.length === 0) return [];
+  const { titleMap } = summaryIndex || tbBuildSummaryIndex(convSummaries);
   return topList.map((item) => {
     if (!item || typeof item !== 'object') return item;
     const cidLower = String(item.cascadeId || '').toLowerCase();
@@ -2210,15 +2413,9 @@ function enrichTopConversationTitles(topList, convSummaries) {
   });
 }
 
-function enrichTopWorkspaces(wsList, convSummaries) {
+function enrichTopWorkspaces(wsList, convSummaries, summaryIndex = null) {
   if (!Array.isArray(wsList) || wsList.length === 0) return [];
-  const jumpableIds = new Set();
-  if (Array.isArray(convSummaries)) {
-    for (const c of convSummaries) {
-      const cid = String(c?.cascadeId || '').toLowerCase();
-      if (cid) jumpableIds.add(cid);
-    }
-  }
+  const { jumpableIds } = summaryIndex || tbBuildSummaryIndex(convSummaries);
   return wsList.map((item) => {
     if (!item || typeof item !== 'object') return item;
     const latestCid = String(item.latestCascadeId || '').toLowerCase();
@@ -2290,9 +2487,14 @@ function tryBuildFastConsumptionPayload(requestedConvId, filterOpts = {}) {
       sourcesBreakdown: agg.sourcesBreakdown,
       topConversations: enrichTopConversationTitles(
         agg.topConversations,
-        snap.sessions?.conversations
+        snap.sessions?.conversations,
+        tbGetSnapSummaryIndex(snap)
       ),
-      topWorkspaces: enrichTopWorkspaces(agg.topWorkspaces, snap.sessions?.conversations),
+      topWorkspaces: enrichTopWorkspaces(
+        agg.topWorkspaces,
+        snap.sessions?.conversations,
+        tbGetSnapSummaryIndex(snap)
+      ),
     },
     modelBreakdown: agg.modelBreakdown,
   };
@@ -2306,15 +2508,21 @@ function tryBuildConsumptionPresetsPayload(requestedConvId, filterOpts = {}) {
     ...consumptionContextForConversation(snap, requestedConvId),
     endpoint,
   });
+  const summaryIndex = tbGetSnapSummaryIndex(snap);
   const enrichedRanges = {};
   for (const [rangeKey, entry] of Object.entries(bundle.ranges || {})) {
     enrichedRanges[rangeKey] = {
       ...entry,
       topConversations: enrichTopConversationTitles(
         entry?.topConversations,
-        snap.sessions?.conversations
+        snap.sessions?.conversations,
+        summaryIndex
       ),
-      topWorkspaces: enrichTopWorkspaces(entry?.topWorkspaces, snap.sessions?.conversations),
+      topWorkspaces: enrichTopWorkspaces(
+        entry?.topWorkspaces,
+        snap.sessions?.conversations,
+        summaryIndex
+      ),
     };
   }
   return {

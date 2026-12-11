@@ -7,6 +7,69 @@ import { collectWorkerAudit } from './worker-audit.mjs';
 const MIB = 1024 * 1024;
 const MAX_DIR_DEPTH = 3;
 const MAX_ENTRIES_PER_DIR = 5000;
+const DIR_CACHE_TTL_MS = 30_000;
+const WORKSPACE_CHILD_TTL_MS = 15_000;
+const ORCA_FULL_PARSE_LIMIT_BYTES = 4 * MIB;
+const ORCA_TAIL_READ_BYTES = 512 * 1024;
+const MAGPIE_YML_BOUNDED_BYTES = 64 * 1024;
+const MAX_SETTINGS_PARSE_BYTES = 2 * MIB;
+
+const MAX_DIR_TREE_CACHE = 1024;
+const MAX_SMALL_CACHE = 64;
+
+const DIR_TREE_CACHE = new Map();
+const CODEX_LOCKS_CACHE = new Map();
+const ORCA_HANG_CACHE = new Map();
+const MAGPIE_PLUGINS_CACHE = new Map();
+const WORKSPACE_REPO_CACHE = new Map();
+const WORKSPACE_SETTINGS_CACHE = new Map();
+
+function setBounded(map, key, value, maxEntries) {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
+function statOrNull(targetPath) {
+  try {
+    return fs.statSync(targetPath);
+  } catch {
+    return null;
+  }
+}
+
+function readTailTextBounded(filePath, fileSize, maxTailBytes) {
+  const bytesToRead = Math.min(fileSize, maxTailBytes);
+  const offset = Math.max(0, fileSize - bytesToRead);
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(bytesToRead);
+    const read = fs.readSync(fd, buf, 0, bytesToRead, offset);
+    return buf.subarray(0, read).toString('utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function readHeadAndTailBounded(filePath, fileSize, chunkBytes) {
+  if (fileSize <= chunkBytes * 2) {
+    return fs.readFileSync(filePath, 'utf8');
+  }
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const headBuf = Buffer.allocUnsafe(chunkBytes);
+    const tailBuf = Buffer.allocUnsafe(chunkBytes);
+    const headRead = fs.readSync(fd, headBuf, 0, chunkBytes, 0);
+    const tailRead = fs.readSync(fd, tailBuf, 0, chunkBytes, fileSize - chunkBytes);
+    return `${headBuf.subarray(0, headRead).toString('utf8')}\n${tailBuf.subarray(0, tailRead).toString('utf8')}`;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 export const ANTIGRAVITY_CACHE_SUBDIRS = Object.freeze([
   'Cache',
@@ -29,44 +92,92 @@ export function resolveAntigravityUserDataDir(homeDir = os.homedir(), platform =
 }
 
 function fileSizeMb(filePath) {
-  if (!fs.existsSync(filePath)) return 0;
-  try {
-    return round1(fs.statSync(filePath).size / MIB);
-  } catch {
-    return 0;
+  const st = statOrNull(filePath);
+  return st && st.isFile() ? round1(st.size / MIB) : 0;
+}
+
+function isDirTreeCacheValid(cached, nowMs) {
+  if (nowMs - cached.cachedAtMs > DIR_CACHE_TTL_MS) return false;
+  for (let i = 0; i < cached.dirMtimes.length; i += 1) {
+    const [dirPath, mtimeMs] = cached.dirMtimes[i];
+    const st = statOrNull(dirPath);
+    if (!st || !st.isDirectory() || st.mtimeMs !== mtimeMs) {
+      return false;
+    }
   }
+  if (cached.sampleFile) {
+    const sf = statOrNull(cached.sampleFile.path);
+    if (!sf || sf.mtimeMs !== cached.sampleFile.mtimeMs || sf.size !== cached.sampleFile.size) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function scanDirStats(rootDir, maxDepth = MAX_DIR_DEPTH, maxEntries = MAX_ENTRIES_PER_DIR) {
+  const resolvedRoot = path.resolve(rootDir);
+  const rootStat = statOrNull(resolvedRoot);
+  if (!rootStat || !rootStat.isDirectory()) {
+    return { files: 0, sizeMb: 0, truncated: false };
+  }
+
+  const cacheKey = `${resolvedRoot}\0${maxDepth}\0${maxEntries}`;
+  const nowMs = Date.now();
+  const cached = DIR_TREE_CACHE.get(cacheKey);
+  if (cached && isDirTreeCacheValid(cached, nowMs)) {
+    return cached.result;
+  }
+
   let files = 0;
   let bytes = 0;
   let visited = 0;
   let truncated = false;
-  const stack = [{ dir: rootDir, depth: 0 }];
+  let sampleFile = null;
+  const dirMtimes = [[resolvedRoot, rootStat.mtimeMs]];
+  const stack = [{ dir: resolvedRoot, depth: 0, isRoot: true }];
 
   while (stack.length > 0) {
-    const { dir, depth } = stack.pop();
+    const { dir, depth, isRoot } = stack.pop();
+    if (!isRoot && dirMtimes.length < 64) {
+      const dst = statOrNull(dir);
+      if (!dst) continue;
+      dirMtimes.push([dir, dst.mtimeMs]);
+    }
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch {
       continue;
     }
-    for (const entry of entries) {
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
       visited += 1;
       if (visited > maxEntries) {
         truncated = true;
-        return { files, sizeMb: round1(bytes / MIB), truncated };
+        const res = { files, sizeMb: round1(bytes / MIB), truncated };
+        if (dirMtimes.length <= 64) {
+          setBounded(
+            DIR_TREE_CACHE,
+            cacheKey,
+            { cachedAtMs: nowMs, dirMtimes, sampleFile, result: res },
+            MAX_DIR_TREE_CACHE
+          );
+        }
+        return res;
       }
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         if (depth < maxDepth) {
-          stack.push({ dir: full, depth: depth + 1 });
+          stack.push({ dir: full, depth: depth + 1, isRoot: false });
         }
       } else if (entry.isFile()) {
         files += 1;
         try {
-          bytes += fs.statSync(full).size;
+          const st = fs.statSync(full);
+          bytes += st.size;
+          if (!sampleFile || st.size > sampleFile.size) {
+            sampleFile = { path: full, mtimeMs: st.mtimeMs, size: st.size };
+          }
         } catch {
           // transient file
         }
@@ -74,12 +185,22 @@ function scanDirStats(rootDir, maxDepth = MAX_DIR_DEPTH, maxEntries = MAX_ENTRIE
     }
   }
 
-  return { files, sizeMb: round1(bytes / MIB), truncated };
+  const result = { files, sizeMb: round1(bytes / MIB), truncated };
+  if (dirMtimes.length <= 64) {
+    setBounded(
+      DIR_TREE_CACHE,
+      cacheKey,
+      { cachedAtMs: nowMs, dirMtimes, sampleFile, result },
+      MAX_DIR_TREE_CACHE
+    );
+  }
+  return result;
 }
 
 export function collectCodexTelemetry(homeDir = os.homedir()) {
   const codexDir = path.join(homeDir, '.codex');
-  if (!fs.existsSync(codexDir)) {
+  const codexStat = statOrNull(codexDir);
+  if (!codexStat || !codexStat.isDirectory()) {
     return {
       installed: false,
       threadHistoryMb: 0,
@@ -90,12 +211,24 @@ export function collectCodexTelemetry(homeDir = os.homedir()) {
   }
 
   let activeWriterLocks = 0;
-  const locksDir = path.join(codexDir, 'thread-writer-locks');
-  if (fs.existsSync(locksDir)) {
-    try {
-      activeWriterLocks = fs.readdirSync(locksDir).length;
-    } catch {
-      activeWriterLocks = 0;
+  const locksDir = path.resolve(codexDir, 'thread-writer-locks');
+  const locksStat = statOrNull(locksDir);
+  if (locksStat && locksStat.isDirectory()) {
+    const cachedLocks = CODEX_LOCKS_CACHE.get(locksDir);
+    if (cachedLocks && cachedLocks.mtimeMs === locksStat.mtimeMs) {
+      activeWriterLocks = cachedLocks.count;
+    } else {
+      try {
+        activeWriterLocks = fs.readdirSync(locksDir).length;
+        setBounded(
+          CODEX_LOCKS_CACHE,
+          locksDir,
+          { mtimeMs: locksStat.mtimeMs, count: activeWriterLocks },
+          MAX_SMALL_CACHE
+        );
+      } catch {
+        activeWriterLocks = 0;
+      }
     }
   }
 
@@ -108,32 +241,72 @@ export function collectCodexTelemetry(homeDir = os.homedir()) {
   };
 }
 
+const DURATION_MS_RE = /"durationMs"\s*:\s*([0-9]+(?:\.[0-9]+)?)/g;
+
 export function collectOrcaTelemetry(homeDir = os.homedir()) {
   const orcaDir = path.join(homeDir, 'AppData', 'Roaming', 'Orca');
-  const hangPath = path.join(orcaDir, 'main-thread-hang.json');
-  if (!fs.existsSync(hangPath)) {
+  const hangPath = path.resolve(orcaDir, 'main-thread-hang.json');
+  const hangStat = statOrNull(hangPath);
+  if (!hangStat || !hangStat.isFile()) {
     return {
       installed: fs.existsSync(orcaDir),
       stallCount: 0,
       maxStallMs: 0,
     };
   }
+
+  const cached = ORCA_HANG_CACHE.get(hangPath);
+  if (cached && cached.mtimeMs === hangStat.mtimeMs && cached.size === hangStat.size) {
+    return cached.result;
+  }
+
+  let result;
   try {
-    const parsed = JSON.parse(fs.readFileSync(hangPath, 'utf8'));
-    const obs = Array.isArray(parsed?.observations) ? parsed.observations : [];
-    const maxStallMs = obs.reduce((max, item) => Math.max(max, Number(item?.durationMs) || 0), 0);
-    return {
-      installed: true,
-      stallCount: obs.length,
-      maxStallMs,
-    };
+    if (hangStat.size <= ORCA_FULL_PARSE_LIMIT_BYTES) {
+      const parsed = JSON.parse(fs.readFileSync(hangPath, 'utf8'));
+      const obs = Array.isArray(parsed?.observations) ? parsed.observations : [];
+      let maxStallMs = 0;
+      for (let i = 0; i < obs.length; i += 1) {
+        const dur = Number(obs[i]?.durationMs) || 0;
+        if (dur > maxStallMs) maxStallMs = dur;
+      }
+      result = {
+        installed: true,
+        stallCount: obs.length,
+        maxStallMs,
+      };
+    } else {
+      const tailText = readTailTextBounded(hangPath, hangStat.size, ORCA_TAIL_READ_BYTES);
+      let stallCount = 0;
+      let maxStallMs = 0;
+      DURATION_MS_RE.lastIndex = 0;
+      let m;
+      while ((m = DURATION_MS_RE.exec(tailText)) !== null) {
+        stallCount += 1;
+        const dur = Number(m[1]) || 0;
+        if (dur > maxStallMs) maxStallMs = dur;
+      }
+      result = {
+        installed: true,
+        stallCount,
+        maxStallMs,
+      };
+    }
   } catch {
-    return {
+    result = {
       installed: true,
       stallCount: 0,
       maxStallMs: 0,
     };
   }
+
+  setBounded(
+    ORCA_HANG_CACHE,
+    hangPath,
+    { mtimeMs: hangStat.mtimeMs, size: hangStat.size, result },
+    MAX_SMALL_CACHE
+  );
+  return result;
 }
 
 const MAGPIE_PRESET_RE = /^(?:\uFEFF)?preset[ \t]*:[ \t]*(['"]?)([a-zA-Z0-9_-]+)\1(?=[ \t]*(?:#.*)?(?:\r?$))/m;
@@ -224,7 +397,8 @@ export function parseJsoncObject(raw) {
 
 export function collectMagpieTelemetry(homeDir = os.homedir()) {
   const magpieDir = path.join(homeDir, '.config', 'magpie');
-  if (!fs.existsSync(magpieDir)) {
+  const dirStat = statOrNull(magpieDir);
+  if (!dirStat || !dirStat.isDirectory()) {
     return {
       installed: false,
       usageJsonlMb: 0,
@@ -234,14 +408,26 @@ export function collectMagpieTelemetry(homeDir = os.homedir()) {
 
   const usageJsonlMb = fileSizeMb(path.join(magpieDir, 'usage.jsonl'));
   let preset = null;
-  const pluginsYml = path.join(magpieDir, 'plugins.yml');
-  if (fs.existsSync(pluginsYml)) {
-    try {
-      const content = fs.readFileSync(pluginsYml, 'utf8');
-      const match = MAGPIE_PRESET_RE.exec(content);
-      if (match) preset = match[2];
-    } catch {
-      preset = null;
+  const pluginsYml = path.resolve(magpieDir, 'plugins.yml');
+  const pluginsStat = statOrNull(pluginsYml);
+  if (pluginsStat && pluginsStat.isFile()) {
+    const cached = MAGPIE_PLUGINS_CACHE.get(pluginsYml);
+    if (cached && cached.mtimeMs === pluginsStat.mtimeMs && cached.size === pluginsStat.size) {
+      preset = cached.preset;
+    } else {
+      try {
+        const content = readHeadAndTailBounded(pluginsYml, pluginsStat.size, MAGPIE_YML_BOUNDED_BYTES);
+        const match = MAGPIE_PRESET_RE.exec(content);
+        preset = match ? match[2] : null;
+      } catch {
+        preset = null;
+      }
+      setBounded(
+        MAGPIE_PLUGINS_CACHE,
+        pluginsYml,
+        { mtimeMs: pluginsStat.mtimeMs, size: pluginsStat.size, preset },
+        MAX_SMALL_CACHE
+      );
     }
   }
 
@@ -254,7 +440,8 @@ export function collectMagpieTelemetry(homeDir = os.homedir()) {
 
 export function collectBrainTelemetry(homeDir = os.homedir()) {
   const brainDir = path.join(homeDir, '.gemini', 'antigravity', 'brain');
-  if (!fs.existsSync(brainDir)) {
+  const brainStat = statOrNull(brainDir);
+  if (!brainStat || !brainStat.isDirectory()) {
     return {
       installed: false,
       conversationCount: 0,
@@ -270,10 +457,12 @@ export function collectBrainTelemetry(homeDir = os.homedir()) {
   const transcripts = [];
 
   try {
-    const dirs = fs.readdirSync(brainDir, { withFileTypes: true }).filter((d) => d.isDirectory());
-    conversationCount = dirs.length;
+    const entries = fs.readdirSync(brainDir, { withFileTypes: true });
+    for (let i = 0; i < entries.length; i += 1) {
+      const d = entries[i];
+      if (!d.isDirectory()) continue;
+      conversationCount += 1;
 
-    for (const d of dirs) {
       const convDir = path.join(brainDir, d.name);
       const stats = scanDirStats(convDir, MAX_DIR_DEPTH, MAX_ENTRIES_PER_DIR);
       if (!largestConversation || stats.sizeMb > largestConversation.sizeMb) {
@@ -281,22 +470,18 @@ export function collectBrainTelemetry(homeDir = os.homedir()) {
       }
 
       const transcriptPath = path.join(convDir, '.system_generated', 'logs', 'transcript.jsonl');
-      if (fs.existsSync(transcriptPath)) {
-        try {
-          const st = fs.statSync(transcriptPath);
-          const item = {
-            id: d.name,
-            bytes: st.size,
-            sizeMb: round1(st.size / MIB),
-            mtimeMs: st.mtimeMs,
-            mtimeIso: new Date(st.mtimeMs).toISOString(),
-          };
-          transcripts.push(item);
-          if (!largestTranscript || item.bytes > largestTranscript.bytes) {
-            largestTranscript = { id: item.id, sizeMb: item.sizeMb, bytes: item.bytes };
-          }
-        } catch {
-          // ignore transient transcript file
+      const st = statOrNull(transcriptPath);
+      if (st && st.isFile()) {
+        const item = {
+          id: d.name,
+          bytes: st.size,
+          sizeMb: round1(st.size / MIB),
+          mtimeMs: st.mtimeMs,
+          mtimeIso: new Date(st.mtimeMs).toISOString(),
+        };
+        transcripts.push(item);
+        if (!largestTranscript || item.bytes > largestTranscript.bytes) {
+          largestTranscript = { id: item.id, sizeMb: item.sizeMb, bytes: item.bytes };
         }
       }
     }
@@ -327,72 +512,116 @@ export function collectBrainTelemetry(homeDir = os.homedir()) {
   };
 }
 
-function inspectWorkspaceDir(dir, homeDir) {
-  const settingsPath = path.join(dir, '.vscode', 'settings.json');
-  const displayPath = sanitizePath(settingsPath, homeDir);
-  let isParentWithoutGit = false;
-  const childRepos = [];
-
-  try {
-    if (fs.existsSync(dir) && !fs.existsSync(path.join(dir, '.git'))) {
-      const entries = fs.readdirSync(dir, { withFileTypes: true });
-      for (const entry of entries) {
-        if (entry.isDirectory() && fs.existsSync(path.join(dir, entry.name, '.git'))) {
-          childRepos.push(entry.name);
-        }
-      }
-      isParentWithoutGit = childRepos.length >= 1;
-    }
-  } catch {
-    isParentWithoutGit = false;
+function inspectWorkspaceRepoStructure(dir) {
+  const resolvedDir = path.resolve(dir);
+  const dirStat = statOrNull(resolvedDir);
+  if (!dirStat || !dirStat.isDirectory() || fs.existsSync(path.join(resolvedDir, '.git'))) {
+    return { isParentWithoutGit: false, childRepos: [] };
   }
 
-  if (!fs.existsSync(settingsPath)) {
+  const nowMs = Date.now();
+  const cached = WORKSPACE_REPO_CACHE.get(resolvedDir);
+  if (
+    cached &&
+    cached.mtimeMs === dirStat.mtimeMs &&
+    nowMs - cached.cachedAtMs < WORKSPACE_CHILD_TTL_MS
+  ) {
+    return cached.result;
+  }
+
+  const childRepos = [];
+  try {
+    const entries = fs.readdirSync(resolvedDir, { withFileTypes: true });
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      if (entry.isDirectory() && fs.existsSync(path.join(resolvedDir, entry.name, '.git'))) {
+        childRepos.push(entry.name);
+      }
+    }
+  } catch {
+    return { isParentWithoutGit: false, childRepos: [] };
+  }
+
+  const result = {
+    isParentWithoutGit: childRepos.length >= 1,
+    childRepos: childRepos.slice(0, 5),
+  };
+  setBounded(
+    WORKSPACE_REPO_CACHE,
+    resolvedDir,
+    { mtimeMs: dirStat.mtimeMs, cachedAtMs: nowMs, result },
+    MAX_SMALL_CACHE
+  );
+  return result;
+}
+
+function inspectWorkspaceDir(dir, homeDir) {
+  const settingsPath = path.resolve(dir, '.vscode', 'settings.json');
+  const displayPath = sanitizePath(settingsPath, homeDir);
+  const { isParentWithoutGit, childRepos } = inspectWorkspaceRepoStructure(dir);
+
+  const settingsStat = statOrNull(settingsPath);
+  if (!settingsStat || !settingsStat.isFile()) {
     return {
       path: displayPath,
       exists: false,
       configured: false,
       watcherRules: 0,
       isParentWithoutGit,
-      childRepos: childRepos.slice(0, 5),
+      childRepos,
     };
   }
 
-  try {
-    const parsed = parseJsoncObject(fs.readFileSync(settingsPath, 'utf8'));
-    if (!parsed.ok) {
-      return {
-        path: displayPath,
-        exists: true,
-        configured: false,
-        watcherRules: 0,
-        isParentWithoutGit,
-        childRepos: childRepos.slice(0, 5),
-      };
-    }
-    const cfg = parsed.value;
-    const w = cfg?.['files.watcherExclude'] || {};
-    const configured = Boolean(
-      w['**/node_modules/**'] && w['**/.git/objects/**'] && cfg?.['workbench.reduceMotion'] === 'on'
-    );
+  const cachedSettings = WORKSPACE_SETTINGS_CACHE.get(settingsPath);
+  if (
+    cachedSettings &&
+    cachedSettings.mtimeMs === settingsStat.mtimeMs &&
+    cachedSettings.size === settingsStat.size
+  ) {
     return {
       path: displayPath,
       exists: true,
-      configured,
-      watcherRules: Object.keys(w).length,
+      configured: cachedSettings.configured,
+      watcherRules: cachedSettings.watcherRules,
       isParentWithoutGit,
-      childRepos: childRepos.slice(0, 5),
-    };
-  } catch {
-    return {
-      path: displayPath,
-      exists: true,
-      configured: false,
-      watcherRules: 0,
-      isParentWithoutGit,
-      childRepos: childRepos.slice(0, 5),
+      childRepos,
     };
   }
+
+  let configured = false;
+  let watcherRules = 0;
+  try {
+    if (settingsStat.size <= MAX_SETTINGS_PARSE_BYTES) {
+      const parsed = parseJsoncObject(fs.readFileSync(settingsPath, 'utf8'));
+      if (parsed.ok) {
+        const cfg = parsed.value;
+        const w = cfg?.['files.watcherExclude'] || {};
+        configured = Boolean(
+          w['**/node_modules/**'] && w['**/.git/objects/**'] && cfg?.['workbench.reduceMotion'] === 'on'
+        );
+        watcherRules = Object.keys(w).length;
+      }
+    }
+  } catch {
+    configured = false;
+    watcherRules = 0;
+  }
+
+  setBounded(
+    WORKSPACE_SETTINGS_CACHE,
+    settingsPath,
+    { mtimeMs: settingsStat.mtimeMs, size: settingsStat.size, configured, watcherRules },
+    MAX_SMALL_CACHE
+  );
+
+  return {
+    path: displayPath,
+    exists: true,
+    configured,
+    watcherRules,
+    isParentWithoutGit,
+    childRepos,
+  };
 }
 
 export function collectAntigravityCacheTelemetry(
@@ -401,7 +630,8 @@ export function collectAntigravityCacheTelemetry(
 ) {
   const baseDir = path.resolve(userDataDir || resolveAntigravityUserDataDir(homeDir, platform));
   const displayBase = sanitizePath(baseDir, homeDir);
-  if (!fs.existsSync(baseDir)) {
+  const baseStat = statOrNull(baseDir);
+  if (!baseStat || !baseStat.isDirectory()) {
     return {
       installed: false,
       userDataDir: displayBase,
@@ -418,9 +648,11 @@ export function collectAntigravityCacheTelemetry(
   let totalMb = 0;
   let totalFiles = 0;
 
-  for (const name of ANTIGRAVITY_CACHE_SUBDIRS) {
+  for (let i = 0; i < ANTIGRAVITY_CACHE_SUBDIRS.length; i += 1) {
+    const name = ANTIGRAVITY_CACHE_SUBDIRS[i];
     const dirPath = path.join(baseDir, name);
-    if (!fs.existsSync(dirPath)) continue;
+    const stDir = statOrNull(dirPath);
+    if (!stDir || !stDir.isDirectory()) continue;
     const st = scanDirStats(dirPath, 4, 10_000);
     breakdown[name] = { files: st.files, sizeMb: st.sizeMb, truncated: st.truncated };
     totalMb = round1(totalMb + st.sizeMb);
@@ -431,14 +663,18 @@ export function collectAntigravityCacheTelemetry(
   let partitionCacheMb = 0;
   let partitionCacheFiles = 0;
   const partitionsDir = path.join(baseDir, 'Partitions');
-  if (fs.existsSync(partitionsDir)) {
+  const partitionsStat = statOrNull(partitionsDir);
+  if (partitionsStat && partitionsStat.isDirectory()) {
     try {
-      const partitions = fs.readdirSync(partitionsDir, { withFileTypes: true }).filter((d) => d.isDirectory());
-      partitionCount = partitions.length;
-      for (const part of partitions) {
-        for (const name of ANTIGRAVITY_CACHE_SUBDIRS) {
-          const partCacheDir = path.join(partitionsDir, part.name, name);
-          if (!fs.existsSync(partCacheDir)) continue;
+      const partEntries = fs.readdirSync(partitionsDir, { withFileTypes: true });
+      for (let i = 0; i < partEntries.length; i += 1) {
+        const part = partEntries[i];
+        if (!part.isDirectory()) continue;
+        partitionCount += 1;
+        for (let j = 0; j < ANTIGRAVITY_CACHE_SUBDIRS.length; j += 1) {
+          const partCacheDir = path.join(partitionsDir, part.name, ANTIGRAVITY_CACHE_SUBDIRS[j]);
+          const partStat = statOrNull(partCacheDir);
+          if (!partStat || !partStat.isDirectory()) continue;
           const st = scanDirStats(partCacheDir, 4, 10_000);
           partitionCacheMb = round1(partitionCacheMb + st.sizeMb);
           partitionCacheFiles += st.files;

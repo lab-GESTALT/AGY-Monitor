@@ -150,8 +150,20 @@ export function createTrajectoryCacheStore({
   const hotLru = new Map();
   const dirtyUpserts = new Set();
   const dirtyRemovals = new Set();
+  let cachedEntriesList = null;
+  let nextStepsVersion = 1;
   let loadedOnce = false;
   let lastWalSyncCheckMs = 0;
+
+  function invalidateEntriesCache() {
+    cachedEntriesList = null;
+  }
+
+  function assignStepsVersion(entry, inheritedVersion = 0) {
+    if (!entry || typeof entry !== 'object') return;
+    const ver = inheritedVersion > 0 ? inheritedVersion : nextStepsVersion++;
+    tcsDefineHiddenProp(entry, '_stepsContentVersion', ver);
+  }
 
   const state = {
     needsSave: false,
@@ -221,7 +233,7 @@ export function createTrajectoryCacheStore({
 
   function evictOverflowHotSessions() {
     if (!useSqlite || hotLru.size <= maxHotSessions) return;
-    for (const candidateLower of Array.from(hotLru.keys())) {
+    for (const candidateLower of hotLru.keys()) {
       if (hotLru.size <= maxHotSessions) break;
       dehydrateSingleSessionToCold(candidateLower);
     }
@@ -230,11 +242,14 @@ export function createTrajectoryCacheStore({
   function rebuildLowerIndexFromCacheObj(markCold = false) {
     byLower.clear();
     hotLru.clear();
+    invalidateEntriesCache();
     for (const key of Object.keys(cacheObj)) {
       const lower = key.toLowerCase();
       byLower.set(lower, key);
+      const entry = cacheObj[key];
+      assignStepsVersion(entry);
       if (markCold) {
-        finalizeColdEntryInPlace(cacheObj[key]);
+        finalizeColdEntryInPlace(entry);
       }
     }
   }
@@ -257,8 +272,10 @@ export function createTrajectoryCacheStore({
     const hydrated = hydrateTrajectoryCacheObject(loaded);
     cacheObj = hydrated.cacheObj;
     loadedOnce = true;
+    invalidateEntriesCache();
     for (const key of Object.keys(cacheObj)) {
       byLower.set(key.toLowerCase(), key);
+      assignStepsVersion(cacheObj[key]);
     }
     if (hydrated.migrated) {
       state.needsSave = true;
@@ -296,6 +313,7 @@ export function createTrajectoryCacheStore({
         byLower.set(canon.toLowerCase(), canon);
         touchHotSession(canon.toLowerCase());
       }
+      invalidateEntriesCache();
       return true;
     }
     if (Array.isArray(res.updatedEntries)) {
@@ -306,10 +324,12 @@ export function createTrajectoryCacheStore({
           delete cacheObj[prevCanon];
         }
         finalizeColdEntryInPlace(entry);
+        assignStepsVersion(entry);
         cacheObj[cascadeId] = entry;
         byLower.set(lowerId, cascadeId);
         hotLru.delete(lowerId);
       }
+      invalidateEntriesCache();
       return true;
     }
     return false;
@@ -499,6 +519,7 @@ export function createTrajectoryCacheStore({
     cancelFlushTimer();
     loadedOnce = true;
     cacheObj = retainedEntries;
+    invalidateEntriesCache();
     byLower.clear();
     for (const key of Object.keys(cacheObj)) {
       const lower = key.toLowerCase();
@@ -576,12 +597,16 @@ export function createTrajectoryCacheStore({
     listCachedTrajectoryEntries() {
       ensureLoaded();
       syncExternalIfDue();
-      return Object.entries(cacheObj);
+      if (!cachedEntriesList) {
+        cachedEntriesList = Object.entries(cacheObj);
+      }
+      return cachedEntriesList.slice();
     },
     setCachedTrajectory(cascadeId, entry) {
       ensureLoaded();
       const lower = String(cascadeId || '').toLowerCase();
       const prevCanon = lower ? byLower.get(lower) : undefined;
+      const prevEntry = prevCanon ? cacheObj[prevCanon] : cacheObj[cascadeId];
       if (
         prevCanon &&
         prevCanon !== cascadeId &&
@@ -592,7 +617,14 @@ export function createTrajectoryCacheStore({
       if (entry && typeof entry === 'object') {
         const isStillCold = Boolean(entry.steps?._isColdSlimSteps === true);
         tcsDefineHiddenProp(entry, '_coldSteps', isStillCold);
-        tcsAttachEntryStepFlags(entry, entry._stepFlags || null);
+        const sameStepsRef = Boolean(prevEntry && entry.steps === prevEntry.steps);
+        const reusedFlags =
+          entry._stepFlags || (sameStepsRef && prevEntry._stepFlags ? prevEntry._stepFlags : null);
+        tcsAttachEntryStepFlags(entry, reusedFlags);
+        assignStepsVersion(
+          entry,
+          sameStepsRef && prevEntry._stepsContentVersion ? prevEntry._stepsContentVersion : 0
+        );
         if (useSqlite && lower) {
           dirtyRemovals.delete(lower);
           dirtyUpserts.add(lower);
@@ -605,6 +637,7 @@ export function createTrajectoryCacheStore({
       if (lower) {
         byLower.set(lower, String(cascadeId));
       }
+      invalidateEntriesCache();
     },
     removeCachedTrajectory(cascadeId) {
       ensureLoaded();
@@ -622,6 +655,7 @@ export function createTrajectoryCacheStore({
           dirtyRemovals.add(lower);
         }
       }
+      invalidateEntriesCache();
     },
     hasPendingTrajectoryCacheSave() {
       return Boolean(loadedOnce && state.needsSave);

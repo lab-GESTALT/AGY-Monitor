@@ -41,31 +41,52 @@ export function writeTrajectoryCacheFile(filePath, data) {
   const bytes = previous ? readReusableBytes(filePath, previous.file, previous.digest) : null;
   const ranges = new WeakMap();
   const parts = [];
+  let pendingStr = '{';
   let position = 0;
-  function append(part) {
-    const buffer = typeof part === 'string' ? Buffer.from(part) : part;
-    parts.push(buffer);
-    position += buffer.length;
+
+  function flushString() {
+    if (!pendingStr) return;
+    const buf = Buffer.from(pendingStr);
+    parts.push(buf);
+    position += buf.length;
+    pendingStr = '';
   }
 
-  append('{');
+  function appendBuffer(buf) {
+    flushString();
+    parts.push(buf);
+    position += buf.length;
+  }
+
   let separator = '';
   for (const [id, entry] of Object.entries(data)) {
     const { steps, ...metadata } = entry;
     const header = JSON.stringify(metadata);
-    append(`${separator}${JSON.stringify(id)}:${header.slice(0, -1)}${header === '{}' ? '' : ','}"steps":`);
+    pendingStr += `${separator}${JSON.stringify(id)}:${header.slice(0, -1)}${header === '{}' ? '' : ','}"steps":`;
     const range = bytes && previous.ranges.get(steps);
-    const start = position;
-    append(range ? bytes.subarray(range.start, range.end) : JSON.stringify(steps));
-    ranges.set(steps, { start, end: position });
-    append('}');
+    if (range) {
+      flushString();
+      const start = position;
+      appendBuffer(bytes.subarray(range.start, range.end));
+      ranges.set(steps, { start, end: position });
+    } else {
+      if (pendingStr.length >= 4096) flushString();
+      const prefixBytes = Buffer.byteLength(pendingStr);
+      const stepsJson = JSON.stringify(steps);
+      const start = position + prefixBytes;
+      pendingStr += stepsJson;
+      ranges.set(steps, { start, end: start + Buffer.byteLength(stepsJson) });
+      if (pendingStr.length >= 8192) flushString();
+    }
+    pendingStr += '}';
     separator = ',';
   }
-  append('}');
+  pendingStr += '}';
+  flushString();
 
   const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
   const hasher = createHash('sha256');
-  for (const part of parts) hasher.update(part);
+  for (let i = 0; i < parts.length; i++) hasher.update(parts[i]);
   const digest = hasher.digest();
   let renamed = false;
   try {
@@ -73,10 +94,17 @@ export function writeTrajectoryCacheFile(filePath, data) {
     try {
       // 按块写入，避免再复制一份完整缓存到连续缓冲区。
       const batchSize = 256;
-      for (let i = 0; i < parts.length; i += batchSize) {
-        const batch = parts.slice(i, i + batchSize);
-        const length = batch.reduce((sum, part) => sum + part.length, 0);
-        if (writevSync(fd, batch) !== length) throw new Error('Incomplete cache write');
+      if (parts.length <= batchSize) {
+        let length = 0;
+        for (let i = 0; i < parts.length; i++) length += parts[i].length;
+        if (writevSync(fd, parts) !== length) throw new Error('Incomplete cache write');
+      } else {
+        for (let i = 0; i < parts.length; i += batchSize) {
+          const batch = parts.slice(i, i + batchSize);
+          let length = 0;
+          for (let j = 0; j < batch.length; j++) length += batch[j].length;
+          if (writevSync(fd, batch) !== length) throw new Error('Incomplete cache write');
+        }
       }
     } finally {
       closeSync(fd);

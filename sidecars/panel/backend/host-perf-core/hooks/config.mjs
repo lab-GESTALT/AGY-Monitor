@@ -2,6 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const CONFIG_FILENAME = 'config.json';
+const MAX_CONFIG_CACHE_ENTRIES = 32;
+const STAT_OPTS = { bigint: true, throwIfNoEntry: false };
+const configCache = new Map();
 
 export const DEFAULT_GUARD_CONFIG = Object.freeze({
   sessionLowRamGb: 4.5,
@@ -132,6 +135,42 @@ export function loadGuardConfig(customDeps = {}) {
     const configPath = resolveConfigPath(env, customDeps.dataDir || null);
     if (!configPath) return DEFAULT_GUARD_CONFIG;
 
+    const useNativeFs = !customDeps.readFileSync && !customDeps.statSync;
+    if (useNativeFs) {
+      const resolved = path.resolve(configPath);
+      const st = fs.statSync(resolved, STAT_OPTS);
+      if (!st) {
+        configCache.delete(resolved);
+        return DEFAULT_GUARD_CONFIG;
+      }
+      const cached = configCache.get(resolved);
+      if (
+        cached &&
+        cached.mtimeNs === st.mtimeNs &&
+        cached.ctimeNs === st.ctimeNs &&
+        cached.size === st.size &&
+        cached.ino === st.ino
+      ) {
+        return cached.config;
+      }
+      const raw = fs.readFileSync(resolved, 'utf8');
+      const parsed = JSON.parse(String(raw).replace(/^\uFEFF/, ''));
+      const normalized = normalizeGuardConfig(parsed);
+      if (configCache.has(resolved)) {
+        configCache.delete(resolved);
+      } else if (configCache.size >= MAX_CONFIG_CACHE_ENTRIES) {
+        configCache.delete(configCache.keys().next().value);
+      }
+      configCache.set(resolved, {
+        mtimeNs: st.mtimeNs,
+        ctimeNs: st.ctimeNs,
+        size: st.size,
+        ino: st.ino,
+        config: normalized,
+      });
+      return normalized;
+    }
+
     const readFileSync = customDeps.readFileSync || fs.readFileSync;
     const raw = readFileSync(configPath, 'utf8');
     const parsed = JSON.parse(String(raw).replace(/^\uFEFF/, ''));
@@ -147,6 +186,8 @@ export function saveGuardConfig(patch, customDeps = {}) {
   if (!configPath) {
     throw new Error('Cannot resolve config.json path: dataDir / PLUGIN_DATA is unset.');
   }
+  const resolved = path.resolve(configPath);
+  configCache.delete(resolved);
 
   const mkdirSync = customDeps.mkdirSync || fs.mkdirSync;
   const writeFileSync = customDeps.writeFileSync || fs.writeFileSync;
@@ -159,6 +200,7 @@ export function saveGuardConfig(patch, customDeps = {}) {
     if (existsSync(configPath)) {
       rmSync(configPath, { force: true });
     }
+    configCache.delete(resolved);
     return { ok: true, reset: true, configPath, config: DEFAULT_GUARD_CONFIG };
   }
 
@@ -191,5 +233,6 @@ export function saveGuardConfig(patch, customDeps = {}) {
   } else {
     writeFileSync(configPath, serialized, 'utf8');
   }
+  configCache.delete(resolved);
   return { ok: true, reset: false, configPath, config: normalized };
 }

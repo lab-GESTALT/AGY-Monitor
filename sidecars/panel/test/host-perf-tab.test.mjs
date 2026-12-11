@@ -6,10 +6,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { createMockDom } from './mock-dom.mjs';
+import { EventEmitter } from 'node:events';
 import {
   buildHandoffSummary,
   createHostPerfController,
+  createHostPerfWorkerPool,
+  disposeHostPerfWorkerPool,
   resolveHostPerfDataDir,
+  runHostPerfWorkerTask,
   switchMagpiePresetEssentials,
 } from '../backend/host-perf-actions.mjs';
 import { dispatchBridgeApiRequest } from '../backend/api-actions.mjs';
@@ -256,8 +260,9 @@ test('HostPerfView tab wiring, i18n parity, emoji-free assets, and release pack 
   assert.ok(releaseFiles.includes('sidecars/panel/backend/host-perf-core/hooks/config.mjs'));
   assert.ok(releaseFiles.includes('sidecars/panel/backend/host-perf-core/monitor/host-collector.mjs'));
   assert.ok(releaseFiles.includes('sidecars/panel/backend/host-perf-core/remediate/fixer.mjs'));
-  assert.equal(DEFAULT_SETTINGS_SCHEMA.language, 'zh-CN');
-  assert.equal(normalizeLanguageSetting(''), 'zh-CN');
+  assert.equal(DEFAULT_SETTINGS_SCHEMA.language, 'auto');
+  assert.equal(normalizeLanguageSetting(''), 'auto');
+  assert.equal(normalizeLanguageSetting('unknown'), 'auto');
   assert.equal(normalizeLanguageSetting('en-US'), 'en-US');
   assert.equal(normalizeLanguageSetting('auto'), 'auto');
 
@@ -1820,5 +1825,311 @@ test('HostPerfView shows 0ms busy banner, keeps archive out of safe release, and
   });
   await flushMicrotasks();
   assert.equal(busyBannerEl.hasAttribute('hidden'), true);
+});
+
+test('persistent host perf worker pool multiplexes requests, terminates on idle, respawns on crash/timeout, and disposes cleanly', async (t) => {
+  const pool = createHostPerfWorkerPool({ idleTimeoutMs: 90 });
+  t.after(async () => {
+    await pool.dispose();
+    await disposeHostPerfWorkerPool();
+  });
+
+  // 1. Multiple sequential + concurrent tasks reuse a single persistent worker
+  const first = await pool.runTask({ task: 'ping' });
+  assert.deepEqual(first, { pong: true });
+  const batch = await Promise.all([
+    pool.runTask({ task: 'ping' }),
+    pool.runTask({ task: 'ping' }),
+    pool.runTask({ task: 'unknown-task-xyz' }).catch((err) => ({ errMsg: err.message })),
+  ]);
+  assert.deepEqual(batch[0], { pong: true });
+  assert.deepEqual(batch[1], { pong: true });
+  assert.match(batch[2].errMsg, /Unsupported host perf worker task/);
+  assert.equal(pool.getStats().spawnCount, 1);
+  assert.equal(pool.getStats().taskCount, 4);
+  assert.equal(pool.getStats().hasWorker, true);
+
+  // 2. Idle termination clears worker and next call transparently respawns
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(pool.getStats().hasWorker, false);
+  const afterIdle = await pool.runTask({ task: 'ping' });
+  assert.deepEqual(afterIdle, { pong: true });
+  assert.equal(pool.getStats().spawnCount, 2);
+
+  // 3. Default singleton pool ping + dispose
+  const singletonRes = await runHostPerfWorkerTask({ task: 'ping' });
+  assert.deepEqual(singletonRes, { pong: true });
+  await disposeHostPerfWorkerPool();
+
+  // 4. Timeout & unexpected crash automatically tear down and respawn on next call
+  let fakeWorkerCount = 0;
+  let unrefCount = 0;
+  let refCount = 0;
+  class FakeWorker extends EventEmitter {
+    constructor() {
+      super();
+      fakeWorkerCount += 1;
+      this.id = fakeWorkerCount;
+      this.terminated = false;
+    }
+    unref() {
+      unrefCount += 1;
+    }
+    ref() {
+      refCount += 1;
+    }
+    postMessage(msg) {
+      if (this.id === 1) {
+        // Never respond on worker #1 to trigger timeout
+        return;
+      }
+      if (this.id === 2 && msg.payload?.task === 'crash') {
+        queueMicrotask(() => this.emit('exit', 1));
+        return;
+      }
+      queueMicrotask(() => this.emit('message', { id: msg.id, ok: true, result: { workerId: this.id } }));
+    }
+    async terminate() {
+      this.terminated = true;
+    }
+  }
+
+  const resiliencePool = createHostPerfWorkerPool({
+    WorkerClass: FakeWorker,
+    idleTimeoutMs: 5000,
+  });
+  t.after(async () => {
+    await resiliencePool.dispose();
+  });
+
+  await assert.rejects(
+    resiliencePool.runTask({ task: 'hang' }, 30),
+    /timed out/
+  );
+  assert.equal(resiliencePool.getStats().hasWorker, false);
+
+  await assert.rejects(
+    resiliencePool.runTask({ task: 'crash' }, 200),
+    /exited with code 1/
+  );
+  assert.equal(resiliencePool.getStats().hasWorker, false);
+
+  const recovered = await resiliencePool.runTask({ task: 'ping' }, 200);
+  assert.deepEqual(recovered, { workerId: 3 });
+  assert.equal(resiliencePool.getStats().spawnCount, 3);
+  assert.ok(refCount >= 3);
+  assert.ok(unrefCount >= 3);
+
+  await resiliencePool.dispose();
+  assert.equal(resiliencePool.getStats().hasWorker, false);
+});
+
+test('getStatePayload caches report aggregation by ledger mtime+size and invalidates on append', () => {
+  const dir = makeTempDir();
+  try {
+    const fakeHome = path.join(dir, 'home-cache');
+    const dataDir = path.join(fakeHome, 'data');
+    const lockDir = path.join(fakeHome, 'locks');
+    const repoRoot = path.join(fakeHome, 'repo');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(lockDir, { recursive: true });
+    fs.mkdirSync(repoRoot, { recursive: true });
+
+    const snap = makeFakeSnapshot(9000);
+    fs.writeFileSync(
+      path.join(dataDir, 'host-snapshots.jsonl'),
+      `${JSON.stringify({ recordedAt: snap.capturedAt, snapshot: snap, analysis: { status: 'healthy' } })}\n`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dataDir, 'hook-overhead.jsonl'),
+      `${JSON.stringify({ ts: snap.capturedAt, event: 'PreToolUse', tool: 'read_file', decision: 'allow', outcome: 'allow', durationMs: 1.5 })}\n`,
+      'utf8'
+    );
+
+    const controller = createHostPerfController({
+      homeDir: fakeHome,
+      dataDir,
+      lockDir,
+      repoRoot,
+      collectHostSnapshot: () => makeFakeSnapshot(),
+      execFileSync: () => '[]',
+    });
+
+    const s1 = controller.getStatePayload({ window: 20 });
+    const s2 = controller.getStatePayload({ window: 20 });
+    assert.equal(s1.hooks.totalCalls, 1);
+    assert.equal(s2.report, s1.report, 'Unchanged ledger files must reuse cached report object');
+    assert.equal(s2.hooks, s1.hooks, 'Unchanged ledger files must reuse cached hook summary');
+    assert.equal(s2.analysis, s1.analysis, 'Unchanged ledger snapshot must reuse cached analysis');
+
+    fs.appendFileSync(
+      path.join(dataDir, 'hook-overhead.jsonl'),
+      `${JSON.stringify({ ts: new Date().toISOString(), event: 'PreToolUse', tool: 'run_command', decision: 'warn', outcome: 'allow', durationMs: 3.0 })}\n`,
+      'utf8'
+    );
+
+    const s3 = controller.getStatePayload({ window: 20 });
+    assert.notEqual(s3.report, s1.report, 'Appending hook ledger must invalidate cached report');
+    assert.equal(s3.hooks.totalCalls, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('HostPerfView structural memoization skips unchanged DOM rebuilds while preserving locale and busy/purge transitions', async (t) => {
+  const pendingActions = [];
+  let statePayload = {
+    snapshotSource: 'live',
+    snapshot: {
+      ...makeFakeSnapshot(8192),
+      capturedAt: new Date().toISOString(),
+    },
+    hooks: { totalCalls: 12, p50Ms: 1.1, p95Ms: 2.8, p99Ms: 3.4, byDecision: { allow: 11, warn: 1 } },
+    locks: {
+      active: [{ class: 'build', pid: 1234, host: 'antigravity', file: 'build.lock' }],
+      stale: [{ class: 'test', pid: 999999, host: 'manual', reason: 'dead-pid', file: 'test.lock' }],
+    },
+    report: {
+      window: { spanSec: 120 },
+      hookOverhead: {
+        sessionCurves: {
+          conversations: [
+            { conversationId: '11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa', latestTranscriptBytes: 2 * 1024 * 1024, transcriptKbPerTurn: 18.4, maxSubagentCount: 2 },
+          ],
+        },
+      },
+      topSpenders: {
+        byCpuDelta: [{ name: 'Antigravity', pid: 4444, deltaCpuSec: 12.5, deltaRamMb: 40, deltaIoMb: 8.2 }],
+      },
+    },
+    workers: {
+      antigravity: {
+        installed: true,
+        sqliteAvailable: true,
+        killedCount: 5,
+        killedDiskMb: 20,
+        staleIdleCount: 2,
+        staleIdleDiskMb: 4,
+        activeSubagents: 1,
+        swarmEventFiles: 0,
+        samples: [
+          { shortId: 'bbbbbbbb', kind: 'killed', agentName: 'research', diskMb: 4, steps: 12, ageHours: 8 },
+        ],
+      },
+      orca: { available: true, liveCount: 1, unreleasedCount: 1, releasedCount: 0 },
+    },
+    config: {
+      configPath: 'config.json',
+      config: { testConcurrency: 4, playwrightWorkers: 2, criticalLowRamGb: 3.5, checkCrossHostLocks: true },
+    },
+    analysis: {
+      status: 'warning',
+      findings: [
+        {
+          id: 'killed-orphan-subagents-bloat',
+          severity: 'warning',
+          evidence: { killedCount: 5, killedDiskMb: 20, staleIdleCount: 2, staleIdleDiskMb: 4 },
+        },
+      ],
+    },
+  };
+
+  const { document } = setupHostPerfDomEnv(t, {
+    fetchImpl: async (url, init = {}) => {
+      const sUrl = String(url);
+      if (sUrl.includes('/api/host-perf/snapshot')) {
+        return { ok: true, status: 200, json: async () => ({ cached: false, analysis: statePayload.analysis }) };
+      }
+      if (sUrl.includes('/api/host-perf/action')) {
+        const body = init?.body ? JSON.parse(init.body) : {};
+        return new Promise((resolve) => pendingActions.push({ body, resolve }));
+      }
+      return { ok: true, status: 200, json: async () => statePayload };
+    },
+  });
+
+  const { i18nStore, setI18nLanguage } = await import('../src/i18n/index.js');
+  const prevLang = i18nStore.getState().language;
+  const { uiStore } = await import('../src/store/uiStore.js');
+  const prevUiState = { ...uiStore.getState() };
+
+  setI18nLanguage('zh-CN');
+  uiStore.setState({ activeView: 'host_perf', monitorVisible: true }, { sync: true });
+
+  const { HostPerfView } = await import('../src/views/HostPerfView.js');
+  const view = HostPerfView();
+  t.after(() => {
+    view.destroy();
+    setI18nLanguage(prevLang);
+    uiStore.setState(prevUiState, { sync: true });
+  });
+  document.body.appendChild(view.el);
+  await flushMicrotasks();
+
+  const findingsStack = view.el.querySelector('.host-perf-detail-panel .host-perf-stack');
+  const maintBodies = view.el.querySelectorAll('.host-perf-maint-body');
+  const workersBody = maintBodies[0];
+  const locksBody = maintBodies[3];
+  const spendTbody = view.el.querySelector('.host-perf-table tbody');
+  const defenseGrid = view.el.querySelector('.host-perf-defense-grid');
+
+  const prevFindingCard = findingsStack.firstChild;
+  const prevWorkersChild = workersBody.firstChild;
+  const prevLocksChild = locksBody.firstChild;
+  const prevSpendRow = spendTbody.firstChild;
+  const prevDefenseItem = defenseGrid.firstChild;
+
+  // Instrument createElement after initial mount
+  let createdNodes = 0;
+  const origCreate = document.createElement.bind(document);
+  document.createElement = (tag) => {
+    createdNodes += 1;
+    return origCreate(tag);
+  };
+
+  // Unchanged refresh ticks must perform ZERO DOM rebuilds across all memoized sections
+  await view.refs.refreshStateOnly(false);
+  await view.refs.refreshStateOnly(false);
+  assert.equal(createdNodes, 0);
+  assert.equal(findingsStack.firstChild, prevFindingCard);
+  assert.equal(workersBody.firstChild, prevWorkersChild);
+  assert.equal(locksBody.firstChild, prevLocksChild);
+  assert.equal(spendTbody.firstChild, prevSpendRow);
+  assert.equal(defenseGrid.firstChild, prevDefenseItem);
+
+  // Locale switch must immediately re-render all memoized sections
+  setI18nLanguage('en-US');
+  await flushMicrotasks();
+  assert.ok(createdNodes > 0);
+  assert.notEqual(findingsStack.firstChild, prevFindingCard);
+  assert.notEqual(workersBody.firstChild, prevWorkersChild);
+  assert.notEqual(locksBody.firstChild, prevLocksChild);
+  assert.notEqual(spendTbody.firstChild, prevSpendRow);
+  assert.notEqual(defenseGrid.firstChild, prevDefenseItem);
+  assert.match(findingsStack.textContent, /killed subagent/);
+
+  setI18nLanguage('zh-CN');
+  await flushMicrotasks();
+  assert.match(findingsStack.textContent, /已终止子代理/);
+
+  // Busy transition must immediately re-render findings & worker action buttons as disabled
+  const quickBtn = view.el
+    .querySelectorAll('.host-perf-quick-bar button')
+    .find((b) => b.textContent === '一键安全释放');
+  quickBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(pendingActions.length, 1);
+  const inlineBtnsDuringBusy = findingsStack.querySelectorAll('button');
+  assert.ok(inlineBtnsDuringBusy.length > 0);
+  assert.equal(inlineBtnsDuringBusy.every((b) => b.hasAttribute('disabled')), true);
+
+  pendingActions.shift().resolve({
+    ok: true,
+    status: 200,
+    json: async () => ({ ok: true, kind: 'quick_release', statePatch: statePayload }),
+  });
+  await flushMicrotasks();
+  const inlineBtnsAfterBusy = findingsStack.querySelectorAll('button');
+  assert.equal(inlineBtnsAfterBusy.every((b) => !b.hasAttribute('disabled')), true);
 });
 

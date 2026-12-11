@@ -1,52 +1,232 @@
 import { SCHEMA_VERSION, round1 } from '../monitor/schema.mjs';
 import { analyzeSnapshot } from '../monitor/analyzer.mjs';
-import { computeSnapshotDelta, computeSessionCurves } from './delta.mjs';
+import { computeSnapshotDelta, createSessionCurvesAccumulator, indexProcesses } from './delta.mjs';
 
 const MIB = 1024 * 1024;
+const MAX_HOOK_SUMMARY_CACHE = 4;
+const MAX_REPORT_CACHE = 4;
+const SCRATCH_CAP = 16384;
+const hookSummaryCache = [];
+const reportCache = [];
+const scratchDurations = new Float64Array(SCRATCH_CAP);
 
 function round3(value) {
   return Number.isFinite(value) ? Math.round(value * 1000) / 1000 : 0;
 }
 
+function percentileIndex(length, p) {
+  return Math.min(length - 1, Math.max(0, Math.ceil((p / 100) * length) - 1));
+}
+
 export function percentile(sortedValues, p) {
   if (!Array.isArray(sortedValues) || sortedValues.length === 0) return 0;
-  const idx = Math.min(
-    sortedValues.length - 1,
-    Math.max(0, Math.ceil((p / 100) * sortedValues.length) - 1)
-  );
-  return round3(sortedValues[idx]);
+  return round3(sortedValues[percentileIndex(sortedValues.length, p)]);
+}
+
+function quickselect3Way(arr, k, leftInit, rightInit) {
+  let left = leftInit;
+  let right = rightInit;
+  while (left < right) {
+    if (right - left <= 16) {
+      for (let i = left + 1; i <= right; i += 1) {
+        const val = arr[i];
+        let j = i - 1;
+        while (j >= left && arr[j] > val) {
+          arr[j + 1] = arr[j];
+          j -= 1;
+        }
+        arr[j + 1] = val;
+      }
+      return arr[k];
+    }
+
+    const mid = (left + right) >> 1;
+    const pivot = arr[mid];
+    let lt = left;
+    let i = left;
+    let gt = right;
+    while (i <= gt) {
+      const v = arr[i];
+      if (v < pivot) {
+        arr[i] = arr[lt];
+        arr[lt] = v;
+        lt += 1;
+        i += 1;
+      } else if (v > pivot) {
+        arr[i] = arr[gt];
+        arr[gt] = v;
+        gt -= 1;
+      } else {
+        i += 1;
+      }
+    }
+
+    if (k < lt) {
+      right = lt - 1;
+    } else if (k > gt) {
+      left = gt + 1;
+    } else {
+      return arr[k];
+    }
+  }
+  return arr[k];
+}
+
+function refsMatch(a, b) {
+  const len = a.length;
+  if (len !== b.length) return false;
+  for (let i = 0; i < len; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function cloneSummary(summary) {
+  return {
+    ...summary,
+    byEvent: { ...summary.byEvent },
+    byDecision: { ...summary.byDecision },
+    byOutcome: { ...summary.byOutcome },
+  };
 }
 
 export function summarizeHookOverhead(hookRecords = [], { budgetMs = 25 } = {}) {
   const valid = Array.isArray(hookRecords) ? hookRecords : [];
-  const durations = [];
-  const byEvent = {};
-  const byDecision = {};
-  const byOutcome = {};
+  const len = valid.length;
 
-  for (const rec of valid) {
-    const ev = String(rec?.event || 'unknown');
-    byEvent[ev] = (byEvent[ev] || 0) + 1;
-    const dec = String(rec?.decision || 'unknown');
-    byDecision[dec] = (byDecision[dec] || 0) + 1;
-    const out = String(rec?.outcome || 'unknown');
-    byOutcome[out] = (byOutcome[out] || 0) + 1;
-    if (typeof rec?.durationMs === 'number' && Number.isFinite(rec.durationMs) && rec.durationMs >= 0) {
-      durations.push(rec.durationMs);
+  if (len > 0) {
+    for (let c = hookSummaryCache.length - 1; c >= 0; c -= 1) {
+      const entry = hookSummaryCache[c];
+      if (entry.budgetMs === budgetMs && refsMatch(valid, entry.refs)) {
+        return cloneSummary(entry.result);
+      }
     }
   }
 
-  durations.sort((a, b) => a - b);
-  const sum = durations.reduce((acc, v) => acc + v, 0);
-  const p50Ms = percentile(durations, 50);
-  const p95Ms = percentile(durations, 95);
-  const p99Ms = percentile(durations, 99);
-  const maxMs = durations.length > 0 ? round3(durations[durations.length - 1]) : 0;
-  const meanMs = durations.length > 0 ? round3(sum / durations.length) : 0;
-  const withinBudget = durations.length === 0 ? true : p95Ms < budgetMs;
+  const durations = len === 0 ? null : len <= SCRATCH_CAP ? scratchDurations : new Float64Array(len);
+  let durCount = 0;
+  let sum = 0;
+  let maxDuration = 0;
 
-  return {
-    totalCalls: valid.length,
+  let evPreToolUse = 0;
+  let evPreInvocation = 0;
+  let evSessionStart = 0;
+  let decAllow = 0;
+  let decNoop = 0;
+  let decAsk = 0;
+  let decDeny = 0;
+  let decInject = 0;
+  let outPass = 0;
+  let outNoop = 0;
+  let outRewrite = 0;
+  let outAlert = 0;
+  let outAsk = 0;
+  let outDeny = 0;
+  let extraEvents = null;
+  let extraDecisions = null;
+  let extraOutcomes = null;
+
+  const curvesAcc = createSessionCurvesAccumulator(valid);
+  let allFrozen = len > 0;
+
+  for (let i = 0; i < len; i += 1) {
+    const rec = valid[i];
+    if (allFrozen && rec !== null && typeof rec === 'object' && !Object.isFrozen(rec)) {
+      allFrozen = false;
+    }
+
+    const ev = rec?.event;
+    if (ev === 'PreToolUse') evPreToolUse += 1;
+    else if (ev === 'PreInvocation') evPreInvocation += 1;
+    else if (ev === 'SessionStart') evSessionStart += 1;
+    else {
+      if (!extraEvents) extraEvents = {};
+      const k = ev ? String(ev) : 'unknown';
+      extraEvents[k] = (extraEvents[k] || 0) + 1;
+    }
+
+    const dec = rec?.decision;
+    if (dec === 'allow') decAllow += 1;
+    else if (dec === 'noop') decNoop += 1;
+    else if (dec === 'ask') decAsk += 1;
+    else if (dec === 'deny') decDeny += 1;
+    else if (dec === 'inject') decInject += 1;
+    else {
+      if (!extraDecisions) extraDecisions = {};
+      const k = dec ? String(dec) : 'unknown';
+      extraDecisions[k] = (extraDecisions[k] || 0) + 1;
+    }
+
+    const out = rec?.outcome;
+    if (out === 'pass') outPass += 1;
+    else if (out === 'noop') outNoop += 1;
+    else if (out === 'rewrite') outRewrite += 1;
+    else if (out === 'alert') outAlert += 1;
+    else if (out === 'ask') outAsk += 1;
+    else if (out === 'deny') outDeny += 1;
+    else {
+      if (!extraOutcomes) extraOutcomes = {};
+      const k = out ? String(out) : 'unknown';
+      extraOutcomes[k] = (extraOutcomes[k] || 0) + 1;
+    }
+
+    const d = rec?.durationMs;
+    if (typeof d === 'number' && Number.isFinite(d) && d >= 0) {
+      durations[durCount] = d;
+      durCount += 1;
+      sum += d;
+      if (d > maxDuration) maxDuration = d;
+    }
+    curvesAcc.ingest(rec);
+  }
+
+  const byEvent = extraEvents || {};
+  if (evPreToolUse) byEvent.PreToolUse = (byEvent.PreToolUse || 0) + evPreToolUse;
+  if (evPreInvocation) byEvent.PreInvocation = (byEvent.PreInvocation || 0) + evPreInvocation;
+  if (evSessionStart) byEvent.SessionStart = (byEvent.SessionStart || 0) + evSessionStart;
+
+  const byDecision = extraDecisions || {};
+  if (decAllow) byDecision.allow = (byDecision.allow || 0) + decAllow;
+  if (decNoop) byDecision.noop = (byDecision.noop || 0) + decNoop;
+  if (decAsk) byDecision.ask = (byDecision.ask || 0) + decAsk;
+  if (decDeny) byDecision.deny = (byDecision.deny || 0) + decDeny;
+  if (decInject) byDecision.inject = (byDecision.inject || 0) + decInject;
+
+  const byOutcome = extraOutcomes || {};
+  if (outPass) byOutcome.pass = (byOutcome.pass || 0) + outPass;
+  if (outNoop) byOutcome.noop = (byOutcome.noop || 0) + outNoop;
+  if (outRewrite) byOutcome.rewrite = (byOutcome.rewrite || 0) + outRewrite;
+  if (outAlert) byOutcome.alert = (byOutcome.alert || 0) + outAlert;
+  if (outAsk) byOutcome.ask = (byOutcome.ask || 0) + outAsk;
+  if (outDeny) byOutcome.deny = (byOutcome.deny || 0) + outDeny;
+
+  let p50Ms = 0;
+  let p95Ms = 0;
+  let p99Ms = 0;
+  let maxMs = 0;
+  let meanMs = 0;
+  let withinBudget = true;
+
+  if (durCount > 0) {
+    const idx50 = percentileIndex(durCount, 50);
+    const idx95 = percentileIndex(durCount, 95);
+    const idx99 = percentileIndex(durCount, 99);
+    p50Ms = round3(quickselect3Way(durations, idx50, 0, durCount - 1));
+    p95Ms =
+      idx95 === idx50
+        ? p50Ms
+        : round3(quickselect3Way(durations, idx95, idx50 + 1, durCount - 1));
+    p99Ms =
+      idx99 === idx95
+        ? p95Ms
+        : round3(quickselect3Way(durations, idx99, idx95 + 1, durCount - 1));
+    maxMs = round3(maxDuration);
+    meanMs = round3(sum / durCount);
+    withinBudget = p95Ms < budgetMs;
+  }
+
+  const result = {
+    totalCalls: len,
     byEvent,
     byDecision,
     byOutcome,
@@ -57,8 +237,18 @@ export function summarizeHookOverhead(hookRecords = [], { budgetMs = 25 } = {}) 
     meanMs,
     budgetMs,
     withinBudget,
-    sessionCurves: computeSessionCurves(valid),
+    sessionCurves: curvesAcc.finalize(),
   };
+
+  if (allFrozen) {
+    if (hookSummaryCache.length >= MAX_HOOK_SUMMARY_CACHE) {
+      hookSummaryCache.shift();
+    }
+    hookSummaryCache.push({ budgetMs, refs: valid.slice(), result });
+    return cloneSummary(result);
+  }
+
+  return result;
 }
 
 function unwrapSnapshot(record) {
@@ -72,14 +262,47 @@ export function buildOverheadReport({
   hookBudgetMs = 25,
 } = {}) {
   const safeWindow = Math.max(1, Math.floor(window || 20));
-  const recentSnapshots = (Array.isArray(snapshotRecords) ? snapshotRecords : [])
-    .slice(-safeWindow)
-    .map(unwrapSnapshot)
-    .filter(Boolean);
+  const rawSnapshots = Array.isArray(snapshotRecords) ? snapshotRecords : [];
+  const rawHooks = Array.isArray(hookRecords) ? hookRecords : [];
+  const slicedRawSnapshots = rawSnapshots.slice(-safeWindow);
+
+  if (slicedRawSnapshots.length > 0 || rawHooks.length > 0) {
+    for (let c = reportCache.length - 1; c >= 0; c -= 1) {
+      const entry = reportCache[c];
+      if (
+        entry.safeWindow === safeWindow &&
+        entry.hookBudgetMs === hookBudgetMs &&
+        refsMatch(slicedRawSnapshots, entry.snapshotRefs) &&
+        refsMatch(rawHooks, entry.hookRefs)
+      ) {
+        return {
+          ...entry.report,
+          generatedAt: new Date().toISOString(),
+          hookOverhead: cloneSummary(entry.report.hookOverhead),
+        };
+      }
+    }
+  }
+
+  const recentSnapshots = [];
+  let allSnapshotsFrozen = true;
+  for (let i = 0; i < slicedRawSnapshots.length; i += 1) {
+    const rec = slicedRawSnapshots[i];
+    if (allSnapshotsFrozen && rec !== null && typeof rec === 'object' && !Object.isFrozen(rec)) {
+      allSnapshotsFrozen = false;
+    }
+    const unwrapped = unwrapSnapshot(rec);
+    if (unwrapped) recentSnapshots.push(unwrapped);
+  }
 
   const slices = [];
-  for (let i = 1; i < recentSnapshots.length; i += 1) {
-    slices.push(computeSnapshotDelta(recentSnapshots[i - 1], recentSnapshots[i]));
+  if (recentSnapshots.length > 1) {
+    let prevMap = indexProcesses(recentSnapshots[0]);
+    for (let i = 1; i < recentSnapshots.length; i += 1) {
+      const currMap = indexProcesses(recentSnapshots[i]);
+      slices.push(computeSnapshotDelta(recentSnapshots[i - 1], recentSnapshots[i], { prevMap, currMap }));
+      prevMap = currMap;
+    }
   }
 
   const aggMap = new Map();
@@ -92,7 +315,8 @@ export function buildOverheadReport({
   let consecutiveRamDrops = 0;
   let maxConsecutiveRamDrops = 0;
 
-  for (const slice of slices) {
+  for (let s = 0; s < slices.length; s += 1) {
+    const slice = slices[s];
     spanSec = round1(spanSec + slice.deltaSec);
     netFreeRamMb = round1(netFreeRamMb + slice.host.deltaFreeRamMb);
     if (slice.host.deltaVramMb !== null) {
@@ -111,7 +335,9 @@ export function buildOverheadReport({
       consecutiveRamDrops = 0;
     }
 
-    for (const proc of slice.processes) {
+    const procs = slice.processes;
+    for (let pIdx = 0; pIdx < procs.length; pIdx += 1) {
+      const proc = procs[pIdx];
       const key = `${proc.pid}:${String(proc.name || '').toLowerCase()}`;
       let agg = aggMap.get(key);
       if (!agg) {
@@ -137,7 +363,7 @@ export function buildOverheadReport({
       agg.deltaIoMb = round1(agg.deltaReadMb + agg.deltaWriteMb);
       agg.deltaPageFaults += proc.deltaPageFaults;
       agg.deltaHandles += proc.deltaHandles;
-      agg.peakRamMb = Math.max(agg.peakRamMb, proc.currRamMb);
+      if (proc.currRamMb > agg.peakRamMb) agg.peakRamMb = proc.currRamMb;
       if (proc.restarted) agg.restartedCount += 1;
     }
   }
@@ -147,7 +373,7 @@ export function buildOverheadReport({
     byCpuDelta: [...aggregated]
       .sort((a, b) => b.deltaCpuSec - a.deltaCpuSec)
       .slice(0, 6),
-    byRamDelta: [...aggregated]
+    byRamDelta: aggregated
       .filter((p) => p.deltaRamMb > 0)
       .sort((a, b) => b.deltaRamMb - a.deltaRamMb)
       .slice(0, 6),
@@ -158,7 +384,7 @@ export function buildOverheadReport({
 
   const latestSnap = recentSnapshots[recentSnapshots.length - 1] || null;
   const latestAnalysis = latestSnap ? analyzeSnapshot(latestSnap) : null;
-  const hookOverhead = summarizeHookOverhead(hookRecords, { budgetMs: hookBudgetMs });
+  const hookOverhead = summarizeHookOverhead(rawHooks, { budgetMs: hookBudgetMs });
 
   const deterioratingTrends = [];
 
@@ -200,10 +426,13 @@ export function buildOverheadReport({
   }
 
   const maxKbPerTurn = hookOverhead.sessionCurves.maxTranscriptKbPerTurn;
-  const maxTranscriptBytes = hookOverhead.sessionCurves.conversations.reduce(
-    (max, c) => Math.max(max, c.latestTranscriptBytes),
-    0
-  );
+  const convs = hookOverhead.sessionCurves.conversations;
+  let maxTranscriptBytes = 0;
+  for (let i = 0; i < convs.length; i += 1) {
+    if (convs[i].latestTranscriptBytes > maxTranscriptBytes) {
+      maxTranscriptBytes = convs[i].latestTranscriptBytes;
+    }
+  }
   if (maxKbPerTurn >= 100 || maxTranscriptBytes >= 5 * MIB) {
     deterioratingTrends.push({
       id: 'transcript-growth-rate',
@@ -246,7 +475,7 @@ export function buildOverheadReport({
 
   const recommendations = [];
   const seenActions = new Set();
-  for (const item of [...deterioratingTrends, ...(latestAnalysis?.findings || [])]) {
+  for (const item of deterioratingTrends) {
     if (!item?.action || seenActions.has(item.action)) continue;
     seenActions.add(item.action);
     recommendations.push({
@@ -254,6 +483,17 @@ export function buildOverheadReport({
       severity: item.severity,
       action: item.action,
     });
+  }
+  if (latestAnalysis?.findings) {
+    for (const item of latestAnalysis.findings) {
+      if (!item?.action || seenActions.has(item.action)) continue;
+      seenActions.add(item.action);
+      recommendations.push({
+        source: item.id,
+        severity: item.severity,
+        action: item.action,
+      });
+    }
   }
 
   const mode =
@@ -263,7 +503,7 @@ export function buildOverheadReport({
         ? 'single-snapshot'
         : 'hooks-only';
 
-  return {
+  const report = {
     schemaVersion: SCHEMA_VERSION,
     generatedAt: new Date().toISOString(),
     mode,
@@ -294,4 +534,29 @@ export function buildOverheadReport({
     hookOverhead,
     recommendations,
   };
+
+  if (allSnapshotsFrozen && (slicedRawSnapshots.length > 0 || rawHooks.length > 0)) {
+    let allHooksFrozen = true;
+    for (let i = 0; i < rawHooks.length; i += 1) {
+      const h = rawHooks[i];
+      if (h !== null && typeof h === 'object' && !Object.isFrozen(h)) {
+        allHooksFrozen = false;
+        break;
+      }
+    }
+    if (allHooksFrozen) {
+      if (reportCache.length >= MAX_REPORT_CACHE) {
+        reportCache.shift();
+      }
+      reportCache.push({
+        safeWindow,
+        hookBudgetMs,
+        snapshotRefs: slicedRawSnapshots.slice(),
+        hookRefs: rawHooks.slice(),
+        report,
+      });
+    }
+  }
+
+  return report;
 }

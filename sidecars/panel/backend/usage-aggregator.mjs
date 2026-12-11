@@ -10,21 +10,22 @@ import { isDeepStrictEqual } from 'node:util';
 import { decodeWorkspaceFileUriToPath } from '../shared/workspace-uri.mjs';
 import {
   MEASUREMENT_VERSION,
-  accumulateSpeed,
-  createSpeedAccumulator,
-  finishSpeed,
+  parseIsoMs,
+  speedMetric,
 } from '../trajectory-metrics.mjs';
 import { roundMetric } from './config.mjs';
 import { getEndpointCacheStore } from './endpoint-registry.mjs';
 import { loadExternalDeepStatsCache } from './local-scanner.mjs';
 import {
-  computeStepCost,
   formatUpstreamModelId,
 } from './model-pricing.mjs';
 
 /** @typedef {ReturnType<import('./model-pricing.mjs').createStepModelResolver>} StepModelResolver */
 
 function safeTok(val) {
+  if (typeof val === 'number') {
+    return val > 0 && Number.isFinite(val) ? Math.floor(val) : 0;
+  }
   const n = Number(val);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
@@ -150,6 +151,207 @@ function resolveCachedLocalTimeZone() {
   return cachedLocalTimeZone;
 }
 
+const MAX_WORKSPACE_BUCKET_MEMO = 2048;
+const uaWorkspaceBucketMemo = new Map();
+const uaFormattedUpstreamMemo = new WeakMap();
+
+function uaFormatUpstreamCached(rawUpstream, mInfo) {
+  const key = rawUpstream || '';
+  if (!mInfo || typeof mInfo !== 'object') {
+    return formatUpstreamModelId(key, mInfo);
+  }
+  let inner = uaFormattedUpstreamMemo.get(mInfo);
+  if (!inner) {
+    inner = new Map();
+    uaFormattedUpstreamMemo.set(mInfo, inner);
+  }
+  const hit = inner.get(key);
+  if (hit !== undefined) return hit;
+  const formatted = formatUpstreamModelId(key, mInfo);
+  if (inner.size < 64) inner.set(key, formatted);
+  return formatted;
+}
+
+function uaResolveEffectivePricing(pricing, step) {
+  if (!pricing || typeof pricing !== 'object') return null;
+  const phases = pricing.phases;
+  if (!Array.isArray(phases) || phases.length === 0) return pricing;
+  let stepMs = 0;
+  const direct = Number(step?.createdAtMs);
+  if (Number.isFinite(direct) && direct > 0) {
+    stepMs = direct;
+  } else if (typeof step?.createdAt === 'string' && step.createdAt.trim()) {
+    stepMs = parseIsoMs(step.createdAt.trim()) || 0;
+  }
+  if (stepMs <= 0) return pricing;
+  const baseEntry = pricing._basePricing || pricing;
+  const basePhases = baseEntry.phases;
+  if (!Array.isArray(basePhases) || basePhases.length === 0) return pricing;
+  for (let i = 0; i < basePhases.length; i++) {
+    const ph = basePhases[i];
+    if (!ph || typeof ph !== 'object') continue;
+    const fromMs = Number.isFinite(ph.fromMs)
+      ? ph.fromMs
+      : typeof ph.from === 'string' && ph.from.trim()
+        ? parseIsoMs(ph.from.trim()) || -Infinity
+        : -Infinity;
+    const untilMs = Number.isFinite(ph.untilMs)
+      ? ph.untilMs
+      : typeof ph.until === 'string' && ph.until.trim()
+        ? parseIsoMs(ph.until.trim()) || Infinity
+        : Infinity;
+    if (stepMs >= fromMs && stepMs < untilMs) {
+      return ph;
+    }
+  }
+  return baseEntry;
+}
+
+function uaQuickSelect(arr, k) {
+  let left = 0;
+  let right = arr.length - 1;
+  while (left < right) {
+    if (right - left <= 16) {
+      for (let i = left + 1; i <= right; i++) {
+        const v = arr[i];
+        let j = i - 1;
+        while (j >= left && arr[j] > v) {
+          arr[j + 1] = arr[j];
+          j--;
+        }
+        arr[j + 1] = v;
+      }
+      return arr[k];
+    }
+    const mid = (left + right) >>> 1;
+    const a = arr[left];
+    const b = arr[mid];
+    const c = arr[right];
+    let pivot = b;
+    if ((a <= b && b <= c) || (c <= b && b <= a)) pivot = b;
+    else if ((b <= a && a <= c) || (c <= a && a <= b)) pivot = a;
+    else pivot = c;
+
+    let lt = left;
+    let i = left;
+    let gt = right;
+    while (i <= gt) {
+      const v = arr[i];
+      if (v < pivot) {
+        arr[i] = arr[lt];
+        arr[lt] = v;
+        lt++;
+        i++;
+      } else if (v > pivot) {
+        arr[i] = arr[gt];
+        arr[gt] = v;
+        gt--;
+      } else {
+        i++;
+      }
+    }
+    if (k < lt) right = lt - 1;
+    else if (k > gt) left = gt + 1;
+    else return pivot;
+  }
+  return arr[k];
+}
+
+function uaMedianSpeedExact(rates) {
+  const len = rates.length;
+  if (len === 0) return null;
+  if (len === 1) return rates[0];
+  if (len === 2) return (rates[0] + rates[1]) / 2;
+  const mid = len >> 1;
+  const upper = uaQuickSelect(rates, mid);
+  if ((len & 1) === 1) return upper;
+  let lower = rates[0];
+  for (let i = 1; i < mid; i++) {
+    if (rates[i] > lower) lower = rates[i];
+  }
+  return (lower + upper) / 2;
+}
+
+function uaFlattenNumberChunks(chunks) {
+  let total = 0;
+  for (let i = 0; i < chunks.length; i++) total += chunks[i].length;
+  const out = new Array(total);
+  let pos = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    const c = chunks[i];
+    for (let j = 0; j < c.length; j++) out[pos++] = c[j];
+  }
+  return out;
+}
+
+const _uaStepSpeedTtftScratch = {
+  speedMetric: null,
+  speedRate: null,
+  isTtftValid: false,
+  nativeTtftSec: 0,
+};
+
+function uaComputeStepSpeedAndTtft(st) {
+  if (!st || st.isCompactionStep || st.isImageGenStep) {
+    _uaStepSpeedTtftScratch.speedMetric = null;
+    _uaStepSpeedTtftScratch.speedRate = null;
+    _uaStepSpeedTtftScratch.isTtftValid = false;
+    _uaStepSpeedTtftScratch.nativeTtftSec = 0;
+    return _uaStepSpeedTtftScratch;
+  }
+  const sm = speedMetric(st);
+  const speedRate = sm.eligible && Number.isFinite(sm.value) ? sm.value : null;
+  const isTtftValid = Boolean(
+    st.measurementVersion === MEASUREMENT_VERSION &&
+      st.isComplete &&
+      Number.isFinite(st.totalDurationSec) &&
+      Number.isFinite(st.nativeTtftSec) &&
+      st.nativeTtftSec >= 0 &&
+      st.nativeTtftSec <= st.totalDurationSec + 0.01
+  );
+  _uaStepSpeedTtftScratch.speedMetric = sm;
+  _uaStepSpeedTtftScratch.speedRate = speedRate;
+  _uaStepSpeedTtftScratch.isTtftValid = isTtftValid;
+  _uaStepSpeedTtftScratch.nativeTtftSec = isTtftValid ? st.nativeTtftSec : 0;
+  return _uaStepSpeedTtftScratch;
+}
+
+function uaSpeedRateForStep(st) {
+  if (!st || st.isCompactionStep || st.isImageGenStep) return null;
+  const metric = speedMetric(st);
+  return metric.eligible && Number.isFinite(metric.value) ? metric.value : null;
+}
+
+function uaCreateTrendStepCollector() {
+  return {
+    isTrendCollector: true,
+    nums: [],
+    meta: [],
+  };
+}
+
+function uaPushTrendStep(collector, tMs, inTok, cacheTok, outTok, thinkTok, respTok, costUsd, unpricedCalls, mInfo, fmtResp) {
+  collector.nums.push(tMs, inTok, cacheTok, outTok, thinkTok, respTok, costUsd, unpricedCalls);
+  collector.meta.push(mInfo, fmtResp);
+}
+
+function uaComputeStepCostFast(step, pricing, inTok, cacheTok, outTok) {
+  if (!pricing) return null;
+  const effective = uaResolveEffectivePricing(pricing, step);
+  if (!effective) return null;
+  const baseEntry = pricing._basePricing || pricing;
+  const imgOut = effective.imageOutput ?? baseEntry.imageOutput;
+  const outRate =
+    step?.isImageGenStep && typeof imgOut === 'number' && Number.isFinite(imgOut) && imgOut > 0
+      ? imgOut
+      : effective.output;
+  return (
+    (inTok / 1_000_000) * effective.input +
+    (cacheTok / 1_000_000) * effective.cache +
+    (outTok / 1_000_000) * outRate
+  );
+}
+
 /**
  * 创建一个空的用量统计累加桶。
  */
@@ -164,8 +366,9 @@ function createUsageBucket() {
     responseTokens: 0,
     totalTokens: 0,
     costUsd: 0,
+    unpricedCalls: 0,
     savedCostUsd: 0,
-    speedAccumulator: createSpeedAccumulator(),
+    speedRates: [],
   };
 }
 
@@ -173,16 +376,32 @@ function createUsageBucket() {
  * 将单个模型步骤的 Token 与成本累加至目标统计桶。
  *
  * @param {ReturnType<typeof createUsageBucket>} bucket
- * @param {object} usage 已归一化的单步用量
- * @param {string} cascadeId 会话标识
- * @param {object|null} [step=null] 原始步骤对象（用于累计总平均输出速度）
+ * @param {number} inTok
+ * @param {number} cacheTok
+ * @param {number} outTok
+ * @param {number} thinkTok
+ * @param {number} respTok
+ * @param {number} stepTotalTokens
+ * @param {number} resolvedCost
+ * @param {number} savedCost
+ * @param {number} unpriced
+ * @param {number|null} speedRate
  */
-function accumulateStepIntoBucket(bucket, usage, cascadeId, step = null) {
-  const { inTok, cacheTok, outTok, thinkTok, respTok, stepTotalTokens,
-    resolvedCost, savedCost, unpriced } = usage;
-  if (unpriced) bucket.unpricedCalls = (bucket.unpricedCalls || 0) + 1;
+function accumulateStepScalarsIntoBucket(
+  bucket,
+  inTok,
+  cacheTok,
+  outTok,
+  thinkTok,
+  respTok,
+  stepTotalTokens,
+  resolvedCost,
+  savedCost,
+  unpriced,
+  speedRate
+) {
+  if (unpriced) bucket.unpricedCalls += 1;
   bucket.calls += 1;
-  if (cascadeId) bucket.conversationsSet.add(cascadeId);
   bucket.inputTokens += inTok;
   bucket.cacheReadTokens += cacheTok;
   bucket.outputTokens += outTok;
@@ -191,8 +410,8 @@ function accumulateStepIntoBucket(bucket, usage, cascadeId, step = null) {
   bucket.totalTokens += stepTotalTokens;
   bucket.costUsd += resolvedCost;
   bucket.savedCostUsd += savedCost;
-  if (step && typeof step === 'object') {
-    accumulateSpeed(bucket.speedAccumulator, step);
+  if (speedRate !== null) {
+    bucket.speedRates.push(speedRate);
   }
 }
 
@@ -205,7 +424,6 @@ function finalizeUsageBucket(bucket) {
   const promptTokens = bucket.inputTokens + bucket.cacheReadTokens;
   const cacheHitPct =
     promptTokens > 0 ? +((bucket.cacheReadTokens / promptTokens) * 100).toFixed(1) : 0;
-  const finishedSpeed = finishSpeed(bucket.speedAccumulator);
   return {
     calls: bucket.calls,
     conversationsCount: bucket.conversationsSet.size,
@@ -219,7 +437,7 @@ function finalizeUsageBucket(bucket) {
     unpricedCalls: bucket.unpricedCalls || 0,
     savedCostUsd: +bucket.savedCostUsd.toFixed(2),
     cacheHitPct,
-    avgTokPerSec: roundMetric(finishedSpeed.avgTokPerSec),
+    avgTokPerSec: roundMetric(uaMedianSpeedExact(bucket.speedRates)),
   };
 }
 
@@ -231,26 +449,42 @@ function finalizeUsageBucket(bucket) {
  * @param {object} mInfo
  * @param {number|null} stepCost
  */
-function accumulateStepIntoModelMap(perModelStats, st, mInfo, stepCost) {
-  const inTok = safeTok(st?.inputTokens);
-  const cacheTok = safeTok(st?.cacheReadTokens);
-  const outTok = safeTok(st?.outputTokens);
-  const thinkTok = safeTok(st?.thinkingTokens);
+function accumulateStepIntoModelMap(
+  perModelStats,
+  st,
+  mInfo,
+  stepCost,
+  preInTok,
+  preCacheTok,
+  preOutTok,
+  preThinkTok,
+  preRespTok,
+  preTotalTok,
+  preSpeedTtft = null,
+  preFormattedResp = null
+) {
+  const inTok = preInTok !== undefined ? preInTok : safeTok(st?.inputTokens);
+  const cacheTok = preCacheTok !== undefined ? preCacheTok : safeTok(st?.cacheReadTokens);
+  const outTok = preOutTok !== undefined ? preOutTok : safeTok(st?.outputTokens);
+  const thinkTok = preThinkTok !== undefined ? preThinkTok : safeTok(st?.thinkingTokens);
   const respTok =
-    st?.responseTokens !== undefined && st?.responseTokens !== null
-      ? safeTok(st.responseTokens)
-      : Math.max(0, outTok - thinkTok);
-  const stepTotalTokens = inTok + cacheTok + outTok;
+    preRespTok !== undefined
+      ? preRespTok
+      : st?.responseTokens !== undefined && st?.responseTokens !== null
+        ? safeTok(st.responseTokens)
+        : Math.max(0, outTok - thinkTok);
+  const stepTotalTokens = preTotalTok !== undefined ? preTotalTok : inTok + cacheTok + outTok;
   const unpriced = stepCost === null ? 1 : 0;
   const modelGroupKey = mInfo.baseLabel || mInfo.label;
 
-  if (!perModelStats.has(modelGroupKey)) {
-    perModelStats.set(modelGroupKey, {
+  let agg = perModelStats.get(modelGroupKey);
+  if (!agg) {
+    agg = {
       label: modelGroupKey,
       shortName: mInfo.shortName,
       fallbackModelId:
         mInfo.modelId && mInfo.modelId !== 'unknown'
-          ? formatUpstreamModelId(mInfo.modelId, mInfo)
+          ? uaFormatUpstreamCached(mInfo.modelId, mInfo)
           : '',
       upstreamModelCounts: new Map(),
       family: mInfo.family,
@@ -262,36 +496,47 @@ function accumulateStepIntoModelMap(perModelStats, st, mInfo, stepCost) {
       responseTokens: 0,
       totalTokens: 0,
       costUsd: 0,
+      unpricedCalls: 0,
       ttftSumSec: 0,
       ttftSampleCount: 0,
-      speedAccumulator: createSpeedAccumulator(),
+      speedTokens: 0,
+      speedSeconds: 0,
+      speedSampleCount: 0,
+      speedExcludedCount: 0,
+      speedExcludedReasons: {},
+      speedRates: [],
       anomalySteps: 0,
       anomalyCount: 0,
       anomalyDangerCount: 0,
       anomalyTotalDelaySec: 0,
       anomalyByKind: {},
-    });
+    };
+    perModelStats.set(modelGroupKey, agg);
   }
-  const agg = perModelStats.get(modelGroupKey);
   if (st.responseModel) {
-    const formattedResp = formatUpstreamModelId(st.responseModel, mInfo);
+    const formattedResp =
+      preFormattedResp !== null ? preFormattedResp : uaFormatUpstreamCached(st.responseModel, mInfo);
     agg.upstreamModelCounts.set(
       formattedResp,
       (agg.upstreamModelCounts.get(formattedResp) || 0) + 1
     );
   }
-  accumulateSpeed(agg.speedAccumulator, st);
-  if (
-    !st.isCompactionStep &&
-    !st.isImageGenStep &&
-    st.measurementVersion === MEASUREMENT_VERSION &&
-    st.isComplete &&
-    Number.isFinite(st.totalDurationSec) &&
-    Number.isFinite(st.nativeTtftSec) &&
-    st.nativeTtftSec >= 0 &&
-    st.nativeTtftSec <= st.totalDurationSec + 0.01
-  ) {
-    agg.ttftSumSec += st.nativeTtftSec;
+  const speedTtft = preSpeedTtft || uaComputeStepSpeedAndTtft(st);
+  if (speedTtft.speedMetric) {
+    const metric = speedTtft.speedMetric;
+    if (metric.eligible) {
+      agg.speedTokens += metric.tokens;
+      agg.speedSeconds += metric.seconds;
+      agg.speedSampleCount += 1;
+      agg.speedRates.push(metric.value);
+    } else {
+      agg.speedExcludedCount += 1;
+      agg.speedExcludedReasons[metric.reason] =
+        (agg.speedExcludedReasons[metric.reason] || 0) + 1;
+    }
+  }
+  if (speedTtft.isTtftValid) {
+    agg.ttftSumSec += speedTtft.nativeTtftSec;
     agg.ttftSampleCount += 1;
   }
 
@@ -334,12 +579,36 @@ function accumulateStepIntoModelMap(perModelStats, st, mInfo, stepCost) {
  * @param {Map<string, object>} perModelStats
  * @returns {object[]}
  */
+const UA_SPEED_HIST_LOG = Math.log(1.02);
+
+function uaFinishSpeedWithBins(tokens, seconds, sampleCount, excludedCount, excludedReasons, rates) {
+  const rateBins = {};
+  for (let i = 0; i < rates.length; i++) {
+    const bin = Math.max(0, Math.floor(Math.log(rates[i]) / UA_SPEED_HIST_LOG) + 400);
+    rateBins[bin] = (rateBins[bin] || 0) + 1;
+  }
+  return {
+    tokens,
+    seconds,
+    sampleCount,
+    excludedCount,
+    excludedReasons,
+    avgTokPerSec: uaMedianSpeedExact(rates),
+    rateBins,
+  };
+}
+
 function finalizeModelBreakdownMap(perModelStats) {
   return Array.from(perModelStats.values())
     .sort((a, b) => b.calls - a.calls || String(a.label).localeCompare(String(b.label)))
     .map(
       ({
-        speedAccumulator,
+        speedTokens,
+        speedSeconds,
+        speedSampleCount,
+        speedExcludedCount,
+        speedExcludedReasons,
+        speedRates,
         upstreamModelCounts,
         fallbackModelId,
         ttftSumSec,
@@ -356,7 +625,14 @@ function finalizeModelBreakdownMap(perModelStats) {
           .map(([name]) => name);
         const primaryUpstream =
           sortedUpstream.length > 0 ? sortedUpstream[0] : fallbackModelId || m.shortName || m.label;
-        const finishedSpeed = finishSpeed(speedAccumulator);
+        const finishedSpeed = uaFinishSpeedWithBins(
+          speedTokens,
+          speedSeconds,
+          speedSampleCount,
+          speedExcludedCount,
+          speedExcludedReasons,
+          speedRates
+        );
         const promptTokens = m.inputTokens + m.cacheReadTokens;
         const cacheHitPct =
           promptTokens > 0 ? +((m.cacheReadTokens / promptTokens) * 100).toFixed(1) : 0;
@@ -396,11 +672,31 @@ function finalizeModelBreakdownMap(perModelStats) {
  */
 export function buildScopedModelBreakdown(steps, resolveStepModel) {
   const perModelStats = new Map();
-  for (const st of steps) {
+  for (let i = 0; i < steps.length; i++) {
+    const st = steps[i];
     if (!st || typeof st !== 'object') continue;
     const mInfo = resolveStepModel(st);
-    const stepCost = computeStepCost(st, mInfo.pricing);
-    accumulateStepIntoModelMap(perModelStats, st, mInfo, stepCost);
+    const inTok = safeTok(st.inputTokens);
+    const cacheTok = safeTok(st.cacheReadTokens);
+    const outTok = safeTok(st.outputTokens);
+    const thinkTok = safeTok(st.thinkingTokens);
+    const respTok =
+      st.responseTokens !== undefined && st.responseTokens !== null
+        ? safeTok(st.responseTokens)
+        : Math.max(0, outTok - thinkTok);
+    const stepCost = uaComputeStepCostFast(st, mInfo.pricing, inTok, cacheTok, outTok);
+    accumulateStepIntoModelMap(
+      perModelStats,
+      st,
+      mInfo,
+      stepCost,
+      inTok,
+      cacheTok,
+      outTok,
+      thinkTok,
+      respTok,
+      inTok + cacheTok + outTok
+    );
   }
   return finalizeModelBreakdownMap(perModelStats);
 }
@@ -535,18 +831,41 @@ const UNBOUND_WORKSPACE_KEY = '__unbound__';
  * @returns {{ workspaceKey: string, label: string, workspacePath: string }|null}
  */
 export function normalizeWorkspaceBucket(rawUri) {
+  if (typeof rawUri !== 'string' || !rawUri) return null;
+  const hit = uaWorkspaceBucketMemo.get(rawUri);
+  if (hit !== undefined) return hit;
   const decoded = decodeWorkspaceFileUriToPath(rawUri).replace(/^\/+(?=[a-z]:(?:\/|$))/i, '');
-  if (!decoded) return null;
-  const parts = decoded.split('/').filter(Boolean);
-  const label = parts.length > 0 ? parts[parts.length - 1] : decoded;
-  return {
-    workspaceKey: /^(?:[a-z]:(?:\/|$)|\/\/)/i.test(decoded) ? decoded.toLowerCase() : decoded,
-    label,
-    workspacePath: decoded,
-  };
+  let result = null;
+  if (decoded) {
+    const parts = decoded.split('/').filter(Boolean);
+    const label = parts.length > 0 ? parts[parts.length - 1] : decoded;
+    result = {
+      workspaceKey: /^(?:[a-z]:(?:\/|$)|\/\/)/i.test(decoded) ? decoded.toLowerCase() : decoded,
+      label,
+      workspacePath: decoded,
+    };
+  }
+  if (uaWorkspaceBucketMemo.size >= MAX_WORKSPACE_BUCKET_MEMO) {
+    const oldestKey = uaWorkspaceBucketMemo.keys().next().value;
+    if (oldestKey !== undefined) uaWorkspaceBucketMemo.delete(oldestKey);
+  }
+  uaWorkspaceBucketMemo.set(rawUri, result);
+  return result;
 }
 
-function accumulateStepIntoSourceMap(perSourceMap, srcKey, srcName, usage) {
+function accumulateEntryScalarsIntoSourceMap(
+  perSourceMap,
+  srcKey,
+  srcName,
+  calls,
+  inTok,
+  cacheTok,
+  respTok,
+  thinkTok,
+  totalTok,
+  costUsd,
+  unpricedCalls
+) {
   let source = perSourceMap.get(srcKey);
   if (!source) {
     source = {
@@ -562,14 +881,14 @@ function accumulateStepIntoSourceMap(perSourceMap, srcKey, srcName, usage) {
     };
     perSourceMap.set(srcKey, source);
   }
-  source.calls += 1;
-  source.inputTokens += usage.inTok;
-  source.cacheReadTokens += usage.cacheTok;
-  source.responseTokens += usage.respTok;
-  source.thinkingTokens += usage.thinkTok;
-  source.totalTokens += usage.stepTotalTokens;
-  source.costUsd += usage.resolvedCost;
-  source.unpricedCalls += usage.unpriced;
+  source.calls += calls;
+  source.inputTokens += inTok;
+  source.cacheReadTokens += cacheTok;
+  source.responseTokens += respTok;
+  source.thinkingTokens += thinkTok;
+  source.totalTokens += totalTok;
+  source.costUsd += costUsd;
+  source.unpricedCalls += unpricedCalls;
 }
 
 function finalizeSourcesBreakdown(perSourceMap) {
@@ -579,8 +898,20 @@ function finalizeSourcesBreakdown(perSourceMap) {
     .sort((a, b) => b.totalTokens - a.totalTokens || b.calls - a.calls);
 }
 
-function accumulateStepIntoWorkspaceMap(perWorkspaceMap, entry, stepUsage, tMs) {
-  const norm = normalizeWorkspaceBucket(entry?.workspaceUri);
+function accumulateEntryScalarsIntoWorkspaceMap(
+  perWorkspaceMap,
+  norm,
+  cid,
+  calls,
+  inTok,
+  cacheTok,
+  respTok,
+  thinkTok,
+  totalTok,
+  costUsd,
+  unpricedCalls,
+  maxTs
+) {
   const key = norm ? norm.workspaceKey : UNBOUND_WORKSPACE_KEY;
   let acc = perWorkspaceMap.get(key);
   if (!acc) {
@@ -603,18 +934,17 @@ function accumulateStepIntoWorkspaceMap(perWorkspaceMap, entry, stepUsage, tMs) 
     };
     perWorkspaceMap.set(key, acc);
   }
-  const cid = String(entry?.cascadeId || '').trim();
   if (cid) acc.sessionIds.add(cid);
-  acc.calls += 1;
-  acc.inputTokens += stepUsage.inTok;
-  acc.cacheReadTokens += stepUsage.cacheTok;
-  acc.responseTokens += stepUsage.respTok;
-  acc.thinkingTokens += stepUsage.thinkTok;
-  acc.totalTokens += stepUsage.stepTotalTokens;
-  acc.costUsd += stepUsage.resolvedCost;
-  acc.unpricedCalls += stepUsage.unpriced;
-  if (tMs >= acc.lastTimestampMs) {
-    acc.lastTimestampMs = tMs;
+  acc.calls += calls;
+  acc.inputTokens += inTok;
+  acc.cacheReadTokens += cacheTok;
+  acc.responseTokens += respTok;
+  acc.thinkingTokens += thinkTok;
+  acc.totalTokens += totalTok;
+  acc.costUsd += costUsd;
+  acc.unpricedCalls += unpricedCalls;
+  if (maxTs >= acc.lastTimestampMs) {
+    acc.lastTimestampMs = maxTs;
     if (cid) acc.latestCascadeId = cid;
   }
 }
@@ -655,8 +985,22 @@ function finalizeTopWorkspacesMap(perWorkspaceMap, maxItems = MAX_TOP_WORKSPACES
     });
 }
 
-function accumulateStepIntoConversationMap(perConvMap, entry, srcKey, srcName, stepUsage, tMs) {
-  const cid = String(entry?.cascadeId || '').trim();
+function accumulateEntryScalarsIntoConversationMap(
+  perConvMap,
+  entry,
+  cid,
+  srcKey,
+  srcName,
+  calls,
+  inTok,
+  cacheTok,
+  respTok,
+  thinkTok,
+  totalTok,
+  costUsd,
+  unpricedCalls,
+  maxTs
+) {
   if (!cid) return;
   let acc = perConvMap.get(cid);
   if (!acc) {
@@ -680,16 +1024,16 @@ function accumulateStepIntoConversationMap(perConvMap, entry, srcKey, srcName, s
   if (!acc.title && entry?.title) {
     acc.title = String(entry.title).trim();
   }
-  acc.calls += 1;
-  acc.inputTokens += stepUsage.inTok;
-  acc.cacheReadTokens += stepUsage.cacheTok;
-  acc.responseTokens += stepUsage.respTok;
-  acc.thinkingTokens += stepUsage.thinkTok;
-  acc.totalTokens += stepUsage.stepTotalTokens;
-  acc.costUsd += stepUsage.resolvedCost;
-  acc.unpricedCalls += stepUsage.unpriced;
-  if (tMs > acc.lastTimestampMs) {
-    acc.lastTimestampMs = tMs;
+  acc.calls += calls;
+  acc.inputTokens += inTok;
+  acc.cacheReadTokens += cacheTok;
+  acc.responseTokens += respTok;
+  acc.thinkingTokens += thinkTok;
+  acc.totalTokens += totalTok;
+  acc.costUsd += costUsd;
+  acc.unpricedCalls += unpricedCalls;
+  if (maxTs > acc.lastTimestampMs) {
+    acc.lastTimestampMs = maxTs;
   }
 }
 
@@ -841,46 +1185,63 @@ function buildUsageTrendSeries(
   if (trendSeries.length > 0) {
     const firstBucketStart = trendSeries[0].startMs;
     const lastIdx = trendSeries.length - 1;
+    const uniformSlotMs = useHourly ? Math.max(60 * 1000, Number(plannedStepMs) || 3600 * 1000) : 0;
     let previousBucketIndex = 0;
-    for (const item of selectedWindowSteps) {
+
+    const addTrendPoint = (
+      tMs,
+      inTok,
+      cacheTok,
+      outTok,
+      thinkTok,
+      respTok,
+      tokens,
+      costUsd,
+      unpricedCalls,
+      mInfo,
+      formattedResp
+    ) => {
       let targetIdx = lastIdx;
-      const previousBucket = trendSeries[previousBucketIndex];
-      if (item.tMs <= firstBucketStart) {
+      if (tMs <= firstBucketStart) {
         targetIdx = 0;
-      } else if (item.tMs >= previousBucket.startMs && item.tMs < previousBucket.endMs) {
-        targetIdx = previousBucketIndex;
+      } else if (uniformSlotMs > 0) {
+        const directIdx = Math.floor((tMs - firstBucketStart) / uniformSlotMs);
+        targetIdx = directIdx >= lastIdx ? lastIdx : directIdx;
       } else {
-        // 二分查找匹配的时间桶 [startMs, endMs)
-        let lo = 0;
-        let hi = lastIdx;
-        while (lo <= hi) {
-          const mid = (lo + hi) >> 1;
-          const b = trendSeries[mid];
-          if (item.tMs < b.startMs) {
-            hi = mid - 1;
-          } else if (item.tMs >= b.endMs && mid < lastIdx) {
-            lo = mid + 1;
-          } else {
-            targetIdx = mid;
-            break;
+        const previousBucket = trendSeries[previousBucketIndex];
+        if (tMs >= previousBucket.startMs && tMs < previousBucket.endMs) {
+          targetIdx = previousBucketIndex;
+        } else {
+          let lo = 0;
+          let hi = lastIdx;
+          while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            const b = trendSeries[mid];
+            if (tMs < b.startMs) {
+              hi = mid - 1;
+            } else if (tMs >= b.endMs && mid < lastIdx) {
+              lo = mid + 1;
+            } else {
+              targetIdx = mid;
+              break;
+            }
           }
         }
       }
       previousBucketIndex = targetIdx;
       const bucket = trendSeries[targetIdx];
-      bucket.tokens += item.tokens;
-      bucket.inputTokens += item.inputTokens || 0;
-      bucket.cacheReadTokens += item.cacheReadTokens || 0;
-      bucket.outputTokens += item.outputTokens || 0;
-      bucket.thinkingTokens += item.thinkingTokens || 0;
-      bucket.responseTokens += item.responseTokens || 0;
-      bucket.costUsd += item.costUsd;
-      bucket.unpricedCalls = (bucket.unpricedCalls || 0) + item.unpricedCalls;
+      bucket.tokens += tokens;
+      bucket.inputTokens += inTok;
+      bucket.cacheReadTokens += cacheTok;
+      bucket.outputTokens += outTok;
+      bucket.thinkingTokens += thinkTok;
+      bucket.responseTokens += respTok;
+      bucket.costUsd += costUsd;
+      bucket.unpricedCalls = (bucket.unpricedCalls || 0) + unpricedCalls;
       bucket.calls += 1;
 
-      if (item.mInfo && item.tokens > 0) {
+      if (mInfo && tokens > 0) {
         bucket.perModelStats ??= new Map();
-        const mInfo = item.mInfo;
         const modelGroupKey = mInfo.baseLabel || mInfo.label;
         let bModel = bucket.perModelStats.get(modelGroupKey);
         if (!bModel) {
@@ -889,7 +1250,7 @@ function buildUsageTrendSeries(
             shortName: mInfo.shortName,
             fallbackModelId:
               mInfo.modelId && mInfo.modelId !== 'unknown'
-                ? formatUpstreamModelId(mInfo.modelId, mInfo)
+                ? uaFormatUpstreamCached(mInfo.modelId, mInfo)
                 : '',
             upstreamModelCounts: new Map(),
             family: mInfo.family,
@@ -905,22 +1266,89 @@ function buildUsageTrendSeries(
           };
           bucket.perModelStats.set(modelGroupKey, bModel);
         }
-        if (item.responseModel) {
-          const formattedResp = formatUpstreamModelId(item.responseModel, mInfo);
+        if (formattedResp) {
           bModel.upstreamModelCounts.set(
             formattedResp,
             (bModel.upstreamModelCounts.get(formattedResp) || 0) + 1
           );
         }
         bModel.calls += 1;
-        bModel.inputTokens += item.inputTokens || 0;
-        bModel.cacheReadTokens += item.cacheReadTokens || 0;
-        bModel.outputTokens += item.outputTokens || 0;
-        bModel.thinkingTokens += item.thinkingTokens || 0;
-        bModel.responseTokens += item.responseTokens || 0;
-        bModel.totalTokens += item.tokens;
-        bModel.costUsd += item.costUsd;
-        bModel.unpricedCalls += item.unpricedCalls || 0;
+        bModel.inputTokens += inTok;
+        bModel.cacheReadTokens += cacheTok;
+        bModel.outputTokens += outTok;
+        bModel.thinkingTokens += thinkTok;
+        bModel.responseTokens += respTok;
+        bModel.totalTokens += tokens;
+        bModel.costUsd += costUsd;
+        bModel.unpricedCalls += unpricedCalls;
+      }
+    };
+
+    if (selectedWindowSteps?.isTrendCollector) {
+      const nums = selectedWindowSteps.nums;
+      const meta = selectedWindowSteps.meta;
+      for (let j = 0, mp = 0; j < nums.length; j += 8, mp += 2) {
+        const inTok = nums[j + 1];
+        const cacheTok = nums[j + 2];
+        const outTok = nums[j + 3];
+        addTrendPoint(
+          nums[j],
+          inTok,
+          cacheTok,
+          outTok,
+          nums[j + 4],
+          nums[j + 5],
+          inTok + cacheTok + outTok,
+          nums[j + 6],
+          nums[j + 7],
+          meta[mp],
+          meta[mp + 1]
+        );
+      }
+    } else if (selectedWindowSteps?.chunks) {
+      const chunks = selectedWindowSteps.chunks;
+      for (let c = 0; c < chunks.length; c++) {
+        const chunk = chunks[c];
+        const nums = chunk.nums;
+        const meta = chunk.meta;
+        for (let j = 0, mp = 0; j < nums.length; j += 8, mp += 2) {
+          const inTok = nums[j + 1];
+          const cacheTok = nums[j + 2];
+          const outTok = nums[j + 3];
+          addTrendPoint(
+            nums[j],
+            inTok,
+            cacheTok,
+            outTok,
+            nums[j + 4],
+            nums[j + 5],
+            inTok + cacheTok + outTok,
+            nums[j + 6],
+            nums[j + 7],
+            meta[mp],
+            meta[mp + 1]
+          );
+        }
+      }
+    } else {
+      for (let sIdx = 0; sIdx < selectedWindowSteps.length; sIdx++) {
+        const item = selectedWindowSteps[sIdx];
+        const fmtResp = item.responseModel
+          ? uaFormatUpstreamCached(item.responseModel, item.mInfo)
+          : '';
+        addTrendPoint(
+          item.tMs,
+          item.inputTokens || 0,
+          item.cacheReadTokens || 0,
+          item.outputTokens || 0,
+          item.thinkingTokens || 0,
+          item.responseTokens || 0,
+          item.tokens,
+          item.costUsd,
+          item.unpricedCalls || 0,
+          item.mInfo,
+          fmtResp
+        );
       }
     }
     for (const b of trendSeries) {
@@ -1058,6 +1486,8 @@ function computeFamilySessionBuckets({
     const cidLower = String(entry?.cascadeId || '').toLowerCase();
     if (!cidLower || !familySet.has(cidLower)) continue;
     const entrySteps = entry.steps || [];
+    const addedPresets = new Array(presetKeys.length).fill(false);
+    let addedSelected = false;
     for (let sIdx = 0; sIdx < entrySteps.length; sIdx++) {
       const st = entrySteps[sIdx];
       if (!st || typeof st !== 'object') continue;
@@ -1071,31 +1501,37 @@ function computeFamilySessionBuckets({
           ? safeTok(st.responseTokens)
           : Math.max(0, outTok - thinkTok);
       const stepTotalTokens = inTok + cacheTok + outTok;
-      const stepCost = computeStepCost(st, mInfo.pricing);
+      const stepCost = uaComputeStepCostFast(st, mInfo.pricing, inTok, cacheTok, outTok);
       const resolvedCost = Number.isFinite(stepCost) ? stepCost : 0;
       const unpriced = stepCost === null ? 1 : 0;
       const tMs = Number(st.createdAtMs) > 0 ? Number(st.createdAtMs) : 0;
       const savedCost = mInfo.pricing
         ? (cacheTok / 1_000_000) * Math.max(0, mInfo.pricing.input - mInfo.pricing.cache)
         : 0;
-      const stepUsage = {
-        inTok,
-        cacheTok,
-        outTok,
-        thinkTok,
-        respTok,
-        stepTotalTokens,
-        resolvedCost,
-        savedCost,
-        unpriced,
-      };
+      const speedRate = uaSpeedRateForStep(st);
 
-      for (const k of presetKeys) {
+      for (let pIdx = 0; pIdx < presetKeys.length; pIdx++) {
+        const k = presetKeys[pIdx];
         const w = presetWindows[k];
-        const matchesPreset =
-          k === 'all' ? true : tMs > 0 && tMs >= w.startMs && tMs <= w.endMs;
-        if (matchesPreset) {
-          accumulateStepIntoBucket(sessionBuckets[k], stepUsage, entry.cascadeId, st);
+        if (k === 'all' || (tMs > 0 && tMs >= w.startMs && tMs <= w.endMs)) {
+          const b = sessionBuckets[k];
+          if (!addedPresets[pIdx] && entry.cascadeId) {
+            b.conversationsSet.add(entry.cascadeId);
+            addedPresets[pIdx] = true;
+          }
+          accumulateStepScalarsIntoBucket(
+            b,
+            inTok,
+            cacheTok,
+            outTok,
+            thinkTok,
+            respTok,
+            stepTotalTokens,
+            resolvedCost,
+            savedCost,
+            unpriced,
+            speedRate
+          );
         }
       }
 
@@ -1105,7 +1541,23 @@ function computeFamilySessionBuckets({
             ? true
             : tMs > 0 && tMs >= selectedWindow.startMs && tMs <= selectedWindow.endMs;
         if (inSelectedWindow) {
-          accumulateStepIntoBucket(selectedSessionBucket, stepUsage, entry.cascadeId, st);
+          if (!addedSelected && entry.cascadeId) {
+            selectedSessionBucket.conversationsSet.add(entry.cascadeId);
+            addedSelected = true;
+          }
+          accumulateStepScalarsIntoBucket(
+            selectedSessionBucket,
+            inTok,
+            cacheTok,
+            outTok,
+            thinkTok,
+            respTok,
+            stepTotalTokens,
+            resolvedCost,
+            savedCost,
+            unpriced,
+            speedRate
+          );
         }
       }
     }
@@ -1207,11 +1659,16 @@ export function aggregateMultiWindowUsage({
   const timeZone = modelInputs ? resolveCachedLocalTimeZone() : '';
   const windows = [selectedWindow, ...Object.values(presetWindows)];
   const snapshot = lastUsageSnapshotsByEndpoint.get(endpointKey) || null;
-  const sameSnapshot = modelInputs && snapshot && timeZone === snapshot.timeZone &&
-    modelInputs.catalogRevision === snapshot.modelInputs.catalogRevision &&
-    modelInputs.phaseEpoch === snapshot.modelInputs.phaseEpoch &&
-    isDeepStrictEqual(modelInputs.dynamicModelMap, snapshot.modelInputs.dynamicModelMap) &&
-    sameUsageEntries(snapshot.entries, allEntriesToAggregate);
+  const sameSnapshot = Boolean(
+    modelInputs &&
+      snapshot &&
+      timeZone === snapshot.timeZone &&
+      modelInputs.catalogRevision === snapshot.modelInputs.catalogRevision &&
+      modelInputs.phaseEpoch === snapshot.modelInputs.phaseEpoch &&
+      (modelInputs.dynamicModelMap === snapshot.modelInputs.dynamicModelMap ||
+        isDeepStrictEqual(modelInputs.dynamicModelMap, snapshot.modelInputs.dynamicModelMap)) &&
+      sameUsageEntries(snapshot.entries, allEntriesToAggregate)
+  );
   const previous = sameSnapshot ? snapshot.ranges.get(selectedRangeCacheKey) : null;
   if (previous) {
     // 时钟继续前进，只有实际有步骤跨过窗口边界时才重新聚合。
@@ -1269,27 +1726,76 @@ export function aggregateMultiWindowUsage({
 
   const accountBuckets = {};
   const sessionBuckets = {};
-  for (const k of presetKeys) {
-    accountBuckets[k] = createUsageBucket();
-    sessionBuckets[k] = createUsageBucket();
+  const presetBucketList = new Array(presetKeys.length);
+  const presetSessionBucketList = new Array(presetKeys.length);
+  const presetStartMsList = new Float64Array(presetKeys.length);
+  const presetEndMsList = new Float64Array(presetKeys.length);
+  const presetIsAllList = new Uint8Array(presetKeys.length);
+  for (let i = 0; i < presetKeys.length; i++) {
+    const k = presetKeys[i];
+    const w = presetWindows[k];
+    const ab = createUsageBucket();
+    const sb = createUsageBucket();
+    accountBuckets[k] = ab;
+    sessionBuckets[k] = sb;
+    presetBucketList[i] = ab;
+    presetSessionBucketList[i] = sb;
+    presetStartMsList[i] = w.startMs;
+    presetEndMsList[i] = w.endMs;
+    presetIsAllList[i] = k === 'all' ? 1 : 0;
   }
   const usesPresetBucket = Object.hasOwn(presetWindows, selectedWindow.key);
   const selectedAccountBucket = accountBuckets[selectedWindow.key] || createUsageBucket();
   const selectedSessionBucket = sessionBuckets[selectedWindow.key] || createUsageBucket();
+  const selIsAll = selectedWindow.key === 'all';
+  const selStartMs = selectedWindow.startMs;
+  const selEndMs = selectedWindow.endMs;
   const perModelStats = new Map();
   const perSourceStats = new Map();
   const perConvStats = new Map();
   const perWorkspaceStats = new Map();
-  const selectedWindowSteps = [];
+  const selectedWindowSteps = uaCreateTrendStepCollector();
   let earliestSelectedStepMs = Infinity;
   let latestSelectedStepMs = 0;
 
-  for (const entry of allEntriesToAggregate) {
+  for (let eIdx = 0; eIdx < allEntriesToAggregate.length; eIdx++) {
+    const entry = allEntriesToAggregate[eIdx];
+    const entrySteps = entry.steps || [];
+    if (entrySteps.length === 0) continue;
+
     const { cascadeId, isCurrentConv } = entry;
+    const cidTrimmed = String(cascadeId || '').trim();
     const srcKey = entry.appSource || 'standalone';
     const srcName = USAGE_SOURCE_LABELS[srcKey] || `Antigravity (${srcKey})`;
+    const normWs = normalizeWorkspaceBucket(entry.workspaceUri);
+    const bounds = getStepsTimeBounds(entrySteps);
+    const activePresetIdxs = [];
+    for (let p = 0; p < presetKeys.length; p++) {
+      if (
+        presetIsAllList[p] ||
+        (bounds.maxMs > 0 && bounds.maxMs >= presetStartMsList[p] && bounds.minMs <= presetEndMsList[p])
+      ) {
+        activePresetIdxs.push(p);
+      }
+    }
+    const selCanOverlap =
+      selIsAll || (bounds.maxMs > 0 && bounds.maxMs >= selStartMs && bounds.minMs <= selEndMs);
 
-    const entrySteps = entry.steps || [];
+    const addedPresetAcc = new Uint8Array(presetKeys.length);
+    const addedPresetSes = new Uint8Array(presetKeys.length);
+    let addedSelAcc = false;
+    let addedSelSes = false;
+    let eCalls = 0;
+    let eIn = 0;
+    let eCache = 0;
+    let eOut = 0;
+    let eThink = 0;
+    let eResp = 0;
+    let eTotal = 0;
+    let eCost = 0;
+    let eUnpriced = 0;
+    let eMaxTs = 0;
+
     for (let sIdx = 0; sIdx < entrySteps.length; sIdx++) {
       const st = entrySteps[sIdx];
       if (!st || typeof st !== 'object') continue;
@@ -1303,62 +1809,189 @@ export function aggregateMultiWindowUsage({
           ? safeTok(st.responseTokens)
           : Math.max(0, outTok - thinkTok);
       const stepTotalTokens = inTok + cacheTok + outTok;
-      const stepCost = computeStepCost(st, mInfo.pricing);
+      const stepCost = uaComputeStepCostFast(st, mInfo.pricing, inTok, cacheTok, outTok);
       const resolvedCost = Number.isFinite(stepCost) ? stepCost : 0;
       const unpriced = stepCost === null ? 1 : 0;
       const tMs = Number(st.createdAtMs) > 0 ? Number(st.createdAtMs) : 0;
       const savedCost = mInfo.pricing
         ? (cacheTok / 1_000_000) * Math.max(0, mInfo.pricing.input - mInfo.pricing.cache)
         : 0;
-      const stepUsage = { inTok, cacheTok, outTok, thinkTok, respTok, stepTotalTokens,
-        resolvedCost, savedCost, unpriced };
+      const speedTtft = uaComputeStepSpeedAndTtft(st);
+      const speedRate = speedTtft.speedRate;
+      const formattedResp = st.responseModel ? uaFormatUpstreamCached(st.responseModel, mInfo) : '';
 
-      for (const k of presetKeys) {
-        const w = presetWindows[k];
-        const matchesPreset = k === 'all' ? true : tMs > 0 && tMs >= w.startMs && tMs <= w.endMs;
-        if (matchesPreset) {
-          accumulateStepIntoBucket(accountBuckets[k], stepUsage, cascadeId, st);
+      for (let ap = 0; ap < activePresetIdxs.length; ap++) {
+        const p = activePresetIdxs[ap];
+        if (presetIsAllList[p] || (tMs > 0 && tMs >= presetStartMsList[p] && tMs <= presetEndMsList[p])) {
+          const ab = presetBucketList[p];
+          if (!addedPresetAcc[p] && cascadeId) {
+            ab.conversationsSet.add(cascadeId);
+            addedPresetAcc[p] = 1;
+          }
+          accumulateStepScalarsIntoBucket(
+            ab,
+            inTok,
+            cacheTok,
+            outTok,
+            thinkTok,
+            respTok,
+            stepTotalTokens,
+            resolvedCost,
+            savedCost,
+            unpriced,
+            speedRate
+          );
           if (isCurrentConv) {
-            accumulateStepIntoBucket(sessionBuckets[k], stepUsage, cascadeId, st);
+            const sb = presetSessionBucketList[p];
+            if (!addedPresetSes[p] && cascadeId) {
+              sb.conversationsSet.add(cascadeId);
+              addedPresetSes[p] = 1;
+            }
+            accumulateStepScalarsIntoBucket(
+              sb,
+              inTok,
+              cacheTok,
+              outTok,
+              thinkTok,
+              respTok,
+              stepTotalTokens,
+              resolvedCost,
+              savedCost,
+              unpriced,
+              speedRate
+            );
           }
         }
       }
 
-      const inSelectedWindow =
-        selectedWindow.key === 'all'
-          ? true
-          : tMs > 0 && tMs >= selectedWindow.startMs && tMs <= selectedWindow.endMs;
-
-      if (inSelectedWindow) {
+      if (selCanOverlap && (selIsAll || (tMs > 0 && tMs >= selStartMs && tMs <= selEndMs))) {
         if (!usesPresetBucket) {
-          accumulateStepIntoBucket(selectedAccountBucket, stepUsage, cascadeId, st);
+          if (!addedSelAcc && cascadeId) {
+            selectedAccountBucket.conversationsSet.add(cascadeId);
+            addedSelAcc = true;
+          }
+          accumulateStepScalarsIntoBucket(
+            selectedAccountBucket,
+            inTok,
+            cacheTok,
+            outTok,
+            thinkTok,
+            respTok,
+            stepTotalTokens,
+            resolvedCost,
+            savedCost,
+            unpriced,
+            speedRate
+          );
           if (isCurrentConv) {
-            accumulateStepIntoBucket(selectedSessionBucket, stepUsage, cascadeId, st);
+            if (!addedSelSes && cascadeId) {
+              selectedSessionBucket.conversationsSet.add(cascadeId);
+              addedSelSes = true;
+            }
+            accumulateStepScalarsIntoBucket(
+              selectedSessionBucket,
+              inTok,
+              cacheTok,
+              outTok,
+              thinkTok,
+              respTok,
+              stepTotalTokens,
+              resolvedCost,
+              savedCost,
+              unpriced,
+              speedRate
+            );
           }
         }
         if (tMs > 0) {
           if (tMs < earliestSelectedStepMs) earliestSelectedStepMs = tMs;
           if (tMs > latestSelectedStepMs && tMs <= MAX_TREND_TIMESTAMP_MS) latestSelectedStepMs = tMs;
-          selectedWindowSteps.push({
+          uaPushTrendStep(
+            selectedWindowSteps,
             tMs,
-            tokens: stepTotalTokens,
-            inputTokens: inTok,
-            cacheReadTokens: cacheTok,
-            outputTokens: outTok,
-            thinkingTokens: thinkTok,
-            responseTokens: respTok,
-            costUsd: resolvedCost,
-            unpricedCalls: unpriced,
+            inTok,
+            cacheTok,
+            outTok,
+            thinkTok,
+            respTok,
+            resolvedCost,
+            unpriced,
             mInfo,
-            responseModel: st.responseModel || '',
-          });
+            formattedResp
+          );
         }
 
-        accumulateStepIntoSourceMap(perSourceStats, srcKey, srcName, stepUsage);
-        accumulateStepIntoModelMap(perModelStats, st, mInfo, stepCost);
-        accumulateStepIntoConversationMap(perConvStats, entry, srcKey, srcName, stepUsage, tMs);
-        accumulateStepIntoWorkspaceMap(perWorkspaceStats, entry, stepUsage, tMs);
+        eCalls += 1;
+        eIn += inTok;
+        eCache += cacheTok;
+        eOut += outTok;
+        eThink += thinkTok;
+        eResp += respTok;
+        eTotal += stepTotalTokens;
+        eCost += resolvedCost;
+        eUnpriced += unpriced;
+        if (tMs > eMaxTs) eMaxTs = tMs;
+        accumulateStepIntoModelMap(
+          perModelStats,
+          st,
+          mInfo,
+          stepCost,
+          inTok,
+          cacheTok,
+          outTok,
+          thinkTok,
+          respTok,
+          stepTotalTokens,
+          speedTtft,
+          formattedResp
+        );
       }
+    }
+
+    if (eCalls > 0) {
+      accumulateEntryScalarsIntoSourceMap(
+        perSourceStats,
+        srcKey,
+        srcName,
+        eCalls,
+        eIn,
+        eCache,
+        eResp,
+        eThink,
+        eTotal,
+        eCost,
+        eUnpriced
+      );
+      accumulateEntryScalarsIntoConversationMap(
+        perConvStats,
+        entry,
+        cidTrimmed,
+        srcKey,
+        srcName,
+        eCalls,
+        eIn,
+        eCache,
+        eResp,
+        eThink,
+        eTotal,
+        eCost,
+        eUnpriced,
+        eMaxTs
+      );
+      accumulateEntryScalarsIntoWorkspaceMap(
+        perWorkspaceStats,
+        normWs,
+        cidTrimmed,
+        eCalls,
+        eIn,
+        eCache,
+        eResp,
+        eThink,
+        eTotal,
+        eCost,
+        eUnpriced,
+        eMaxTs
+      );
     }
   }
 
@@ -1501,7 +2134,8 @@ export function aggregateSelectedWindowUsage({
       timeZone === snapshot.timeZone &&
       modelInputs.catalogRevision === snapshot.modelInputs.catalogRevision &&
       modelInputs.phaseEpoch === snapshot.modelInputs.phaseEpoch &&
-      isDeepStrictEqual(modelInputs.dynamicModelMap, snapshot.modelInputs.dynamicModelMap) &&
+      (modelInputs.dynamicModelMap === snapshot.modelInputs.dynamicModelMap ||
+        isDeepStrictEqual(modelInputs.dynamicModelMap, snapshot.modelInputs.dynamicModelMap)) &&
       sameUsageEntries(snapshot.entries, allEntriesToAggregate)
   );
 
@@ -1576,7 +2210,8 @@ export function aggregateSelectedWindowUsage({
   let earliestSelectedStepMs = Infinity;
   let latestSelectedStepMs = 0;
 
-  for (const entry of allEntriesToAggregate) {
+  for (let eIdx = 0; eIdx < allEntriesToAggregate.length; eIdx++) {
+    const entry = allEntriesToAggregate[eIdx];
     const steps = entry.steps || [];
     if (steps.length === 0) continue;
     if (canPruneByTime) {
@@ -1586,8 +2221,21 @@ export function aggregateSelectedWindowUsage({
       }
     }
     const { cascadeId, isCurrentConv } = entry;
+    const cidTrimmed = String(cascadeId || '').trim();
     const srcKey = entry.appSource || 'standalone';
     const srcName = USAGE_SOURCE_LABELS[srcKey] || `Antigravity (${srcKey})`;
+    const normWs = normalizeWorkspaceBucket(entry.workspaceUri);
+    let addedAcc = false;
+    let addedSes = false;
+    let eCalls = 0;
+    let eIn = 0;
+    let eCache = 0;
+    let eResp = 0;
+    let eThink = 0;
+    let eTotal = 0;
+    let eCost = 0;
+    let eUnpriced = 0;
+    let eMaxTs = 0;
 
     for (let sIdx = 0; sIdx < steps.length; sIdx++) {
       const st = steps[sIdx];
@@ -1607,13 +2255,20 @@ export function aggregateSelectedWindowUsage({
           ? safeTok(st.responseTokens)
           : Math.max(0, outTok - thinkTok);
       const stepTotalTokens = inTok + cacheTok + outTok;
-      const stepCost = computeStepCost(st, mInfo.pricing);
+      const stepCost = uaComputeStepCostFast(st, mInfo.pricing, inTok, cacheTok, outTok);
       const resolvedCost = Number.isFinite(stepCost) ? stepCost : 0;
       const unpriced = stepCost === null ? 1 : 0;
       const savedCost = mInfo.pricing
         ? (cacheTok / 1_000_000) * Math.max(0, mInfo.pricing.input - mInfo.pricing.cache)
         : 0;
-      const stepUsage = {
+      const speedRate = uaSpeedRateForStep(st);
+
+      if (!addedAcc && cascadeId) {
+        selectedAccountBucket.conversationsSet.add(cascadeId);
+        addedAcc = true;
+      }
+      accumulateStepScalarsIntoBucket(
+        selectedAccountBucket,
         inTok,
         cacheTok,
         outTok,
@@ -1623,11 +2278,26 @@ export function aggregateSelectedWindowUsage({
         resolvedCost,
         savedCost,
         unpriced,
-      };
-
-      accumulateStepIntoBucket(selectedAccountBucket, stepUsage, cascadeId, st);
+        speedRate
+      );
       if (isCurrentConv) {
-        accumulateStepIntoBucket(selectedSessionBucket, stepUsage, cascadeId, st);
+        if (!addedSes && cascadeId) {
+          selectedSessionBucket.conversationsSet.add(cascadeId);
+          addedSes = true;
+        }
+        accumulateStepScalarsIntoBucket(
+          selectedSessionBucket,
+          inTok,
+          cacheTok,
+          outTok,
+          thinkTok,
+          respTok,
+          stepTotalTokens,
+          resolvedCost,
+          savedCost,
+          unpriced,
+          speedRate
+        );
       }
 
       if (tMs > 0) {
@@ -1648,10 +2318,73 @@ export function aggregateSelectedWindowUsage({
         });
       }
 
-      accumulateStepIntoSourceMap(perSourceStats, srcKey, srcName, stepUsage);
-      accumulateStepIntoModelMap(perModelStats, st, mInfo, stepCost);
-      accumulateStepIntoConversationMap(perConvStats, entry, srcKey, srcName, stepUsage, tMs);
-      accumulateStepIntoWorkspaceMap(perWorkspaceStats, entry, stepUsage, tMs);
+      eCalls += 1;
+      eIn += inTok;
+      eCache += cacheTok;
+      eResp += respTok;
+      eThink += thinkTok;
+      eTotal += stepTotalTokens;
+      eCost += resolvedCost;
+      eUnpriced += unpriced;
+      if (tMs > eMaxTs) eMaxTs = tMs;
+      accumulateStepIntoModelMap(
+        perModelStats,
+        st,
+        mInfo,
+        stepCost,
+        inTok,
+        cacheTok,
+        outTok,
+        thinkTok,
+        respTok,
+        stepTotalTokens
+      );
+    }
+
+    if (eCalls > 0) {
+      accumulateEntryScalarsIntoSourceMap(
+        perSourceStats,
+        srcKey,
+        srcName,
+        eCalls,
+        eIn,
+        eCache,
+        eResp,
+        eThink,
+        eTotal,
+        eCost,
+        eUnpriced
+      );
+      accumulateEntryScalarsIntoConversationMap(
+        perConvStats,
+        entry,
+        cidTrimmed,
+        srcKey,
+        srcName,
+        eCalls,
+        eIn,
+        eCache,
+        eResp,
+        eThink,
+        eTotal,
+        eCost,
+        eUnpriced,
+        eMaxTs
+      );
+      accumulateEntryScalarsIntoWorkspaceMap(
+        perWorkspaceStats,
+        normWs,
+        cidTrimmed,
+        eCalls,
+        eIn,
+        eCache,
+        eResp,
+        eThink,
+        eTotal,
+        eCost,
+        eUnpriced,
+        eMaxTs
+      );
     }
   }
 
@@ -1779,7 +2512,15 @@ export function aggregateSessionUsageForFamily({
  * 批量预聚合全部 6 个用量页预设区间（复用同一次条目收集和时间剪枝），供前端进入「用量统计」时静默预取实现 0ms 瞬切。
  */
 export function aggregateConsumptionPresetBundle(params) {
-  const { activeCascadeId = null, activeFamilyCascadeIds = null, endpoint = null } = params || {};
+  const {
+    activeCascadeId = null,
+    activeFamilyCascadeIds = null,
+    resolveStepModel,
+    modelInputs = null,
+    endpoint = null,
+  } = params || {};
+  const isRemote = Boolean(endpoint && endpoint.isRemote);
+  const endpointKey = isRemote ? String(endpoint.id || 'remote') : 'local';
   const rawFamilyIds =
     activeFamilyCascadeIds instanceof Set
       ? Array.from(activeFamilyCascadeIds)
@@ -1788,8 +2529,21 @@ export function aggregateConsumptionPresetBundle(params) {
         : [];
   const familySet = new Set(rawFamilyIds.map((id) => String(id || '').toLowerCase()));
   const precollectedEntries = collectUsageEntriesToAggregate(familySet, endpoint);
-  const ranges = {};
-  let usageRevision = usageSnapshotRevisionSeq;
+  const familySig = buildFamilySig(familySet);
+  const nowMs = Date.now();
+  const timeZone = modelInputs ? resolveCachedLocalTimeZone() : '';
+
+  const snapshot = lastUsageSnapshotsByEndpoint.get(endpointKey) || null;
+  const sameSnapshot = Boolean(
+    modelInputs &&
+      snapshot &&
+      timeZone === snapshot.timeZone &&
+      modelInputs.catalogRevision === snapshot.modelInputs.catalogRevision &&
+      modelInputs.phaseEpoch === snapshot.modelInputs.phaseEpoch &&
+      (modelInputs.dynamicModelMap === snapshot.modelInputs.dynamicModelMap ||
+        isDeepStrictEqual(modelInputs.dynamicModelMap, snapshot.modelInputs.dynamicModelMap)) &&
+      sameUsageEntries(snapshot.entries, precollectedEntries)
+  );
 
   const packSlice = (agg) => ({
     selectedRange: {
@@ -1807,14 +2561,847 @@ export function aggregateConsumptionPresetBundle(params) {
     topWorkspaces: agg.topWorkspaces || [],
   });
 
+  const ranges = {};
+  let usageRevision = sameSnapshot ? snapshot.revision : usageSnapshotRevisionSeq;
+  const uncachedStates = [];
+
   for (const rangeKey of CONSUMPTION_PRESET_RANGE_KEYS) {
-    const agg = aggregateSelectedWindowUsage({
-      ...params,
-      filterOpts: { range: rangeKey },
-      precollectedEntries,
+    const selectedWindow = resolveTimeWindow(rangeKey, 0, 0, nowMs);
+    let cacheHit = null;
+    if (sameSnapshot) {
+      snapshot.selectedRanges ??= new Map();
+      const candidate =
+        snapshot.ranges.get(rangeKey) || snapshot.selectedRanges.get(rangeKey);
+      if (candidate) {
+        const prevWin = candidate.selectedWindow || candidate.windows?.[0] || selectedWindow;
+        const trend = planUsageTrend(selectedWindow, nowMs, candidate.earliest, candidate.latest);
+        const prevCheckWindows = candidate.checkWindows || [prevWin];
+        if (
+          trend.hourly === candidate.trend.hourly &&
+          trend.stepMs === candidate.trend.stepMs &&
+          trend.first === candidate.trend.first &&
+          trend.last === candidate.trend.last &&
+          sameUsageWindows(
+            prevCheckWindows.length === 1 ? prevCheckWindows : [prevWin],
+            [selectedWindow],
+            (snapshot.dates ??= sortedUsageTimestamps(precollectedEntries))
+          )
+        ) {
+          const res = candidate.result;
+          const resolvedSelectedSession =
+            candidate.familySig === familySig
+              ? res.finalizedSelectedSession
+              : computeFamilySessionBuckets({
+                  entries: precollectedEntries,
+                  familySet,
+                  presetKeys: [],
+                  presetWindows: {},
+                  selectedWindow,
+                  resolveStepModel,
+                }).finalizedSelectedSession;
+          cacheHit = {
+            usageRevision: snapshot.revision,
+            selectedWindow,
+            trendStartMs: trend.start,
+            trendEndMs: trend.end,
+            finalizedSelectedSession: resolvedSelectedSession,
+            finalizedSelectedAccount: res.finalizedSelectedAccount,
+            trendSeries: res.trendSeries,
+            sourcesBreakdown: res.sourcesBreakdown,
+            modelBreakdown: res.modelBreakdown,
+            topConversations: res.topConversations || [],
+            topWorkspaces: res.topWorkspaces || [],
+          };
+        }
+      }
+    }
+    if (cacheHit) {
+      ranges[rangeKey] = packSlice(cacheHit);
+    } else {
+      uncachedStates.push({
+        rangeKey,
+        selectedWindow,
+        isAll: rangeKey === 'all',
+        startMs: selectedWindow.startMs,
+        endMs: selectedWindow.endMs,
+        accountBucket: createUsageBucket(),
+        sessionBucket: createUsageBucket(),
+        perModelStats: new Map(),
+        perSourceStats: new Map(),
+        perConvStats: new Map(),
+        perWorkspaceStats: new Map(),
+        selectedWindowSteps: [],
+        earliestMs: Infinity,
+        latestMs: 0,
+      });
+    }
+  }
+
+  if (uncachedStates.length > 0) {
+    if (sameSnapshot && uncachedStates.length === CONSUMPTION_PRESET_RANGE_KEYS.length) {
+      const hadAnyCached = snapshot.ranges.size > 0 || (snapshot.selectedRanges?.size || 0) > 0;
+      if (hadAnyCached) {
+        snapshot.revision = ++usageSnapshotRevisionSeq;
+        snapshot.ranges.clear();
+        snapshot.selectedRanges.clear();
+        usageRevision = snapshot.revision;
+      }
+    }
+
+    const uCount = uncachedStates.length;
+    const sortedUncached = uncachedStates.slice().sort((a, b) => {
+      if (a.isAll !== b.isAll) return a.isAll ? 1 : -1;
+      if (b.startMs !== a.startMs) return b.startMs - a.startMs;
+      return a.endMs - b.endMs;
     });
-    usageRevision = agg.usageRevision;
-    ranges[rangeKey] = packSlice(agg);
+    let isNestedIntervals = uCount >= 2;
+    for (let u = 0; u < uCount - 1; u++) {
+      const cur = sortedUncached[u];
+      const nxt = sortedUncached[u + 1];
+      if (cur.isAll) {
+        isNestedIntervals = false;
+        break;
+      }
+      if (!nxt.isAll && (cur.startMs < nxt.startMs || cur.endMs > nxt.endMs)) {
+        isNestedIntervals = false;
+        break;
+      }
+    }
+
+    if (isNestedIntervals) {
+      const partCount = uCount;
+      const parts = new Array(partCount);
+      for (let p = 0; p < partCount; p++) {
+        parts[p] = {
+          accountBucket: createUsageBucket(),
+          sessionBucket: createUsageBucket(),
+          perModelStats: new Map(),
+          perSourceStats: new Map(),
+          perConvStats: new Map(),
+          perWorkspaceStats: new Map(),
+          trendCollector: uaCreateTrendStepCollector(),
+          earliestMs: Infinity,
+          latestMs: 0,
+        };
+      }
+      const pIsAll = new Uint8Array(partCount);
+      const pStart = new Float64Array(partCount);
+      const pEnd = new Float64Array(partCount);
+      for (let p = 0; p < partCount; p++) {
+        pIsAll[p] = sortedUncached[p].isAll ? 1 : 0;
+        pStart[p] = sortedUncached[p].startMs;
+        pEnd[p] = sortedUncached[p].endMs;
+      }
+      const widestIsAll = pIsAll[partCount - 1] === 1;
+      const widestStart = pStart[partCount - 1];
+      const widestEnd = pEnd[partCount - 1];
+
+      const pAddedAcc = new Uint8Array(partCount);
+      const pAddedSes = new Uint8Array(partCount);
+      const pCalls = new Int32Array(partCount);
+      const pIn = new Float64Array(partCount);
+      const pCache = new Float64Array(partCount);
+      const pResp = new Float64Array(partCount);
+      const pThink = new Float64Array(partCount);
+      const pTotal = new Float64Array(partCount);
+      const pCost = new Float64Array(partCount);
+      const pUnpriced = new Int32Array(partCount);
+      const pMaxTs = new Float64Array(partCount);
+
+      for (let eIdx = 0; eIdx < precollectedEntries.length; eIdx++) {
+        const entry = precollectedEntries[eIdx];
+        const steps = entry.steps || [];
+        if (steps.length === 0) continue;
+
+        const bounds = getStepsTimeBounds(steps);
+        let minActiveP = -1;
+        for (let p = 0; p < partCount; p++) {
+          if (pIsAll[p] || (bounds.maxMs > 0 && bounds.maxMs >= pStart[p] && bounds.minMs <= pEnd[p])) {
+            minActiveP = p;
+            break;
+          }
+        }
+        if (minActiveP < 0) continue;
+
+        const { cascadeId, isCurrentConv } = entry;
+        const cidTrimmed = String(cascadeId || '').trim();
+        const srcKey = entry.appSource || 'standalone';
+        const srcName = USAGE_SOURCE_LABELS[srcKey] || `Antigravity (${srcKey})`;
+        const normWs = normalizeWorkspaceBucket(entry.workspaceUri);
+
+        for (let p = minActiveP; p < partCount; p++) {
+          pAddedAcc[p] = 0;
+          pAddedSes[p] = 0;
+          pCalls[p] = 0;
+          pIn[p] = 0;
+          pCache[p] = 0;
+          pResp[p] = 0;
+          pThink[p] = 0;
+          pTotal[p] = 0;
+          pCost[p] = 0;
+          pUnpriced[p] = 0;
+          pMaxTs[p] = 0;
+        }
+
+        for (let sIdx = 0; sIdx < steps.length; sIdx++) {
+          const st = steps[sIdx];
+          if (!st || typeof st !== 'object') continue;
+          const tMs = Number(st.createdAtMs) > 0 ? Number(st.createdAtMs) : 0;
+          if (!widestIsAll && (tMs <= 0 || tMs < widestStart || tMs > widestEnd)) continue;
+
+          let targetP = -1;
+          for (let p = minActiveP; p < partCount; p++) {
+            if (pIsAll[p] || (tMs > 0 && tMs >= pStart[p] && tMs <= pEnd[p])) {
+              targetP = p;
+              break;
+            }
+          }
+          if (targetP < 0) continue;
+
+          const mInfo = resolveStepModel(st);
+          const inTok = safeTok(st.inputTokens);
+          const cacheTok = safeTok(st.cacheReadTokens);
+          const outTok = safeTok(st.outputTokens);
+          const thinkTok = safeTok(st.thinkingTokens);
+          const respTok =
+            st.responseTokens !== undefined && st.responseTokens !== null
+              ? safeTok(st.responseTokens)
+              : Math.max(0, outTok - thinkTok);
+          const stepTotalTokens = inTok + cacheTok + outTok;
+          const stepCost = uaComputeStepCostFast(st, mInfo.pricing, inTok, cacheTok, outTok);
+          const resolvedCost = Number.isFinite(stepCost) ? stepCost : 0;
+          const unpriced = stepCost === null ? 1 : 0;
+          const savedCost = mInfo.pricing
+            ? (cacheTok / 1_000_000) * Math.max(0, mInfo.pricing.input - mInfo.pricing.cache)
+            : 0;
+          const speedTtft = uaComputeStepSpeedAndTtft(st);
+          const speedRate = speedTtft.speedRate;
+          const formattedResp = st.responseModel ? uaFormatUpstreamCached(st.responseModel, mInfo) : '';
+
+          const part = parts[targetP];
+          if (!pAddedAcc[targetP] && cascadeId) {
+            part.accountBucket.conversationsSet.add(cascadeId);
+            pAddedAcc[targetP] = 1;
+          }
+          accumulateStepScalarsIntoBucket(
+            part.accountBucket,
+            inTok,
+            cacheTok,
+            outTok,
+            thinkTok,
+            respTok,
+            stepTotalTokens,
+            resolvedCost,
+            savedCost,
+            unpriced,
+            speedRate
+          );
+          if (isCurrentConv) {
+            if (!pAddedSes[targetP] && cascadeId) {
+              part.sessionBucket.conversationsSet.add(cascadeId);
+              pAddedSes[targetP] = 1;
+            }
+            accumulateStepScalarsIntoBucket(
+              part.sessionBucket,
+              inTok,
+              cacheTok,
+              outTok,
+              thinkTok,
+              respTok,
+              stepTotalTokens,
+              resolvedCost,
+              savedCost,
+              unpriced,
+              speedRate
+            );
+          }
+          if (tMs > 0) {
+            if (tMs < part.earliestMs) part.earliestMs = tMs;
+            if (tMs > part.latestMs && tMs <= MAX_TREND_TIMESTAMP_MS) part.latestMs = tMs;
+            uaPushTrendStep(
+              part.trendCollector,
+              tMs,
+              inTok,
+              cacheTok,
+              outTok,
+              thinkTok,
+              respTok,
+              resolvedCost,
+              unpriced,
+              mInfo,
+              formattedResp
+            );
+          }
+          pCalls[targetP] += 1;
+          pIn[targetP] += inTok;
+          pCache[targetP] += cacheTok;
+          pResp[targetP] += respTok;
+          pThink[targetP] += thinkTok;
+          pTotal[targetP] += stepTotalTokens;
+          pCost[targetP] += resolvedCost;
+          pUnpriced[targetP] += unpriced;
+          if (tMs > pMaxTs[targetP]) pMaxTs[targetP] = tMs;
+          accumulateStepIntoModelMap(
+            part.perModelStats,
+            st,
+            mInfo,
+            stepCost,
+            inTok,
+            cacheTok,
+            outTok,
+            thinkTok,
+            respTok,
+            stepTotalTokens,
+            speedTtft,
+            formattedResp
+          );
+        }
+
+        for (let p = minActiveP; p < partCount; p++) {
+          if (pCalls[p] <= 0) continue;
+          const part = parts[p];
+          accumulateEntryScalarsIntoSourceMap(
+            part.perSourceStats,
+            srcKey,
+            srcName,
+            pCalls[p],
+            pIn[p],
+            pCache[p],
+            pResp[p],
+            pThink[p],
+            pTotal[p],
+            pCost[p],
+            pUnpriced[p]
+          );
+          accumulateEntryScalarsIntoConversationMap(
+            part.perConvStats,
+            entry,
+            cidTrimmed,
+            srcKey,
+            srcName,
+            pCalls[p],
+            pIn[p],
+            pCache[p],
+            pResp[p],
+            pThink[p],
+            pTotal[p],
+            pCost[p],
+            pUnpriced[p],
+            pMaxTs[p]
+          );
+          accumulateEntryScalarsIntoWorkspaceMap(
+            part.perWorkspaceStats,
+            normWs,
+            cidTrimmed,
+            pCalls[p],
+            pIn[p],
+            pCache[p],
+            pResp[p],
+            pThink[p],
+            pTotal[p],
+            pCost[p],
+            pUnpriced[p],
+            pMaxTs[p]
+          );
+        }
+      }
+
+      const mergeUsageBucketInto = (dst, src, speedChunks) => {
+        dst.calls += src.calls;
+        dst.inputTokens += src.inputTokens;
+        dst.cacheReadTokens += src.cacheReadTokens;
+        dst.outputTokens += src.outputTokens;
+        dst.thinkingTokens += src.thinkingTokens;
+        dst.responseTokens += src.responseTokens;
+        dst.totalTokens += src.totalTokens;
+        dst.costUsd += src.costUsd;
+        dst.unpricedCalls += src.unpricedCalls;
+        dst.savedCostUsd += src.savedCostUsd;
+        for (const cid of src.conversationsSet) dst.conversationsSet.add(cid);
+        if (src.speedRates.length > 0) speedChunks.push(src.speedRates);
+      };
+
+      const mergeSourceStatsInto = (dstMap, srcMap) => {
+        for (const [k, s] of srcMap) {
+          let dst = dstMap.get(k);
+          if (!dst) {
+            dst = { ...s };
+            dstMap.set(k, dst);
+          } else {
+            dst.calls += s.calls;
+            dst.inputTokens += s.inputTokens;
+            dst.cacheReadTokens += s.cacheReadTokens;
+            dst.responseTokens += s.responseTokens;
+            dst.thinkingTokens += s.thinkingTokens;
+            dst.totalTokens += s.totalTokens;
+            dst.costUsd += s.costUsd;
+            dst.unpricedCalls += s.unpricedCalls;
+          }
+        }
+      };
+
+      const mergeConvStatsInto = (dstMap, srcMap) => {
+        for (const [k, s] of srcMap) {
+          let dst = dstMap.get(k);
+          if (!dst) {
+            dst = { ...s };
+            dstMap.set(k, dst);
+          } else {
+            if (!dst.title && s.title) dst.title = s.title;
+            dst.calls += s.calls;
+            dst.inputTokens += s.inputTokens;
+            dst.cacheReadTokens += s.cacheReadTokens;
+            dst.responseTokens += s.responseTokens;
+            dst.thinkingTokens += s.thinkingTokens;
+            dst.totalTokens += s.totalTokens;
+            dst.costUsd += s.costUsd;
+            dst.unpricedCalls += s.unpricedCalls;
+            if (s.lastTimestampMs > dst.lastTimestampMs) dst.lastTimestampMs = s.lastTimestampMs;
+          }
+        }
+      };
+
+      const mergeWorkspaceStatsInto = (dstMap, srcMap) => {
+        for (const [k, s] of srcMap) {
+          let dst = dstMap.get(k);
+          if (!dst) {
+            dst = { ...s, sessionIds: new Set(s.sessionIds) };
+            dstMap.set(k, dst);
+          } else {
+            for (const sid of s.sessionIds) dst.sessionIds.add(sid);
+            dst.calls += s.calls;
+            dst.inputTokens += s.inputTokens;
+            dst.cacheReadTokens += s.cacheReadTokens;
+            dst.responseTokens += s.responseTokens;
+            dst.thinkingTokens += s.thinkingTokens;
+            dst.totalTokens += s.totalTokens;
+            dst.costUsd += s.costUsd;
+            dst.unpricedCalls += s.unpricedCalls;
+            if (s.lastTimestampMs >= dst.lastTimestampMs) {
+              dst.lastTimestampMs = s.lastTimestampMs;
+              if (s.latestCascadeId) dst.latestCascadeId = s.latestCascadeId;
+            }
+          }
+        }
+      };
+
+      const mergeModelStatsInto = (dstMap, srcMap, rateChunksByModel) => {
+        for (const [k, s] of srcMap) {
+          let dst = dstMap.get(k);
+          if (!dst) {
+            dst = {
+              label: s.label,
+              shortName: s.shortName,
+              fallbackModelId: s.fallbackModelId,
+              upstreamModelCounts: new Map(s.upstreamModelCounts),
+              family: s.family,
+              calls: s.calls,
+              inputTokens: s.inputTokens,
+              cacheReadTokens: s.cacheReadTokens,
+              outputTokens: s.outputTokens,
+              thinkingTokens: s.thinkingTokens,
+              responseTokens: s.responseTokens,
+              totalTokens: s.totalTokens,
+              costUsd: s.costUsd,
+              unpricedCalls: s.unpricedCalls,
+              ttftSumSec: s.ttftSumSec,
+              ttftSampleCount: s.ttftSampleCount,
+              speedTokens: s.speedTokens,
+              speedSeconds: s.speedSeconds,
+              speedSampleCount: s.speedSampleCount,
+              speedExcludedCount: s.speedExcludedCount,
+              speedExcludedReasons: { ...s.speedExcludedReasons },
+              speedRates: [],
+              anomalySteps: s.anomalySteps,
+              anomalyCount: s.anomalyCount,
+              anomalyDangerCount: s.anomalyDangerCount,
+              anomalyTotalDelaySec: s.anomalyTotalDelaySec,
+              anomalyByKind: { ...s.anomalyByKind },
+            };
+            dstMap.set(k, dst);
+            rateChunksByModel.set(k, s.speedRates.length > 0 ? [s.speedRates] : []);
+          } else {
+            for (const [uName, uCnt] of s.upstreamModelCounts) {
+              dst.upstreamModelCounts.set(uName, (dst.upstreamModelCounts.get(uName) || 0) + uCnt);
+            }
+            dst.calls += s.calls;
+            dst.inputTokens += s.inputTokens;
+            dst.cacheReadTokens += s.cacheReadTokens;
+            dst.outputTokens += s.outputTokens;
+            dst.thinkingTokens += s.thinkingTokens;
+            dst.responseTokens += s.responseTokens;
+            dst.totalTokens += s.totalTokens;
+            dst.costUsd += s.costUsd;
+            dst.unpricedCalls += s.unpricedCalls;
+            dst.ttftSumSec += s.ttftSumSec;
+            dst.ttftSampleCount += s.ttftSampleCount;
+            dst.speedTokens += s.speedTokens;
+            dst.speedSeconds += s.speedSeconds;
+            dst.speedSampleCount += s.speedSampleCount;
+            dst.speedExcludedCount += s.speedExcludedCount;
+            for (const rk in s.speedExcludedReasons) {
+              dst.speedExcludedReasons[rk] =
+                (dst.speedExcludedReasons[rk] || 0) + s.speedExcludedReasons[rk];
+            }
+            if (s.speedRates.length > 0) rateChunksByModel.get(k).push(s.speedRates);
+            dst.anomalySteps += s.anomalySteps;
+            dst.anomalyCount += s.anomalyCount;
+            dst.anomalyDangerCount += s.anomalyDangerCount;
+            dst.anomalyTotalDelaySec += s.anomalyTotalDelaySec;
+            for (const ak in s.anomalyByKind) {
+              dst.anomalyByKind[ak] = (dst.anomalyByKind[ak] || 0) + s.anomalyByKind[ak];
+            }
+          }
+        }
+      };
+
+      const cumAccount = createUsageBucket();
+      const cumSession = createUsageBucket();
+      const cumAccSpeedChunks = [];
+      const cumSesSpeedChunks = [];
+      const cumSources = new Map();
+      const cumConvs = new Map();
+      const cumWorkspaces = new Map();
+      const cumModels = new Map();
+      const cumModelRateChunks = new Map();
+      const cumTrendChunks = [];
+      let cumEarliest = Infinity;
+      let cumLatest = 0;
+
+      for (let p = 0; p < partCount; p++) {
+        const part = parts[p];
+        const sl = sortedUncached[p];
+        mergeUsageBucketInto(cumAccount, part.accountBucket, cumAccSpeedChunks);
+        mergeUsageBucketInto(cumSession, part.sessionBucket, cumSesSpeedChunks);
+        mergeSourceStatsInto(cumSources, part.perSourceStats);
+        mergeConvStatsInto(cumConvs, part.perConvStats);
+        mergeWorkspaceStatsInto(cumWorkspaces, part.perWorkspaceStats);
+        mergeModelStatsInto(cumModels, part.perModelStats, cumModelRateChunks);
+        if (part.trendCollector.nums.length > 0) {
+          cumTrendChunks.push(part.trendCollector);
+        }
+        if (part.earliestMs < cumEarliest) cumEarliest = part.earliestMs;
+        if (part.latestMs > cumLatest) cumLatest = part.latestMs;
+
+        const { trend, trendStartMs, trendEndMs, trendSeries } = buildUsageTrendSeries(
+          sl.selectedWindow,
+          sl.selectedWindow,
+          { chunks: cumTrendChunks },
+          nowMs,
+          cumEarliest,
+          cumLatest
+        );
+        const flatAccBucket = {
+          ...cumAccount,
+          speedRates: uaFlattenNumberChunks(cumAccSpeedChunks),
+        };
+        const flatSesBucket = {
+          ...cumSession,
+          speedRates: uaFlattenNumberChunks(cumSesSpeedChunks),
+        };
+        for (const [mKey, mObj] of cumModels) {
+          const chunks = cumModelRateChunks.get(mKey);
+          mObj.speedRates = chunks && chunks.length > 0 ? uaFlattenNumberChunks(chunks) : [];
+        }
+        const sliceResult = {
+          usageRevision,
+          selectedWindow: sl.selectedWindow,
+          trendStartMs,
+          trendEndMs,
+          finalizedSelectedSession: finalizeUsageBucket(flatSesBucket),
+          finalizedSelectedAccount: finalizeUsageBucket(flatAccBucket),
+          trendSeries,
+          sourcesBreakdown: finalizeSourcesBreakdown(cumSources),
+          modelBreakdown: finalizeModelBreakdownMap(cumModels),
+          topConversations: finalizeTopConversationsMap(cumConvs),
+          topWorkspaces: finalizeTopWorkspacesMap(cumWorkspaces),
+        };
+        if (sameSnapshot) {
+          snapshot.selectedRanges ??= new Map();
+          snapshot.selectedRanges.delete(sl.rangeKey);
+          snapshot.selectedRanges.set(sl.rangeKey, {
+            familySig,
+            checkWindows: [sl.selectedWindow],
+            selectedWindow: sl.selectedWindow,
+            trend,
+            result: sliceResult,
+            earliest: cumEarliest,
+            latest: cumLatest,
+          });
+          if (snapshot.selectedRanges.size > 16) {
+            snapshot.selectedRanges.delete(snapshot.selectedRanges.keys().next().value);
+          }
+        }
+        ranges[sl.rangeKey] = packSlice(sliceResult);
+      }
+      return { usageRevision, ranges };
+    }
+
+    const anyAllUncached = uncachedStates.some((u) => u.isAll);
+    const matchingIdxs = new Array(uCount);
+    const addedAcc = new Uint8Array(uCount);
+    const addedSes = new Uint8Array(uCount);
+    const eCalls = new Int32Array(uCount);
+    const eIn = new Float64Array(uCount);
+    const eCache = new Float64Array(uCount);
+    const eResp = new Float64Array(uCount);
+    const eThink = new Float64Array(uCount);
+    const eTotal = new Float64Array(uCount);
+    const eCost = new Float64Array(uCount);
+    const eUnpriced = new Int32Array(uCount);
+    const eMaxTs = new Float64Array(uCount);
+
+    for (let eIdx = 0; eIdx < precollectedEntries.length; eIdx++) {
+      const entry = precollectedEntries[eIdx];
+      const steps = entry.steps || [];
+      if (steps.length === 0) continue;
+
+      const bounds = getStepsTimeBounds(steps);
+      let matchLen = 0;
+      let widestStartMs = Infinity;
+      let widestEndMs = 0;
+      for (let u = 0; u < uCount; u++) {
+        const st = uncachedStates[u];
+        if (st.isAll || (bounds.maxMs > 0 && bounds.maxMs >= st.startMs && bounds.minMs <= st.endMs)) {
+          matchingIdxs[matchLen++] = u;
+          if (!st.isAll) {
+            if (st.startMs < widestStartMs) widestStartMs = st.startMs;
+            if (st.endMs > widestEndMs) widestEndMs = st.endMs;
+          }
+        }
+      }
+      if (matchLen === 0) continue;
+
+      const { cascadeId, isCurrentConv } = entry;
+      const cidTrimmed = String(cascadeId || '').trim();
+      const srcKey = entry.appSource || 'standalone';
+      const srcName = USAGE_SOURCE_LABELS[srcKey] || `Antigravity (${srcKey})`;
+      const normWs = normalizeWorkspaceBucket(entry.workspaceUri);
+
+      for (let m = 0; m < matchLen; m++) {
+        const u = matchingIdxs[m];
+        addedAcc[u] = 0;
+        addedSes[u] = 0;
+        eCalls[u] = 0;
+        eIn[u] = 0;
+        eCache[u] = 0;
+        eResp[u] = 0;
+        eThink[u] = 0;
+        eTotal[u] = 0;
+        eCost[u] = 0;
+        eUnpriced[u] = 0;
+        eMaxTs[u] = 0;
+      }
+
+      for (let sIdx = 0; sIdx < steps.length; sIdx++) {
+        const st = steps[sIdx];
+        if (!st || typeof st !== 'object') continue;
+        const tMs = Number(st.createdAtMs) > 0 ? Number(st.createdAtMs) : 0;
+        if (!anyAllUncached && (tMs <= 0 || tMs < widestStartMs || tMs > widestEndMs)) {
+          continue;
+        }
+
+        const mInfo = resolveStepModel(st);
+        const inTok = safeTok(st.inputTokens);
+        const cacheTok = safeTok(st.cacheReadTokens);
+        const outTok = safeTok(st.outputTokens);
+        const thinkTok = safeTok(st.thinkingTokens);
+        const respTok =
+          st.responseTokens !== undefined && st.responseTokens !== null
+            ? safeTok(st.responseTokens)
+            : Math.max(0, outTok - thinkTok);
+        const stepTotalTokens = inTok + cacheTok + outTok;
+        const stepCost = uaComputeStepCostFast(st, mInfo.pricing, inTok, cacheTok, outTok);
+        const resolvedCost = Number.isFinite(stepCost) ? stepCost : 0;
+        const unpriced = stepCost === null ? 1 : 0;
+        const savedCost = mInfo.pricing
+          ? (cacheTok / 1_000_000) * Math.max(0, mInfo.pricing.input - mInfo.pricing.cache)
+          : 0;
+        const speedTtft = uaComputeStepSpeedAndTtft(st);
+        const speedRate = speedTtft.speedRate;
+        const formattedResp = st.responseModel ? uaFormatUpstreamCached(st.responseModel, mInfo) : '';
+
+        let sharedTrendStep = null;
+        for (let m = 0; m < matchLen; m++) {
+          const u = matchingIdxs[m];
+          const sl = uncachedStates[u];
+          if (!sl.isAll && (tMs <= 0 || tMs < sl.startMs || tMs > sl.endMs)) continue;
+
+          if (!addedAcc[u] && cascadeId) {
+            sl.accountBucket.conversationsSet.add(cascadeId);
+            addedAcc[u] = 1;
+          }
+          accumulateStepScalarsIntoBucket(
+            sl.accountBucket,
+            inTok,
+            cacheTok,
+            outTok,
+            thinkTok,
+            respTok,
+            stepTotalTokens,
+            resolvedCost,
+            savedCost,
+            unpriced,
+            speedRate
+          );
+          if (isCurrentConv) {
+            if (!addedSes[u] && cascadeId) {
+              sl.sessionBucket.conversationsSet.add(cascadeId);
+              addedSes[u] = 1;
+            }
+            accumulateStepScalarsIntoBucket(
+              sl.sessionBucket,
+              inTok,
+              cacheTok,
+              outTok,
+              thinkTok,
+              respTok,
+              stepTotalTokens,
+              resolvedCost,
+              savedCost,
+              unpriced,
+              speedRate
+            );
+          }
+
+          if (tMs > 0) {
+            if (tMs < sl.earliestMs) sl.earliestMs = tMs;
+            if (tMs > sl.latestMs && tMs <= MAX_TREND_TIMESTAMP_MS) sl.latestMs = tMs;
+            if (!sharedTrendStep) {
+              sharedTrendStep = {
+                tMs,
+                tokens: stepTotalTokens,
+                inputTokens: inTok,
+                cacheReadTokens: cacheTok,
+                outputTokens: outTok,
+                thinkingTokens: thinkTok,
+                responseTokens: respTok,
+                costUsd: resolvedCost,
+                unpricedCalls: unpriced,
+                mInfo,
+                responseModel: st.responseModel || '',
+              };
+            }
+            sl.selectedWindowSteps.push(sharedTrendStep);
+          }
+
+          eCalls[u] += 1;
+          eIn[u] += inTok;
+          eCache[u] += cacheTok;
+          eResp[u] += respTok;
+          eThink[u] += thinkTok;
+          eTotal[u] += stepTotalTokens;
+          eCost[u] += resolvedCost;
+          eUnpriced[u] += unpriced;
+          if (tMs > eMaxTs[u]) eMaxTs[u] = tMs;
+          accumulateStepIntoModelMap(
+            sl.perModelStats,
+            st,
+            mInfo,
+            stepCost,
+            inTok,
+            cacheTok,
+            outTok,
+            thinkTok,
+            respTok,
+            stepTotalTokens,
+            speedTtft,
+            formattedResp
+          );
+        }
+      }
+
+      for (let m = 0; m < matchLen; m++) {
+        const u = matchingIdxs[m];
+        if (eCalls[u] <= 0) continue;
+        const sl = uncachedStates[u];
+        accumulateEntryScalarsIntoSourceMap(
+          sl.perSourceStats,
+          srcKey,
+          srcName,
+          eCalls[u],
+          eIn[u],
+          eCache[u],
+          eResp[u],
+          eThink[u],
+          eTotal[u],
+          eCost[u],
+          eUnpriced[u]
+        );
+        accumulateEntryScalarsIntoConversationMap(
+          sl.perConvStats,
+          entry,
+          cidTrimmed,
+          srcKey,
+          srcName,
+          eCalls[u],
+          eIn[u],
+          eCache[u],
+          eResp[u],
+          eThink[u],
+          eTotal[u],
+          eCost[u],
+          eUnpriced[u],
+          eMaxTs[u]
+        );
+        accumulateEntryScalarsIntoWorkspaceMap(
+          sl.perWorkspaceStats,
+          normWs,
+          cidTrimmed,
+          eCalls[u],
+          eIn[u],
+          eCache[u],
+          eResp[u],
+          eThink[u],
+          eTotal[u],
+          eCost[u],
+          eUnpriced[u],
+          eMaxTs[u]
+        );
+      }
+    }
+
+    for (let u = 0; u < uCount; u++) {
+      const sl = uncachedStates[u];
+      const { trend, trendStartMs, trendEndMs, trendSeries } = buildUsageTrendSeries(
+        sl.selectedWindow,
+        sl.selectedWindow,
+        sl.selectedWindowSteps,
+        nowMs,
+        sl.earliestMs,
+        sl.latestMs
+      );
+      const sliceResult = {
+        usageRevision,
+        selectedWindow: sl.selectedWindow,
+        trendStartMs,
+        trendEndMs,
+        finalizedSelectedSession: finalizeUsageBucket(sl.sessionBucket),
+        finalizedSelectedAccount: finalizeUsageBucket(sl.accountBucket),
+        trendSeries,
+        sourcesBreakdown: finalizeSourcesBreakdown(sl.perSourceStats),
+        modelBreakdown: finalizeModelBreakdownMap(sl.perModelStats),
+        topConversations: finalizeTopConversationsMap(sl.perConvStats),
+        topWorkspaces: finalizeTopWorkspacesMap(sl.perWorkspaceStats),
+      };
+      if (sameSnapshot) {
+        snapshot.selectedRanges ??= new Map();
+        snapshot.selectedRanges.delete(sl.rangeKey);
+        snapshot.selectedRanges.set(sl.rangeKey, {
+          familySig,
+          checkWindows: [sl.selectedWindow],
+          selectedWindow: sl.selectedWindow,
+          trend,
+          result: sliceResult,
+          earliest: sl.earliestMs,
+          latest: sl.latestMs,
+        });
+        if (snapshot.selectedRanges.size > 16) {
+          snapshot.selectedRanges.delete(snapshot.selectedRanges.keys().next().value);
+        }
+      }
+      ranges[sl.rangeKey] = packSlice(sliceResult);
+    }
   }
 
   return { usageRevision, ranges };

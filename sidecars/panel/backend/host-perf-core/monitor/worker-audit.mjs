@@ -8,6 +8,38 @@ import { round1, sanitizePath } from './schema.mjs';
 const MIB = 1024 * 1024;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TERMINAL_ORCA_STATES = new Set(['succeeded', 'failed', 'stopped', 'abandoned', 'cancelled']);
+const CONV_EXTS = ['.pb', '.db', '.db-wal'];
+
+const MAX_SUBAGENT_CACHE_ENTRIES = 2048;
+const MAX_SQLITE_CACHE_ENTRIES = 16;
+const MAX_DIR_CACHE_ENTRIES = 32;
+const MAX_PBTXT_CACHE_ENTRIES = 2048;
+const ORCA_CLI_CACHE_TTL_MS = 15_000;
+
+const SUBAGENT_DISK_CACHE = new Map();
+const SQLITE_SUMMARIES_CACHE = new Map();
+const SWARM_EVENTS_CACHE = new Map();
+const ANNOTATIONS_DIR_CACHE = new Map();
+const PBTXT_ARCHIVED_CACHE = new Map();
+let cachedOrcaAudit = null;
+
+function setBounded(map, key, value, maxEntries) {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
+function statOrNull(targetPath) {
+  try {
+    return fs.statSync(targetPath);
+  } catch {
+    return null;
+  }
+}
 
 let cachedSqliteMod = undefined;
 
@@ -25,9 +57,10 @@ function loadBuiltinSqlite(explicitMod = null) {
 }
 
 function measureDirBytesBounded(dirPath, maxDepth = 4, maxFiles = 3000) {
-  if (!dirPath || !fs.existsSync(dirPath)) return { files: 0, bytes: 0 };
+  if (!dirPath) return { files: 0, bytes: 0, sampleFile: null };
   let files = 0;
   let bytes = 0;
+  let sampleFile = null;
   const stack = [{ dir: dirPath, depth: 0 }];
   while (stack.length > 0 && files < maxFiles) {
     const { dir, depth } = stack.pop();
@@ -46,40 +79,156 @@ function measureDirBytesBounded(dirPath, maxDepth = 4, maxFiles = 3000) {
       } else if (ent.isFile()) {
         files += 1;
         try {
-          bytes += fs.statSync(full).size;
+          const st = fs.statSync(full);
+          bytes += st.size;
+          if (!sampleFile || st.size > sampleFile.size) {
+            sampleFile = { path: full, mtimeMs: st.mtimeMs, size: st.size };
+          }
         } catch {
           // ignore transient file removal
         }
       }
     }
   }
-  return { files, bytes };
+  return { files, bytes, sampleFile };
 }
 
-function measureSubagentDiskBytes(id, brainDir, convDir) {
-  let bytes = 0;
-  let hasBrain = false;
-  let hasConv = false;
-
-  const brainSub = path.join(brainDir, id);
-  if (fs.existsSync(brainSub)) {
-    hasBrain = true;
-    bytes += measureDirBytesBounded(brainSub, 4, 2000).bytes;
+function buildConvFilesIndex(convDir) {
+  const index = new Set();
+  try {
+    const names = fs.readdirSync(convDir);
+    for (let i = 0; i < names.length; i += 1) {
+      index.add(names[i]);
+    }
+    return index;
+  } catch {
+    return null;
   }
+}
 
-  for (const ext of ['.pb', '.db', '.db-wal']) {
-    const convFile = path.join(convDir, `${id}${ext}`);
-    if (fs.existsSync(convFile)) {
+function statExistingConvFiles(id, convDir, convFileSet) {
+  const stats = [];
+  let bytes = 0;
+  let hasConv = false;
+  for (let i = 0; i < CONV_EXTS.length; i += 1) {
+    const name = `${id}${CONV_EXTS[i]}`;
+    if (convFileSet && !convFileSet.has(name)) continue;
+    const convFile = path.join(convDir, name);
+    const st = statOrNull(convFile);
+    if (st && st.isFile()) {
       hasConv = true;
-      try {
-        bytes += fs.statSync(convFile).size;
-      } catch {
-        // ignore transient file
+      bytes += st.size;
+      stats.push({ ext: CONV_EXTS[i], mtimeMs: st.mtimeMs, size: st.size });
+    }
+  }
+  return { hasConv, bytes, stats };
+}
+
+function isBrainCacheValid(cached, brainStat) {
+  if (!cached.hasBrain && !brainStat) return true;
+  if (cached.hasBrain !== Boolean(brainStat && brainStat.isDirectory())) return false;
+  if (brainStat.mtimeMs !== cached.brainMtimeMs) return false;
+  if (cached.sampleFile && cached.brainFiles <= 16) {
+    const sf = statOrNull(cached.sampleFile.path);
+    if (!sf || sf.mtimeMs !== cached.sampleFile.mtimeMs || sf.size !== cached.sampleFile.size) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function measureSubagentDiskBytes(id, resolvedBrainDir, resolvedConvDir, convFileSet) {
+  const brainSub = path.join(resolvedBrainDir, id);
+  const cacheKey = `${brainSub}\0${resolvedConvDir}`;
+  const brainStat = statOrNull(brainSub);
+  const brainIsDir = Boolean(brainStat && brainStat.isDirectory());
+
+  const cached = SUBAGENT_DISK_CACHE.get(cacheKey);
+  if (cached && isBrainCacheValid(cached, brainIsDir ? brainStat : null)) {
+    const convNow = statExistingConvFiles(id, resolvedConvDir, convFileSet);
+    if (
+      convNow.hasConv === cached.hasConv &&
+      convNow.bytes === cached.convBytes &&
+      convNow.stats.length === cached.convStats.length
+    ) {
+      let convMatch = true;
+      for (let i = 0; i < convNow.stats.length; i += 1) {
+        const a = convNow.stats[i];
+        const b = cached.convStats[i];
+        if (a.ext !== b.ext || a.mtimeMs !== b.mtimeMs || a.size !== b.size) {
+          convMatch = false;
+          break;
+        }
+      }
+      if (convMatch) {
+        return cached.result;
       }
     }
   }
 
-  return { bytes, diskMb: round1(bytes / MIB), hasBrain, hasConv };
+  let brainBytes = 0;
+  let brainFiles = 0;
+  let sampleFile = null;
+  if (brainIsDir) {
+    const measured = measureDirBytesBounded(brainSub, 4, 2000);
+    brainBytes = measured.bytes;
+    brainFiles = measured.files;
+    sampleFile = measured.sampleFile;
+  }
+
+  const conv = statExistingConvFiles(id, resolvedConvDir, convFileSet);
+  const totalBytes = brainBytes + conv.bytes;
+  const result = {
+    bytes: totalBytes,
+    diskMb: round1(totalBytes / MIB),
+    hasBrain: brainIsDir,
+    hasConv: conv.hasConv,
+  };
+
+  setBounded(
+    SUBAGENT_DISK_CACHE,
+    cacheKey,
+    {
+      hasBrain: brainIsDir,
+      brainMtimeMs: brainIsDir ? brainStat.mtimeMs : 0,
+      brainFiles,
+      sampleFile,
+      hasConv: conv.hasConv,
+      convBytes: conv.bytes,
+      convStats: conv.stats,
+      result,
+    },
+    MAX_SUBAGENT_CACHE_ENTRIES
+  );
+
+  return result;
+}
+
+function measureSwarmEventsCached(swarmEventsDir) {
+  const resolved = path.resolve(swarmEventsDir);
+  const dirStat = statOrNull(resolved);
+  if (!dirStat || !dirStat.isDirectory()) {
+    return { files: 0, bytes: 0 };
+  }
+  const cached = SWARM_EVENTS_CACHE.get(resolved);
+  if (cached && cached.mtimeMs === dirStat.mtimeMs) {
+    if (!cached.sampleFile || cached.files > 16) {
+      return cached.stats;
+    }
+    const sf = statOrNull(cached.sampleFile.path);
+    if (sf && sf.mtimeMs === cached.sampleFile.mtimeMs && sf.size === cached.sampleFile.size) {
+      return cached.stats;
+    }
+  }
+  const measured = measureDirBytesBounded(resolved, 2, 5000);
+  const stats = { files: measured.files, bytes: measured.bytes };
+  setBounded(
+    SWARM_EVENTS_CACHE,
+    resolved,
+    { mtimeMs: dirStat.mtimeMs, files: measured.files, sampleFile: measured.sampleFile, stats },
+    MAX_DIR_CACHE_ENTRIES
+  );
+  return stats;
 }
 
 function isSqliteHeaderReady(dbPath) {
@@ -169,12 +318,59 @@ export function isRawSummaryArchived(rawBlob) {
   return false;
 }
 
-function isPbtxtArchived(annotationsDir, id) {
+const ARCHIVED_PBTXT_RE = /^\s*archived\s*:\s*true\b/m;
+
+function readPbtxtBounded(pbtxtPath, fileSize) {
+  const maxBytes = 65536;
+  if (fileSize <= maxBytes) {
+    return fs.readFileSync(pbtxtPath, 'utf8');
+  }
+  const fd = fs.openSync(pbtxtPath, 'r');
   try {
-    const p = path.join(annotationsDir, `${id}.pbtxt`);
-    if (!fs.existsSync(p)) return false;
-    const raw = fs.readFileSync(p, 'utf8');
-    return /^\s*archived\s*:\s*true\b/m.test(raw);
+    const buf = Buffer.allocUnsafe(maxBytes);
+    const bytesRead = fs.readSync(fd, buf, 0, maxBytes, 0);
+    return buf.subarray(0, bytesRead).toString('utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function getAnnotationsPbtxtSet(annotationsDir) {
+  const resolved = path.resolve(annotationsDir);
+  const st = statOrNull(resolved);
+  if (!st || !st.isDirectory()) return null;
+  const cached = ANNOTATIONS_DIR_CACHE.get(resolved);
+  if (cached && cached.mtimeMs === st.mtimeMs) {
+    return cached.files;
+  }
+  const files = new Set();
+  try {
+    const names = fs.readdirSync(resolved);
+    for (let i = 0; i < names.length; i += 1) {
+      if (names[i].endsWith('.pbtxt')) files.add(names[i]);
+    }
+  } catch {
+    return null;
+  }
+  setBounded(ANNOTATIONS_DIR_CACHE, resolved, { mtimeMs: st.mtimeMs, files }, MAX_DIR_CACHE_ENTRIES);
+  return files;
+}
+
+function isPbtxtArchived(annotationsDir, id, pbtxtSet) {
+  try {
+    const fileName = `${id}.pbtxt`;
+    if (pbtxtSet && !pbtxtSet.has(fileName)) return false;
+    const p = path.resolve(annotationsDir, fileName);
+    const st = statOrNull(p);
+    if (!st || !st.isFile()) return false;
+    const cached = PBTXT_ARCHIVED_CACHE.get(p);
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      return cached.archived;
+    }
+    const raw = readPbtxtBounded(p, st.size);
+    const archived = ARCHIVED_PBTXT_RE.test(raw);
+    setBounded(PBTXT_ARCHIVED_CACHE, p, { mtimeMs: st.mtimeMs, size: st.size, archived }, MAX_PBTXT_CACHE_ENTRIES);
+    return archived;
   } catch {
     return false;
   }
@@ -189,6 +385,158 @@ function parseIsoMs(raw) {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+function querySummariesFromDb(dbPath, sqliteModule) {
+  const sqlite = loadBuiltinSqlite(sqliteModule);
+  if (!sqlite || typeof sqlite.DatabaseSync !== 'function') {
+    return null;
+  }
+  let rows = [];
+  let db = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+      try {
+        db.exec?.('PRAGMA busy_timeout = 1000');
+      } catch {
+        // ignore if mock DatabaseSync has no exec
+      }
+      try {
+        rows = db
+          .prepare(
+            `SELECT
+               conversation_id,
+               status,
+               source,
+               parent_conversation_id,
+               nesting_depth,
+               agent_name,
+               killed,
+               step_count,
+               last_modified_time,
+               raw_summary
+             FROM conversation_summaries`
+          )
+          .all();
+      } catch {
+        rows = db
+          .prepare(
+            `SELECT
+               conversation_id,
+               status,
+               source,
+               parent_conversation_id,
+               nesting_depth,
+               agent_name,
+               killed,
+               step_count,
+               last_modified_time
+             FROM conversation_summaries`
+          )
+          .all();
+      }
+      break;
+    } catch (err) {
+      const msg = String(err?.message || '');
+      if (attempt === 0 && /locked|busy/i.test(msg)) {
+        try {
+          db?.close?.();
+        } catch {
+          // ignore
+        }
+        db = null;
+        continue;
+      }
+      return null;
+    } finally {
+      try {
+        db?.close?.();
+      } catch {
+        // ignore close error
+      }
+      db = null;
+    }
+  }
+
+  const allIds = new Set();
+  for (let i = 0; i < rows.length; i += 1) {
+    const id = String(rows[i]?.conversation_id || '').trim();
+    if (id) allIds.add(id);
+  }
+
+  const subagentRows = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const r = rows[i];
+    const id = String(r?.conversation_id || '').trim();
+    if (!UUID_RE.test(id)) continue;
+    const parentId = String(r?.parent_conversation_id || '').trim();
+    const depth = Number(r?.nesting_depth || 0);
+    const source = Number(r?.source || 0);
+    if (!parentId && depth <= 0 && source !== 16) continue;
+
+    const killed = Boolean(Number(r?.killed) || r?.killed === true);
+    const statusStr = String(r?.status || '');
+    const isRunning = !killed && statusStr.includes('RUNNING');
+    const parentExists = !parentId || allIds.has(parentId);
+    const lastModMs = parseIsoMs(r?.last_modified_time);
+    const archivedViaBlob = !killed && !isRunning && isRawSummaryArchived(r?.raw_summary);
+
+    subagentRows.push({
+      id,
+      shortId: id.slice(0, 8),
+      parentExists,
+      depth,
+      killed,
+      isRunning,
+      agentName: String(r?.agent_name || 'subagent'),
+      steps: Number(r?.step_count || 0),
+      lastModMs,
+      archivedViaBlob,
+    });
+  }
+
+  return { totalConversations: rows.length, subagentRows };
+}
+
+function loadParsedSummaries(dbPath, sqliteModule) {
+  const resolvedDbPath = path.resolve(dbPath);
+  if (!sqliteModule) {
+    const dbSt = statOrNull(resolvedDbPath);
+    if (!dbSt || !dbSt.isFile()) return null;
+    const walSt = statOrNull(`${resolvedDbPath}-wal`);
+    const walMtime = walSt ? walSt.mtimeMs : 0;
+    const walSize = walSt ? walSt.size : 0;
+    const cached = SQLITE_SUMMARIES_CACHE.get(resolvedDbPath);
+    if (
+      cached &&
+      cached.dbMtimeMs === dbSt.mtimeMs &&
+      cached.dbSize === dbSt.size &&
+      cached.walMtimeMs === walMtime &&
+      cached.walSize === walSize
+    ) {
+      return cached.parsed;
+    }
+    if (!isSqliteHeaderReady(resolvedDbPath)) return null;
+    const parsed = querySummariesFromDb(resolvedDbPath, null);
+    if (!parsed) return null;
+    setBounded(
+      SQLITE_SUMMARIES_CACHE,
+      resolvedDbPath,
+      {
+        dbMtimeMs: dbSt.mtimeMs,
+        dbSize: dbSt.size,
+        walMtimeMs: walMtime,
+        walSize: walSize,
+        parsed,
+      },
+      MAX_SQLITE_CACHE_ENTRIES
+    );
+    return parsed;
+  }
+
+  if (!fs.existsSync(resolvedDbPath)) return null;
+  return querySummariesFromDb(resolvedDbPath, sqliteModule);
+}
+
 export function collectSubagentResidue({
   homeDir = os.homedir(),
   staleHours = 24,
@@ -197,12 +545,12 @@ export function collectSubagentResidue({
 } = {}) {
   const agyDir = path.join(homeDir, '.gemini', 'antigravity');
   const dbPath = path.join(agyDir, 'conversation_summaries.db');
-  const brainDir = path.join(agyDir, 'brain');
-  const convDir = path.join(agyDir, 'conversations');
+  const brainDir = path.resolve(agyDir, 'brain');
+  const convDir = path.resolve(agyDir, 'conversations');
   const annotationsDir = path.join(agyDir, 'annotations');
   const swarmEventsDir = path.join(agyDir, 'sidecar_data', 'swarm', 'swarm_board', 'events');
 
-  const swarmStats = measureDirBytesBounded(swarmEventsDir, 2, 5000);
+  const swarmStats = measureSwarmEventsCached(swarmEventsDir);
   const swarmEventFiles = swarmStats.files;
   const swarmEventMb = round1(swarmStats.bytes / MIB);
 
@@ -224,93 +572,15 @@ export function collectSubagentResidue({
     samples: [],
   };
 
-  if (!fs.existsSync(dbPath) || (!sqliteModule && !isSqliteHeaderReady(dbPath))) {
+  const parsedDb = loadParsedSummaries(dbPath, sqliteModule);
+  if (!parsedDb) {
     return empty;
   }
 
-  const sqlite = loadBuiltinSqlite(sqliteModule);
-  if (!sqlite || typeof sqlite.DatabaseSync !== 'function') {
-    return empty;
-  }
+  const { totalConversations, subagentRows } = parsedDb;
+  const convFileSet = buildConvFilesIndex(convDir);
+  let pbtxtSet = undefined;
 
-  let rows = [];
-  let db = null;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
-      try {
-        db.exec?.('PRAGMA busy_timeout = 1000');
-      } catch {
-        // ignore if mock DatabaseSync has no exec
-      }
-      try {
-        rows = db
-          .prepare(
-            `SELECT
-               conversation_id,
-               title,
-               status,
-               source,
-               parent_conversation_id,
-               nesting_depth,
-               agent_name,
-               not_fully_idle,
-               killed,
-               step_count,
-               last_modified_time,
-               raw_summary
-             FROM conversation_summaries`
-          )
-          .all();
-      } catch {
-        rows = db
-          .prepare(
-            `SELECT
-               conversation_id,
-               title,
-               status,
-               source,
-               parent_conversation_id,
-               nesting_depth,
-               agent_name,
-               not_fully_idle,
-               killed,
-               step_count,
-               last_modified_time
-             FROM conversation_summaries`
-          )
-          .all();
-      }
-      break;
-    } catch (err) {
-      const msg = String(err?.message || '');
-      if (attempt === 0 && /locked|busy/i.test(msg)) {
-        try {
-          db?.close?.();
-        } catch {
-          // ignore
-        }
-        db = null;
-        continue;
-      }
-      return empty;
-    } finally {
-      try {
-        db?.close?.();
-      } catch {
-        // ignore close error
-      }
-      db = null;
-    }
-  }
-
-  const byId = new Map();
-  for (const r of rows) {
-    const id = String(r?.conversation_id || '').trim();
-    if (id) byId.set(id, r);
-  }
-
-  let totalSubagents = 0;
   let activeSubagents = 0;
   let orphanParentCount = 0;
   let killedBytes = 0;
@@ -318,66 +588,57 @@ export function collectSubagentResidue({
   const killedEntries = [];
   const staleIdleEntries = [];
 
-  for (const r of rows) {
-    const id = String(r?.conversation_id || '').trim();
-    if (!UUID_RE.test(id)) continue;
-    const parentId = String(r?.parent_conversation_id || '').trim();
-    const depth = Number(r?.nesting_depth || 0);
-    const source = Number(r?.source || 0);
-    const isChild = Boolean(parentId) || depth > 0 || source === 16;
-    if (!isChild) continue;
-
-    totalSubagents += 1;
-    const killed = Boolean(Number(r?.killed) || r?.killed === true);
-    const statusStr = String(r?.status || '');
-    const isRunning = !killed && statusStr.includes('RUNNING');
-    if (isRunning) {
+  for (let i = 0; i < subagentRows.length; i += 1) {
+    const r = subagentRows[i];
+    if (r.isRunning) {
       activeSubagents += 1;
       continue;
     }
 
-    const parentExists = !parentId || byId.has(parentId);
-    if (!parentExists) {
+    if (!r.parentExists) {
       orphanParentCount += 1;
     }
 
-    const lastModMs = parseIsoMs(r?.last_modified_time);
-    const ageHours = lastModMs > 0 ? Math.max(0, round1((nowMs - lastModMs) / 3_600_000)) : 999;
+    const ageHours = r.lastModMs > 0 ? Math.max(0, round1((nowMs - r.lastModMs) / 3_600_000)) : 999;
 
-    if (killed) {
-      const disk = measureSubagentDiskBytes(id, brainDir, convDir);
+    if (r.killed) {
+      const disk = measureSubagentDiskBytes(r.id, brainDir, convDir, convFileSet);
       killedBytes += disk.bytes;
       killedEntries.push({
-        id,
-        shortId: id.slice(0, 8),
+        id: r.id,
+        shortId: r.shortId,
         kind: 'killed',
-        agentName: String(r?.agent_name || 'subagent'),
-        depth,
-        steps: Number(r?.step_count || 0),
+        agentName: r.agentName,
+        depth: r.depth,
+        steps: r.steps,
         ageHours,
         diskMb: disk.diskMb,
         hasBrain: disk.hasBrain,
         hasConv: disk.hasConv,
-        parentExists,
+        parentExists: r.parentExists,
       });
-    } else if (ageHours >= staleHours || !parentExists) {
-      if (isRawSummaryArchived(r?.raw_summary) || isPbtxtArchived(annotationsDir, id)) {
+    } else if (ageHours >= staleHours || !r.parentExists) {
+      if (r.archivedViaBlob) continue;
+      if (pbtxtSet === undefined) {
+        pbtxtSet = getAnnotationsPbtxtSet(annotationsDir);
+      }
+      if (isPbtxtArchived(annotationsDir, r.id, pbtxtSet)) {
         continue;
       }
-      const disk = measureSubagentDiskBytes(id, brainDir, convDir);
+      const disk = measureSubagentDiskBytes(r.id, brainDir, convDir, convFileSet);
       staleIdleBytes += disk.bytes;
       staleIdleEntries.push({
-        id,
-        shortId: id.slice(0, 8),
-        kind: parentExists ? 'stale-idle' : 'orphan-parent',
-        agentName: String(r?.agent_name || 'subagent'),
-        depth,
-        steps: Number(r?.step_count || 0),
+        id: r.id,
+        shortId: r.shortId,
+        kind: r.parentExists ? 'stale-idle' : 'orphan-parent',
+        agentName: r.agentName,
+        depth: r.depth,
+        steps: r.steps,
         ageHours,
         diskMb: disk.diskMb,
         hasBrain: disk.hasBrain,
         hasConv: disk.hasConv,
-        parentExists,
+        parentExists: r.parentExists,
       });
     }
   }
@@ -388,8 +649,8 @@ export function collectSubagentResidue({
   return {
     installed: true,
     sqliteAvailable: true,
-    totalConversations: rows.length,
-    totalSubagents,
+    totalConversations,
+    totalSubagents: subagentRows.length,
     activeSubagents,
     killedCount: killedEntries.length,
     killedDiskMb: round1(killedBytes / MIB),
@@ -408,6 +669,7 @@ export function collectOrcaWorkerAudit({
   homeDir = os.homedir(),
   execFileSync = nodeExecFileSync,
   enabled = true,
+  cacheTtlMs = execFileSync === nodeExecFileSync ? ORCA_CLI_CACHE_TTL_MS : 0,
 } = {}) {
   const unavailable = {
     available: false,
@@ -421,6 +683,17 @@ export function collectOrcaWorkerAudit({
 
   if (!enabled || typeof execFileSync !== 'function') {
     return unavailable;
+  }
+
+  const now = Date.now();
+  if (
+    cacheTtlMs > 0 &&
+    execFileSync === nodeExecFileSync &&
+    cachedOrcaAudit &&
+    cachedOrcaAudit.homeDir === homeDir &&
+    now - cachedOrcaAudit.cachedAtMs < cacheTtlMs
+  ) {
+    return cachedOrcaAudit.value;
   }
 
   try {
@@ -481,7 +754,7 @@ export function collectOrcaWorkerAudit({
       }
     }
 
-    return {
+    const result = {
       available: true,
       total: workers.length,
       liveCount,
@@ -490,7 +763,14 @@ export function collectOrcaWorkerAudit({
       unreleasedDispatches,
       samples,
     };
+    if (cacheTtlMs > 0 && execFileSync === nodeExecFileSync) {
+      cachedOrcaAudit = { homeDir, cachedAtMs: now, value: result };
+    }
+    return result;
   } catch {
+    if (cacheTtlMs > 0 && execFileSync === nodeExecFileSync) {
+      cachedOrcaAudit = { homeDir, cachedAtMs: now, value: unavailable };
+    }
     return unavailable;
   }
 }

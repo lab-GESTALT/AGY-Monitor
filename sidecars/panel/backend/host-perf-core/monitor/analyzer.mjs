@@ -3,7 +3,7 @@ import {
   EXIT_CODES,
   DEFAULT_THRESHOLDS,
   round1,
-  classifyAntigravityRole,
+  classifyAntigravityRoleLower,
   summarizeAntigravityRender,
 } from './schema.mjs';
 
@@ -19,67 +19,257 @@ const RUNAWAY_BG_CPU_EXCLUDED = new Set([
   'chrome-headless-shell',
 ]);
 
+const VIRTUAL_DISPLAY_RE = /virtual|gameviewer|parsec|oray/i;
+const MAGPIE_GUI_RE = /\bgui\b/i;
+
 function lower(value) {
   return String(value || '').toLowerCase();
 }
 
-function buildTopSpenders(snapshot) {
-  const pool = new Map();
-  for (const list of [snapshot.watched || [], snapshot.topCpu || [], snapshot.topRam || []]) {
-    for (const p of list) {
-      if (!p || typeof p.pid !== 'number') continue;
-      if (!pool.has(p.pid)) {
-        pool.set(p.pid, p);
-      }
-    }
+function insertTop6(arr, item, scoreKey) {
+  const score = item[scoreKey];
+  if (arr.length === 6 && score <= arr[5][scoreKey]) return;
+  let pos = arr.length;
+  while (pos > 0 && score > arr[pos - 1][scoreKey]) {
+    pos -= 1;
   }
-  const unique = [...pool.values()];
+  if (pos >= 6) return;
+  arr.splice(pos, 0, item);
+  if (arr.length > 6) arr.pop();
+}
 
-  const byCpu = [...unique]
-    .sort((a, b) => (Number(b.oneCorePct) || 0) - (Number(a.oneCorePct) || 0))
-    .slice(0, 6)
-    .map((p) => ({
-      pid: p.pid,
-      name: p.name,
-      oneCorePct: Number(p.oneCorePct) || 0,
-      allCoresPct: Number(p.allCoresPct) || 0,
-      cpuSec: Number(p.cpuSec) || 0,
-      ramMb: Number(p.ramMb) || 0,
-    }));
+function pushTopSpender(state, p) {
+  if (!p || typeof p.pid !== 'number') return;
+  if (state.seenPids.has(p.pid)) return;
+  state.seenPids.add(p.pid);
 
-  const byRam = [...unique]
-    .sort((a, b) => (Number(b.ramMb) || 0) - (Number(a.ramMb) || 0))
-    .slice(0, 6)
-    .map((p) => ({
-      pid: p.pid,
-      name: p.name,
-      ramMb: Number(p.ramMb) || 0,
-      oneCorePct: Number(p.oneCorePct) || 0,
-      handles: Number(p.handles) || 0,
-    }));
+  const oneCorePct = Number(p.oneCorePct) || 0;
+  const ramMb = Number(p.ramMb) || 0;
+  const readMb = Number(p.readMb) || 0;
+  const writeMb = Number(p.writeMb) || 0;
+  const totalIoMb = round1(readMb + writeMb);
 
-  const byIo = [...unique]
-    .map((p) => ({
-      pid: p.pid,
-      name: p.name,
-      readMb: Number(p.readMb) || 0,
-      writeMb: Number(p.writeMb) || 0,
-      totalIoMb: round1((Number(p.readMb) || 0) + (Number(p.writeMb) || 0)),
-      pageFaults: Number(p.pageFaults) || 0,
-    }))
-    .sort((a, b) => b.totalIoMb - a.totalIoMb)
-    .slice(0, 6);
+  const byCpu = state.byCpu;
+  if (byCpu.length < 6 || oneCorePct > byCpu[5].oneCorePct) {
+    insertTop6(
+      byCpu,
+      {
+        pid: p.pid,
+        name: p.name,
+        oneCorePct,
+        allCoresPct: Number(p.allCoresPct) || 0,
+        cpuSec: Number(p.cpuSec) || 0,
+        ramMb,
+      },
+      'oneCorePct'
+    );
+  }
 
-  return { byCpu, byRam, byIo };
+  const byRam = state.byRam;
+  if (byRam.length < 6 || ramMb > byRam[5].ramMb) {
+    insertTop6(
+      byRam,
+      {
+        pid: p.pid,
+        name: p.name,
+        ramMb,
+        oneCorePct,
+        handles: Number(p.handles) || 0,
+      },
+      'ramMb'
+    );
+  }
+
+  const byIo = state.byIo;
+  if (byIo.length < 6 || totalIoMb > byIo[5].totalIoMb) {
+    insertTop6(
+      byIo,
+      {
+        pid: p.pid,
+        name: p.name,
+        readMb,
+        writeMb,
+        totalIoMb,
+        pageFaults: Number(p.pageFaults) || 0,
+      },
+      'totalIoMb'
+    );
+  }
+}
+
+function isBetterMagpie(candidate, best, candidateCmdLower, bestCmdLower) {
+  if (!best) return true;
+  const cpuDiff = (Number(candidate.oneCorePct) || 0) - (Number(best.oneCorePct) || 0);
+  if (cpuDiff !== 0) return cpuDiff > 0;
+  const rateDiff =
+    (Number(candidate.readMbPerSec ?? 0) || 0) - (Number(best.readMbPerSec ?? 0) || 0);
+  if (rateDiff !== 0) return rateDiff > 0;
+  const candPriority = candidateCmdLower.includes('tray') || Number(candidate.cpuSec) > 60 ? 1 : 0;
+  const bestPriority = bestCmdLower.includes('tray') || Number(best.cpuSec) > 60 ? 1 : 0;
+  if (candPriority !== bestPriority) return candPriority > bestPriority;
+  return (Number(candidate.cpuSec) || 0) > (Number(best.cpuSec) || 0);
 }
 
 export function analyzeSnapshot(snapshot, customThresholds = {}) {
   const thresholds = { ...DEFAULT_THRESHOLDS, ...customThresholds };
   const findings = [];
   const watched = Array.isArray(snapshot?.watched) ? snapshot.watched : [];
+  const topCpu = Array.isArray(snapshot?.topCpu) ? snapshot.topCpu : [];
+  const topRam = Array.isArray(snapshot?.topRam) ? snapshot.topRam : [];
   const displays = Array.isArray(snapshot?.displays) ? snapshot.displays : [];
 
   const freeRamMb = snapshot?.memory?.freeRamMb;
+  const needExtRam = typeof freeRamMb === 'number' && freeRamMb < thresholds.warnFreeRamMb;
+
+  const topSpendersState = {
+    seenPids: new Set(),
+    byCpu: [],
+    byRam: [],
+    byIo: [],
+  };
+
+  let agyGpu = null;
+  let occlusionDisabled = false;
+  let maxRendererWriteMb = 0;
+  let maxRendererOneCorePct = 0;
+  let hasLiveWriteRate = false;
+  let maxRendererWriteMbPerSecRaw = 0;
+  let topSidecar = null;
+  let dwm = null;
+  let gw = null;
+  let compressionRamMb = 0;
+  let topExtWatched = null;
+  let topExtTopRam = null;
+  const headlessBrowserPids = [];
+  const magpiePool = new Map();
+  const bgCpuMap = new Map();
+
+  for (let i = 0; i < watched.length; i += 1) {
+    const p = watched[i];
+    if (!p) continue;
+    pushTopSpender(topSpendersState, p);
+
+    const pname = lower(p.name);
+    if (!pname) continue;
+
+    if (pname === 'antigravity') {
+      const pcmd = lower(p.cmd);
+      const role = classifyAntigravityRoleLower(pcmd);
+      if (role === 'gpu-process' && !agyGpu) {
+        agyGpu = p;
+        occlusionDisabled = pcmd.includes('calculatenativewinocclusion');
+      } else if (role === 'renderer') {
+        const wMb = Number(p.writeMb) || 0;
+        if (wMb > maxRendererWriteMb) maxRendererWriteMb = wMb;
+        const cPct = Number(p.oneCorePct) || 0;
+        if (cPct > maxRendererOneCorePct) maxRendererOneCorePct = cPct;
+        if (typeof p.writeMbPerSec === 'number' && Number.isFinite(p.writeMbPerSec)) {
+          hasLiveWriteRate = true;
+          if (p.writeMbPerSec > maxRendererWriteMbPerSecRaw) {
+            maxRendererWriteMbPerSecRaw = p.writeMbPerSec;
+          }
+        }
+      } else if (role === 'sidecar') {
+        if (
+          !topSidecar ||
+          (Number(p.readMbPerSec ?? 0) || 0) > (Number(topSidecar.readMbPerSec ?? 0) || 0) ||
+          ((Number(p.readMbPerSec ?? 0) || 0) === (Number(topSidecar.readMbPerSec ?? 0) || 0) &&
+            (Number(p.oneCorePct) || 0) > (Number(topSidecar.oneCorePct) || 0))
+        ) {
+          topSidecar = p;
+        }
+      }
+    } else if (pname === 'dwm') {
+      if (!dwm) dwm = p;
+    } else if (pname === 'gwctlsrv') {
+      if (!gw) gw = p;
+    } else if (pname === 'chrome-headless-shell') {
+      headlessBrowserPids.push(p.pid);
+    } else if (pname === 'memory compression') {
+      const rMb = Number(p.ramMb) || 0;
+      if (rMb > compressionRamMb) compressionRamMb = rMb;
+    } else if (pname === 'magpie' && typeof p.pid === 'number') {
+      const prev = magpiePool.get(p.pid);
+      if (!prev || (Number(p.oneCorePct) || 0) > (Number(prev.oneCorePct) || 0)) {
+        magpiePool.set(p.pid, p);
+      }
+    }
+
+    if (
+      needExtRam &&
+      typeof p.pid === 'number' &&
+      pname !== 'antigravity' &&
+      pname !== 'language_server' &&
+      pname !== 'memory compression'
+    ) {
+      if (!topExtWatched || (Number(p.ramMb) || 0) > (Number(topExtWatched.ramMb) || 0)) {
+        topExtWatched = p;
+      }
+    }
+
+    if (
+      typeof p.pid === 'number' &&
+      !RUNAWAY_BG_CPU_EXCLUDED.has(pname) &&
+      Number(p.oneCorePct) >= thresholds.runawayBgCpuOneCorePct &&
+      Number(p.cpuSec) >= thresholds.runawayBgCpuMinSec
+    ) {
+      const prev = bgCpuMap.get(p.pid);
+      if (!prev || (Number(p.oneCorePct) || 0) > (Number(prev.oneCorePct) || 0)) {
+        bgCpuMap.set(p.pid, p);
+      }
+    }
+  }
+
+  for (let i = 0; i < topCpu.length; i += 1) {
+    const p = topCpu[i];
+    if (!p) continue;
+    pushTopSpender(topSpendersState, p);
+
+    const pname = lower(p.name);
+    if (!pname || typeof p.pid !== 'number') continue;
+
+    if (pname === 'magpie') {
+      const prev = magpiePool.get(p.pid);
+      if (!prev || (Number(p.oneCorePct) || 0) > (Number(prev.oneCorePct) || 0)) {
+        magpiePool.set(p.pid, p);
+      }
+    }
+
+    if (
+      !RUNAWAY_BG_CPU_EXCLUDED.has(pname) &&
+      Number(p.oneCorePct) >= thresholds.runawayBgCpuOneCorePct &&
+      Number(p.cpuSec) >= thresholds.runawayBgCpuMinSec
+    ) {
+      const prev = bgCpuMap.get(p.pid);
+      if (!prev || (Number(p.oneCorePct) || 0) >= (Number(prev.oneCorePct) || 0)) {
+        bgCpuMap.set(p.pid, p);
+      }
+    }
+  }
+
+  for (let i = 0; i < topRam.length; i += 1) {
+    const p = topRam[i];
+    if (!p) continue;
+    pushTopSpender(topSpendersState, p);
+
+    const pname = lower(p.name);
+    if (!pname) continue;
+
+    if (pname === 'memory compression') {
+      const rMb = Number(p.ramMb) || 0;
+      if (rMb > compressionRamMb) compressionRamMb = rMb;
+    } else if (
+      needExtRam &&
+      typeof p.pid === 'number' &&
+      pname !== 'antigravity' &&
+      pname !== 'language_server'
+    ) {
+      if (!topExtTopRam || (Number(p.ramMb) || 0) > (Number(topExtTopRam.ramMb) || 0)) {
+        topExtTopRam = p;
+      }
+    }
+  }
+
   if (typeof freeRamMb === 'number') {
     if (freeRamMb < thresholds.criticalFreeRamMb) {
       findings.push({
@@ -101,32 +291,17 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
       });
     }
 
-    if (freeRamMb < thresholds.warnFreeRamMb) {
-      const extPool = new Map();
-      for (const list of [snapshot?.topRam || [], watched]) {
-        for (const p of list) {
-          if (!p || typeof p.pid !== 'number') continue;
-          const pname = lower(p.name);
-          if (
-            !pname ||
-            pname === 'antigravity' ||
-            pname === 'language_server' ||
-            pname === 'memory compression'
-          ) {
-            continue;
-          }
-          const prev = extPool.get(p.pid);
-          if (!prev || Number(p.ramMb || 0) > Number(prev.ramMb || 0)) {
-            extPool.set(p.pid, p);
-          }
-        }
-      }
+    if (needExtRam) {
       let topExt = null;
-      for (const candidate of extPool.values()) {
-        if (!topExt || Number(candidate.ramMb || 0) > Number(topExt.ramMb || 0)) {
-          topExt = candidate;
-        }
+      if (topExtTopRam && topExtWatched) {
+        topExt =
+          (Number(topExtTopRam.ramMb) || 0) >= (Number(topExtWatched.ramMb) || 0)
+            ? topExtTopRam
+            : topExtWatched;
+      } else {
+        topExt = topExtTopRam || topExtWatched;
       }
+
       if (topExt && Number(topExt.ramMb || 0) >= thresholds.externalProcessRamSpikeMb) {
         const totalRamMb = Number(snapshot?.memory?.totalRamMb || 0);
         const ramMb = round1(Number(topExt.ramMb || 0));
@@ -151,15 +326,11 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
   }
 
   const pagefiles = Array.isArray(snapshot?.pagefiles) ? snapshot.pagefiles : [];
-  const pagefileUsedMb = round1(
-    pagefiles.reduce((sum, pf) => sum + Math.max(0, Number(pf?.CurrentUsage) || 0), 0)
-  );
-  let compressionRamMb = 0;
-  for (const p of [...watched, ...(Array.isArray(snapshot?.topRam) ? snapshot.topRam : [])]) {
-    if (lower(p?.name) === 'memory compression') {
-      compressionRamMb = Math.max(compressionRamMb, Number(p?.ramMb) || 0);
-    }
+  let pagefileUsedRaw = 0;
+  for (let i = 0; i < pagefiles.length; i += 1) {
+    pagefileUsedRaw += Math.max(0, Number(pagefiles[i]?.CurrentUsage) || 0);
   }
+  const pagefileUsedMb = round1(pagefileUsedRaw);
   compressionRamMb = round1(compressionRamMb);
   if (
     pagefileUsedMb >= thresholds.pagefileUsedWarnMb ||
@@ -186,31 +357,7 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
     });
   }
 
-  const agyGpu = watched.find(
-    (p) => lower(p.name) === 'antigravity' && lower(p.cmd).includes('--type=gpu-process')
-  );
-  const agyRenderers = watched.filter(
-    (p) => lower(p.name) === 'antigravity' && lower(p.cmd).includes('--type=renderer')
-  );
-  const maxRendererWriteMb = agyRenderers.reduce((max, p) => Math.max(max, Number(p.writeMb) || 0), 0);
-  const maxRendererOneCorePct = agyRenderers.reduce(
-    (max, p) => Math.max(max, Number(p.oneCorePct) || 0),
-    0
-  );
-  const hasLiveWriteRate = agyRenderers.some(
-    (p) => typeof p.writeMbPerSec === 'number' && Number.isFinite(p.writeMbPerSec)
-  );
-  const maxRendererWriteMbPerSec = hasLiveWriteRate
-    ? round1(
-        agyRenderers.reduce(
-          (max, p) => Math.max(max, Number.isFinite(Number(p.writeMbPerSec)) ? Number(p.writeMbPerSec) : 0),
-          0
-        )
-      )
-    : null;
-  const dwm = watched.find((p) => lower(p.name) === 'dwm');
-  const occlusionDisabled = Boolean(agyGpu && lower(agyGpu.cmd).includes('calculatenativewinocclusion'));
-
+  const maxRendererWriteMbPerSec = hasLiveWriteRate ? round1(maxRendererWriteMbPerSecRaw) : null;
   const gpuAndDwmLockstep = Boolean(
     agyGpu &&
       dwm &&
@@ -257,15 +404,8 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
     });
   }
 
-  const agySidecars = watched
-    .filter((p) => lower(p.name) === 'antigravity' && classifyAntigravityRole(p.cmd) === 'sidecar')
-    .sort(
-      (a, b) =>
-        (Number(b.readMbPerSec ?? 0) || 0) - (Number(a.readMbPerSec ?? 0) || 0) ||
-        (Number(b.oneCorePct) || 0) - (Number(a.oneCorePct) || 0)
-    );
-  if (agySidecars.length > 0) {
-    const s = agySidecars[0];
+  if (topSidecar) {
+    const s = topSidecar;
     const hasSidecarLiveRate =
       typeof s.readMbPerSec === 'number' && Number.isFinite(s.readMbPerSec);
     const sidecarTriggered =
@@ -349,24 +489,29 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
     });
   }
 
-  const virtualDisplays = displays.filter((d) =>
-    /virtual|gameviewer|parsec|oray/i.test(String(d?.Name || d?.name || ''))
-  );
-  if (displays.length > thresholds.maxDisplayAdapters && (gpuAndDwmLockstep || virtualDisplays.length > 0)) {
-    findings.push({
-      id: 'multi-virtual-display-compositor-amplification',
-      severity: 'warning',
-      category: 'display',
-      summary: `检测到 ${displays.length} 个并存显示适配器（含 ${virtualDisplays.length} 个虚拟显示器：${virtualDisplays.map((d) => d.Name || d.name).join(', ')}），混合刷新率会放大 DWM 与 Electron 合成开销`,
-      action: '非远程串流期间停用闲置虚拟显示驱动或服务（GameViewer / Parsec / Oray），减少多刷新率合成负载。',
-      evidence: {
-        displayCount: displays.length,
-        virtualDisplayCount: virtualDisplays.length,
-      },
-    });
+  if (displays.length > thresholds.maxDisplayAdapters) {
+    const virtualDisplayNames = [];
+    for (let i = 0; i < displays.length; i += 1) {
+      const dispName = String(displays[i]?.Name || displays[i]?.name || '');
+      if (VIRTUAL_DISPLAY_RE.test(dispName)) {
+        virtualDisplayNames.push(dispName);
+      }
+    }
+    if (gpuAndDwmLockstep || virtualDisplayNames.length > 0) {
+      findings.push({
+        id: 'multi-virtual-display-compositor-amplification',
+        severity: 'warning',
+        category: 'display',
+        summary: `检测到 ${displays.length} 个并存显示适配器（含 ${virtualDisplayNames.length} 个虚拟显示器：${virtualDisplayNames.join(', ')}），混合刷新率会放大 DWM 与 Electron 合成开销`,
+        action: '非远程串流期间停用闲置虚拟显示驱动或服务（GameViewer / Parsec / Oray），减少多刷新率合成负载。',
+        evidence: {
+          displayCount: displays.length,
+          virtualDisplayCount: virtualDisplayNames.length,
+        },
+      });
+    }
   }
 
-  const gw = watched.find((p) => lower(p.name) === 'gwctlsrv');
   if (
     gw &&
     (Number(gw.readMb) >= thresholds.glasswireReadMb ||
@@ -385,26 +530,16 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
     });
   }
 
-  const magpiePool = new Map();
-  for (const p of [...watched, ...(Array.isArray(snapshot?.topCpu) ? snapshot.topCpu : [])]) {
-    if (!p || typeof p.pid !== 'number' || lower(p.name) !== 'magpie') continue;
-    const prev = magpiePool.get(p.pid);
-    if (!prev || (Number(p.oneCorePct) || 0) > (Number(prev.oneCorePct) || 0)) {
-      magpiePool.set(p.pid, p);
+  let hotMagpie = null;
+  let hotMagpieCmdLower = '';
+  for (const candidate of magpiePool.values()) {
+    const candCmdLower = lower(candidate.cmd);
+    if (isBetterMagpie(candidate, hotMagpie, candCmdLower, hotMagpieCmdLower)) {
+      hotMagpie = candidate;
+      hotMagpieCmdLower = candCmdLower;
     }
   }
-  const magpieRows = [...magpiePool.values()].sort((a, b) => {
-    const cpuDiff = (Number(b.oneCorePct) || 0) - (Number(a.oneCorePct) || 0);
-    if (cpuDiff !== 0) return cpuDiff;
-    const rateDiff = (Number(b.readMbPerSec ?? 0) || 0) - (Number(a.readMbPerSec ?? 0) || 0);
-    if (rateDiff !== 0) return rateDiff;
-    const aPriority = lower(a.cmd).includes('tray') || Number(a.cpuSec) > 60 ? 1 : 0;
-    const bPriority = lower(b.cmd).includes('tray') || Number(b.cpuSec) > 60 ? 1 : 0;
-    if (bPriority !== aPriority) return bPriority - aPriority;
-    return (Number(b.cpuSec) || 0) - (Number(a.cpuSec) || 0);
-  });
-  const hotMagpie = magpieRows[0] || null;
-  const isGui = Boolean(hotMagpie && /\bgui\b/i.test(String(hotMagpie.cmd || '')));
+  const isGui = Boolean(hotMagpie && MAGPIE_GUI_RE.test(String(hotMagpie.cmd || '')));
   const hasLiveRate = Boolean(
     hotMagpie &&
       typeof hotMagpie.readMbPerSec === 'number' &&
@@ -424,7 +559,7 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
       (hasLiveRate
         ? hotMagpie.readMbPerSec >= thresholds.magpieReadMbPerSec
         : Number(hotMagpie.readMb) >= thresholds.magpieReadMb &&
-          (Number(hotMagpie.cpuSec) > 60 || lower(hotMagpie.cmd).includes('tray')))
+          (Number(hotMagpie.cpuSec) > 60 || hotMagpieCmdLower.includes('tray')))
   );
   const magpieCritical =
     magpieCpuCritical || usageJsonlMb >= thresholds.magpieUsageJsonlCriticalMb;
@@ -470,37 +605,24 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
     });
   }
 
-  const bgCpuPool = new Map();
-  for (const p of [...(Array.isArray(snapshot?.topCpu) ? snapshot.topCpu : []), ...watched]) {
-    if (!p || typeof p.pid !== 'number') continue;
-    const prev = bgCpuPool.get(p.pid);
-    if (!prev || (Number(p.oneCorePct) || 0) > (Number(prev.oneCorePct) || 0)) {
-      bgCpuPool.set(p.pid, p);
+  if (bgCpuMap.size > 0) {
+    let topBg = null;
+    let totalOneCoreRaw = 0;
+    for (const p of bgCpuMap.values()) {
+      const cpu = Number(p.oneCorePct) || 0;
+      totalOneCoreRaw += cpu;
+      if (!topBg || cpu > (Number(topBg.oneCorePct) || 0)) {
+        topBg = p;
+      }
     }
-  }
-  const bgCpuOffenders = [...bgCpuPool.values()]
-    .filter((p) => {
-      const pname = lower(p.name);
-      if (!pname || RUNAWAY_BG_CPU_EXCLUDED.has(pname)) return false;
-      return (
-        Number(p.oneCorePct) >= thresholds.runawayBgCpuOneCorePct &&
-        Number(p.cpuSec) >= thresholds.runawayBgCpuMinSec
-      );
-    })
-    .sort((a, b) => (Number(b.oneCorePct) || 0) - (Number(a.oneCorePct) || 0));
-
-  if (bgCpuOffenders.length > 0) {
-    const topBg = bgCpuOffenders[0];
-    const totalOneCorePct = round1(
-      bgCpuOffenders.reduce((sum, p) => sum + (Number(p.oneCorePct) || 0), 0)
-    );
+    const totalOneCorePct = round1(totalOneCoreRaw);
     const bgCritical = Number(topBg.oneCorePct) >= 200 || totalOneCorePct >= 250;
     const isCodexDesktop = lower(topBg.name) === 'chatgpt';
     findings.push({
       id: 'runaway-background-cpu-burn',
       severity: bgCritical ? 'critical' : 'warning',
       category: 'cpu',
-      summary: `检测到后台进程长期高 CPU 空转：${topBg.name} (PID ${topBg.pid}) 单核=${topBg.oneCorePct}%（累计 CPU ${topBg.cpuSec}s，RAM ${topBg.ramMb} MB${bgCpuOffenders.length > 1 ? `，共 ${bgCpuOffenders.length} 个异常进程合计 ${totalOneCorePct}%` : ''}）`,
+      summary: `检测到后台进程长期高 CPU 空转：${topBg.name} (PID ${topBg.pid}) 单核=${topBg.oneCorePct}%（累计 CPU ${topBg.cpuSec}s，RAM ${topBg.ramMb} MB${bgCpuMap.size > 1 ? `，共 ${bgCpuMap.size} 个异常进程合计 ${totalOneCorePct}%` : ''}）`,
       action: isCodexDesktop
         ? '检测到 Codex Desktop (ChatGPT) 后台子进程长时间持续满核占用，建议排查是否卡在后台轮询或渲染循环并适时重启 Codex Desktop 窗口。'
         : '排查该高占用后台进程是否陷入死循环或失控后台任务，确认无关键任务后适时重启或限制并发。',
@@ -510,7 +632,7 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
         oneCorePct: Number(topBg.oneCorePct) || 0,
         cpuSec: Number(topBg.cpuSec) || 0,
         ramMb: Number(topBg.ramMb) || 0,
-        offenderCount: bgCpuOffenders.length,
+        offenderCount: bgCpuMap.size,
         isCodexDesktop,
       },
     });
@@ -577,17 +699,16 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
     });
   }
 
-  const headlessBrowsers = watched.filter((p) => lower(p.name) === 'chrome-headless-shell');
-  if (headlessBrowsers.length > thresholds.maxHeadlessChromium) {
+  if (headlessBrowserPids.length > thresholds.maxHeadlessChromium) {
     findings.push({
       id: 'headless-chromium-leak',
       severity: 'critical',
       category: 'browser',
-      summary: `检测到 ${headlessBrowsers.length} 个残留 chrome-headless-shell 进程（阈值 <= ${thresholds.maxHeadlessChromium}）`,
+      summary: `检测到 ${headlessBrowserPids.length} 个残留 chrome-headless-shell 进程（阈值 <= ${thresholds.maxHeadlessChromium}）`,
       action: '核查并终止无主 chrome-headless-shell 进程，防止内存耗尽与渲染崩溃。',
       evidence: {
-        count: headlessBrowsers.length,
-        pids: headlessBrowsers.map((p) => p.pid),
+        count: headlessBrowserPids.length,
+        pids: headlessBrowserPids,
       },
     });
   }
@@ -657,11 +778,19 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
     });
   }
 
-  const status = findings.some((f) => f.severity === 'critical')
-    ? 'critical'
-    : findings.some((f) => f.severity === 'warning')
-      ? 'warning'
-      : 'healthy';
+  let hasCritical = false;
+  let hasWarning = false;
+  for (let i = 0; i < findings.length; i += 1) {
+    const sev = findings[i].severity;
+    if (sev === 'critical') {
+      hasCritical = true;
+      break;
+    }
+    if (sev === 'warning') {
+      hasWarning = true;
+    }
+  }
+  const status = hasCritical ? 'critical' : hasWarning ? 'warning' : 'healthy';
 
   const exitCode =
     status === 'critical'
@@ -675,6 +804,10 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
     status,
     exitCode,
     findings,
-    topSpenders: buildTopSpenders(snapshot),
+    topSpenders: {
+      byCpu: topSpendersState.byCpu,
+      byRam: topSpendersState.byRam,
+      byIo: topSpendersState.byIo,
+    },
   };
 }

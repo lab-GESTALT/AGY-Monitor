@@ -166,12 +166,12 @@ const DEFAULT_POPOVER_WIDTH = 580;
  */
 function normalizeLanguageSetting(lang) {
   const raw = String(lang ?? '').trim();
-  if (!raw) return 'zh-CN';
+  if (!raw) return 'auto';
   const lower = raw.toLowerCase();
   if (lower === 'auto' || lower === 'system') return 'auto';
   if (lower === 'en' || lower === 'en-us' || lower.startsWith('en-')) return 'en-US';
   if (lower === 'zh' || lower === 'zh-cn' || lower.startsWith('zh')) return 'zh-CN';
-  return 'zh-CN';
+  return 'auto';
 }
 
 /**
@@ -2927,8 +2927,8 @@ function detectHostSystemLocale() {
 }
 
 const i18nStore = createReactiveStore({
-  language: 'zh-CN',
-  locale: 'zh-CN',
+  language: 'auto',
+  locale: detectHostSystemLocale(),
 });
 
 function setI18nLanguage(rawLang) {
@@ -25446,6 +25446,15 @@ const HostPerfView = defineComponent({
     const inlineArmTimers = new Set();
     const infoBadges = [];
     let openInfoBadge = null;
+    let lastDefensesSig = null;
+    let lastFindingsSig = null;
+    let lastWorkersSig = null;
+    let lastLocksSig = null;
+    let lastSpendSig = null;
+    let lastFixPreviewSig = null;
+    let lastFixPreviewRef = undefined;
+    let lastCachePreviewSig = null;
+    let lastCachePreviewRef = undefined;
 
     function clearInlineArmTimers() {
       for (const id of inlineArmTimers) {
@@ -26380,8 +26389,21 @@ const HostPerfView = defineComponent({
     }
 
     function renderActiveDefenses(cfg) {
-      clearElement(activeDefensesListEl);
+      const locale = i18nStore.getState().locale || 'zh-CN';
       const c = cfg || PREVENTION_PRESETS.standard;
+      const sig = [
+        locale,
+        c.testConcurrency ?? 4,
+        c.playwrightWorkers ?? 2,
+        c.sessionStepsWarn ?? 800,
+        c.sessionStepsCritical ?? 1500,
+        c.conversationDbWarnMb ?? 50,
+        c.criticalLowRamGb ?? 3.5,
+        c.checkCrossHostLocks !== false ? 1 : 0,
+      ].join('|');
+      if (sig === lastDefensesSig) return;
+      lastDefensesSig = sig;
+      clearElement(activeDefensesListEl);
       const lockState = c.checkCrossHostLocks === false ? t('hostPerf.lockStateOff') : t('hostPerf.lockStateOn');
       const items = [
         t('hostPerf.defTestCap', { n: c.testConcurrency ?? 4, pw: c.playwrightWorkers ?? 2 }),
@@ -27094,10 +27116,29 @@ const HostPerfView = defineComponent({
     }
 
     function renderFindings(state) {
-      clearInlineArmTimers();
-      clearElement(findingsListEl);
+      const locale = i18nStore.getState().locale || 'zh-CN';
+      const busy = isAnyMutationBusy();
+      const purgeSig = purgeJob?.active ? `1:${purgeJob.deleted}:${purgeJob.initialTotal}` : '0';
       const analysis = state?.analysis || null;
       const findings = sortFindingsByActionability(analysis?.findings || []);
+      let sig;
+      if (!analysis) {
+        sig = `idle|${locale}|${busy ? 1 : 0}|${purgeSig}`;
+      } else if (findings.length === 0) {
+        sig = `empty|${locale}|${busy ? 1 : 0}|${purgeSig}`;
+      } else {
+        sig = `${locale}|${busy ? 1 : 0}|${purgeSig}|${findings
+          .map((f) => {
+            const evSig = f?.evidence ? JSON.stringify(f.evidence) : '';
+            return `${f?.id || ''}:${f?.severity || ''}:${f?.summary || ''}:${f?.title || ''}:${f?.action || ''}:${f?.recommendation || ''}:${evSig}`;
+          })
+          .join('||')}`;
+      }
+      if (sig === lastFindingsSig) return;
+      lastFindingsSig = sig;
+
+      clearInlineArmTimers();
+      clearElement(findingsListEl);
       patchText(findingsCountEl, String(findings.length));
 
       if (!analysis) {
@@ -27160,6 +27201,14 @@ const HostPerfView = defineComponent({
     }
 
     function renderFixPreviewBody() {
+      const locale = i18nStore.getState().locale || 'zh-CN';
+      const busy = isAnyMutationBusy();
+      const sig = `${locale}|${busy ? 1 : 0}|${killBrowsersArmed ? 1 : 0}|${lastFixPreview ? 1 : 0}`;
+      if (sig === lastFixPreviewSig && lastFixPreviewRef === lastFixPreview) {
+        return;
+      }
+      lastFixPreviewSig = sig;
+      lastFixPreviewRef = lastFixPreview;
       activeKillBrowsersBtn = null;
       activeKillBrowsersCount = 0;
       clearElement(fixBodyEl);
@@ -27220,14 +27269,14 @@ const HostPerfView = defineComponent({
         )
       );
 
-      const busy = isAnyMutationBusy();
+      const busyState = isAnyMutationBusy();
       const btnRow = h('div', { className: 'host-perf-action-row' }, [
         h(
           'button',
           {
             type: 'button',
             className: 'btn-primary host-perf-btn',
-            disabled: busy,
+            disabled: busyState,
             onClick: () => {
               void runFixApply(false);
             },
@@ -27242,7 +27291,7 @@ const HostPerfView = defineComponent({
           {
             type: 'button',
             className: killBrowsersArmed ? 'btn-secondary host-perf-btn is-armed' : 'btn-secondary host-perf-btn',
-            disabled: busy,
+            disabled: busyState,
             onClick: () => {
               if (!killBrowsersArmed) {
                 killBrowsersArmed = true;
@@ -27320,6 +27369,13 @@ const HostPerfView = defineComponent({
     }
 
     function renderCachePreviewBody() {
+      const locale = i18nStore.getState().locale || 'zh-CN';
+      const sig = `${locale}|${lastCachePreview ? 1 : 0}`;
+      if (sig === lastCachePreviewSig && lastCachePreviewRef === lastCachePreview) {
+        return;
+      }
+      lastCachePreviewSig = sig;
+      lastCachePreviewRef = lastCachePreview;
       clearElement(cacheBodyEl);
       if (!lastCachePreview) {
         cacheBodyEl.appendChild(h('p', { className: 'host-perf-empty-text', text: t('hostPerf.cacheNoPreview') }));
@@ -27373,10 +27429,19 @@ const HostPerfView = defineComponent({
     }
 
     function renderLocksBody(state) {
-      clearElement(locksBodyEl);
+      const locale = i18nStore.getState().locale || 'zh-CN';
       const locks = state?.locks || { active: [], stale: [] };
-      const active = locks.active || [];
-      const stale = locks.stale || [];
+      const active = Array.isArray(locks.active) ? locks.active : [];
+      const stale = Array.isArray(locks.stale) ? locks.stale : [];
+      const sig = [
+        locale,
+        active.map((l) => `${l?.class || ''}:${l?.file || ''}:${l?.pid ?? ''}:${l?.host || ''}:${l?.reason || ''}`).join(','),
+        stale.map((l) => `${l?.class || ''}:${l?.file || ''}:${l?.pid ?? ''}:${l?.host || ''}:${l?.reason || ''}`).join(','),
+      ].join('|');
+      if (sig === lastLocksSig) return;
+      lastLocksSig = sig;
+
+      clearElement(locksBodyEl);
       locksBodyEl.appendChild(
         h('div', {
           className: 'host-perf-summary-strip text-mono',
@@ -27415,7 +27480,46 @@ const HostPerfView = defineComponent({
     }
 
     function renderSpendTab(state) {
+      const locale = i18nStore.getState().locale || 'zh-CN';
       const hooks = state?.hooks || null;
+      const curves = state?.report?.hookOverhead?.sessionCurves?.conversations || [];
+      const spanSec = state?.report?.window?.spanSec;
+      const topSpenders = state?.report?.topSpenders || {};
+      const procs =
+        Array.isArray(topSpenders.byCpuDelta) && topSpenders.byCpuDelta.length > 0
+          ? topSpenders.byCpuDelta
+          : Array.isArray(topSpenders.byRamDelta) && topSpenders.byRamDelta.length > 0
+            ? topSpenders.byRamDelta
+            : Array.isArray(topSpenders.byIoDelta)
+              ? topSpenders.byIoDelta
+              : [];
+
+      const hookSig =
+        hooks && Number(hooks.totalCalls || 0) > 0
+          ? `${hooks.totalCalls}:${Number(hooks.p50Ms || 0).toFixed(2)}:${Number(hooks.p95Ms || 0).toFixed(2)}:${Number(hooks.p99Ms || 0).toFixed(2)}`
+          : 'none';
+      const curvesSig = curves
+        .slice(0, 5)
+        .map(
+          (c) =>
+            `${String(c?.conversationId || '').slice(0, 12)}:${Number(c?.latestTranscriptBytes || 0)}:${Number(c?.transcriptKbPerTurn || 0).toFixed(1)}:${c?.maxSubagentCount ?? 0}`
+        )
+        .join(',');
+      const spanSig =
+        Number.isFinite(Number(spanSec)) && Number(spanSec) > 0
+          ? String(Math.round(Number(spanSec)))
+          : '--';
+      const procsSig = procs
+        .slice(0, 8)
+        .map(
+          (p) =>
+            `${p?.name || 'proc'}:${p?.pid ?? '?'}:${fmtSigned(p?.deltaCpuSec, 's', 1)}:${fmtSigned(p?.deltaRamMb, 'M', 0)}:${fmtSigned(p?.deltaIoMb, 'M', 1)}`
+        )
+        .join(',');
+      const sig = `${locale}|${hookSig}|${curvesSig}|${spanSig}|${procsSig}`;
+      if (sig === lastSpendSig) return;
+      lastSpendSig = sig;
+
       if (hooks && Number(hooks.totalCalls || 0) > 0) {
         const budget =
           Number(hooks.p95Ms || 0) < 25 ? t('hostPerf.spendBudgetPass') : t('hostPerf.spendBudgetOver');
@@ -27434,7 +27538,6 @@ const HostPerfView = defineComponent({
       }
 
       clearElement(curvesListEl);
-      const curves = state?.report?.hookOverhead?.sessionCurves?.conversations || [];
       if (curves.length === 0) {
         curvesListEl.appendChild(h('p', { className: 'host-perf-empty-text', text: t('hostPerf.spendNoCurves') }));
       } else {
@@ -27457,7 +27560,6 @@ const HostPerfView = defineComponent({
         }
       }
 
-      const spanSec = state?.report?.window?.spanSec;
       if (Number.isFinite(Number(spanSec)) && Number(spanSec) > 0) {
         patchText(spendSpanEl, `${Math.round(Number(spanSec))}s`);
       } else {
@@ -27465,15 +27567,6 @@ const HostPerfView = defineComponent({
       }
 
       clearElement(spendTbody);
-      const topSpenders = state?.report?.topSpenders || {};
-      const procs =
-        Array.isArray(topSpenders.byCpuDelta) && topSpenders.byCpuDelta.length > 0
-          ? topSpenders.byCpuDelta
-          : Array.isArray(topSpenders.byRamDelta) && topSpenders.byRamDelta.length > 0
-            ? topSpenders.byRamDelta
-            : Array.isArray(topSpenders.byIoDelta)
-              ? topSpenders.byIoDelta
-              : [];
       if (procs.length === 0) {
         spendTbody.appendChild(
           h('tr', {}, [h('td', { colSpan: 4, className: 'host-perf-empty-cell', text: t('hostPerf.spendNoDelta') })])
@@ -27513,15 +27606,34 @@ const HostPerfView = defineComponent({
     }
 
     function renderWorkersBody(state) {
+      const locale = i18nStore.getState().locale || 'zh-CN';
+      const workers = state?.workers || state?.snapshot?.filesystem?.workers || null;
+      const aw = workers?.antigravity || null;
+      const ow = workers?.orca || null;
+      const busy = isAnyMutationBusy();
+      const purgeSig = purgeJob?.active ? `1:${purgeJob.deleted}:${purgeJob.initialTotal}` : '0';
+      const samples = Array.isArray(aw?.samples) ? aw.samples.slice(0, 6) : [];
+      const awSig = aw?.sqliteAvailable
+        ? `1:${aw.killedCount ?? 0}:${aw.killedDiskMb ?? 0}:${aw.staleIdleCount ?? 0}:${aw.staleIdleDiskMb ?? 0}:${aw.activeSubagents ?? 0}:${aw.swarmEventFiles ?? 0}`
+        : '0';
+      const owSig = ow?.available
+        ? `1:${ow.liveCount ?? 0}:${ow.unreleasedCount ?? 0}:${ow.releasedCount ?? 0}`
+        : '0';
+      const samplesSig = samples
+        .map(
+          (s) =>
+            `${s?.kind || ''}:${s?.shortId || ''}:${s?.agentName || ''}:${s?.diskMb ?? ''}:${s?.steps ?? ''}:${Math.round(s?.ageHours ?? 0)}`
+        )
+        .join(',');
+      const sig = `${locale}|${busy ? 1 : 0}|${purgeSig}|${purgeKilledArmed ? 1 : 0}|${archiveStaleArmed ? 1 : 0}|${awSig}|${owSig}|${samplesSig}`;
+      if (sig === lastWorkersSig) return;
+      lastWorkersSig = sig;
+
       activePurgeKilledBtn = null;
       activePurgeKilledCount = 0;
       activeArchiveStaleBtn = null;
       activeArchiveStaleCount = 0;
       clearElement(workersBodyEl);
-      const workers = state?.workers || state?.snapshot?.filesystem?.workers || null;
-      const aw = workers?.antigravity || null;
-      const ow = workers?.orca || null;
-      const busy = isAnyMutationBusy();
 
       if (!aw?.sqliteAvailable && !ow?.available) {
         workersBodyEl.appendChild(
@@ -27669,7 +27781,6 @@ const HostPerfView = defineComponent({
         workersBodyEl.appendChild(h('div', { className: 'host-perf-action-row' }, actionBtns));
       }
 
-      const samples = Array.isArray(aw?.samples) ? aw.samples.slice(0, 6) : [];
       if (samples.length === 0 && uCount === 0) {
         workersBodyEl.appendChild(
           h('p', { className: 'host-perf-empty-text', text: t('hostPerf.workersEmpty') })

@@ -36,10 +36,15 @@ export function ensureWorkspaceVscodeSettings(
   const settingsPath = path.join(repoRoot, '.vscode', 'settings.json');
   const displayPath = sanitizePath(settingsPath, homeDir);
   let existing = {};
-  const existed = fs.existsSync(settingsPath);
+  let existed = false;
   let prevRaw = '';
-  if (existed) {
+  try {
     prevRaw = fs.readFileSync(settingsPath, 'utf8');
+    existed = true;
+  } catch {
+    existed = false;
+  }
+  if (existed) {
     if (prevRaw.trim().length > 0) {
       const parsed = parseJsoncObject(prevRaw);
       if (!parsed.ok) {
@@ -102,11 +107,12 @@ export function rotateMagpieUsageJsonl(
   const displayUsage = sanitizePath(usagePath, homeDir);
   const thresholdBytes = Math.max(0.001, Number(maxMb) || 20) * MIB;
 
-  if (!fs.existsSync(usagePath)) {
+  let sizeBytes;
+  try {
+    sizeBytes = fs.statSync(usagePath).size;
+  } catch {
     return { step: 'rotate-magpie-usage', path: displayUsage, sizeMb: 0, action: 'noop', dryRun };
   }
-
-  const sizeBytes = fs.statSync(usagePath).size;
   const sizeMb = round1(sizeBytes / MIB);
   if (sizeBytes <= thresholdBytes) {
     return { step: 'rotate-magpie-usage', path: displayUsage, sizeMb, action: 'noop', dryRun };
@@ -270,8 +276,8 @@ export function collectHostManualDiagnostics({
     const ps = [
       `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)`,
       `$svc = Get-Service -Name GlassWire -ErrorAction SilentlyContinue`,
-      `$cimSvc = Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'GlassWire' } | Select-Object -First 1`,
-      `$displays = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Select-Object Name,CurrentRefreshRate)`,
+      `$cimSvc = Get-CimInstance Win32_Service -Filter 'Name=''GlassWire''' -Property Name,StartMode -ErrorAction SilentlyContinue | Select-Object -First 1`,
+      `$displays = @(Get-CimInstance Win32_VideoController -Property Name,CurrentRefreshRate -ErrorAction SilentlyContinue | Select-Object Name,CurrentRefreshRate)`,
       `[PSCustomObject]@{`,
       `  glasswireStatus = if ($svc) { [string]$svc.Status } else { 'NotInstalled' }`,
       `  glasswireStartType = if ($cimSvc) { [string]$cimSvc.StartMode } else { 'n/a' }`,

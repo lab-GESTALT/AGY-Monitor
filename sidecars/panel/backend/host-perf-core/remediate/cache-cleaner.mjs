@@ -215,7 +215,6 @@ export function discoverAntigravityCacheTargets(userDataDir, homeDir = os.homedi
 
   const targets = [];
   for (const item of candidates) {
-    if (!fs.existsSync(item.fullPath)) continue;
     let lstat;
     try {
       lstat = fs.lstatSync(item.fullPath);

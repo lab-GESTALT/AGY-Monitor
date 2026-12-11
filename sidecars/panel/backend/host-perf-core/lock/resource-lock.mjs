@@ -42,6 +42,13 @@ export function detectAgentHost(env = process.env) {
   return 'manual';
 }
 
+const PID_LIVENESS_TTL_MS = 250;
+const MAX_PID_CACHE = 512;
+const MAX_LOCK_DIR_CACHE = 32;
+
+const pidLivenessCache = new Map();
+const lockDirCache = new Map();
+
 export function isPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
@@ -50,6 +57,131 @@ export function isPidAlive(pid) {
   } catch (err) {
     return Boolean(err && err.code === 'EPERM');
   }
+}
+
+function isPidAliveCached(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  const now = Date.now();
+  const cached = pidLivenessCache.get(pid);
+  if (cached && now < cached.expiresAt) {
+    return cached.alive;
+  }
+  const alive = isPidAlive(pid);
+  if (pidLivenessCache.has(pid)) {
+    pidLivenessCache.delete(pid);
+  } else if (pidLivenessCache.size >= MAX_PID_CACHE) {
+    pidLivenessCache.delete(pidLivenessCache.keys().next().value);
+  }
+  pidLivenessCache.set(pid, { alive, expiresAt: now + PID_LIVENESS_TTL_MS });
+  return alive;
+}
+
+function invalidateLockCaches(lockDir, ...pids) {
+  if (lockDir) {
+    lockDirCache.delete(path.resolve(lockDir));
+  }
+  for (let i = 0; i < pids.length; i += 1) {
+    const pid = pids[i];
+    if (Number.isInteger(pid) && pid > 0) {
+      pidLivenessCache.delete(pid);
+    }
+  }
+}
+
+const STAT_OPTS = { bigint: true, throwIfNoEntry: false };
+
+function safeStatMeta(targetPath) {
+  try {
+    const st = fs.statSync(targetPath, STAT_OPTS);
+    if (!st) return null;
+    return { size: Number(st.size), mtimeNs: st.mtimeNs, ctimeNs: st.ctimeNs, ino: st.ino };
+  } catch {
+    return null;
+  }
+}
+
+function sameFileStat(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs && a.ino === b.ino;
+}
+
+function parseLockFile(lockPath, fileName) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    return {
+      corrupt: false,
+      pid: parsed?.pid ?? null,
+      host: parsed?.host || 'unknown',
+      class: parsed?.class || fileName.replace(/\.lock$/, ''),
+      startedAt: parsed?.startedAt || null,
+    };
+  } catch {
+    return {
+      corrupt: true,
+      pid: null,
+      host: 'unknown',
+      class: fileName.replace(/\.lock$/, ''),
+      startedAt: null,
+    };
+  }
+}
+
+function getLockDirEntries(resolvedDir) {
+  let entries;
+  try {
+    entries = fs.readdirSync(resolvedDir, { withFileTypes: true });
+  } catch {
+    lockDirCache.delete(resolvedDir);
+    return null;
+  }
+
+  const now = Date.now();
+  const cached = lockDirCache.get(resolvedDir);
+  if (cached && now < cached.filesVerifiedUntil) {
+    let lockCount = 0;
+    let allPresent = true;
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      if (!entry.isFile() || !entry.name.endsWith('.lock')) continue;
+      lockCount += 1;
+      if (!cached.byName.has(entry.name)) {
+        allPresent = false;
+        break;
+      }
+    }
+    if (allPresent && lockCount === cached.items.length) {
+      return cached.items;
+    }
+  }
+
+  const prevByName = cached ? cached.byName : null;
+  const items = [];
+  const byName = new Map();
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (!entry.isFile() || !entry.name.endsWith('.lock')) continue;
+    const lockPath = path.join(resolvedDir, entry.name);
+    const fileStat = safeStatMeta(lockPath);
+    if (!fileStat) continue;
+    const prev = prevByName?.get(entry.name);
+    const meta = prev && sameFileStat(prev.stat, fileStat) ? prev.meta : parseLockFile(lockPath, entry.name);
+    const item = { name: entry.name, lockPath, stat: fileStat, meta };
+    items.push(item);
+    byName.set(entry.name, item);
+  }
+
+  if (lockDirCache.has(resolvedDir)) {
+    lockDirCache.delete(resolvedDir);
+  } else if (lockDirCache.size >= MAX_LOCK_DIR_CACHE) {
+    lockDirCache.delete(lockDirCache.keys().next().value);
+  }
+  lockDirCache.set(resolvedDir, {
+    items,
+    byName,
+    filesVerifiedUntil: now + PID_LIVENESS_TTL_MS,
+  });
+  return items;
 }
 
 export function getFreeRamMb() {
@@ -80,6 +212,7 @@ export function injectNodeHeapCap(env, maxOldSpaceMb = 2048) {
 
 export function killProcessTree(pid, { platform = process.platform, execFileSync = nodeExecFileSync } = {}) {
   if (!Number.isInteger(pid) || pid <= 0) return;
+  pidLivenessCache.delete(pid);
   if (platform === 'win32') {
     try {
       execFileSync('taskkill', ['/F', '/T', '/PID', String(pid)], { stdio: 'ignore', timeout: 8000 });
@@ -96,38 +229,38 @@ export function killProcessTree(pid, { platform = process.platform, execFileSync
 }
 
 export function listLocks(lockDir = resolveLockDir(), { isPidAlive: checkAlive = isPidAlive } = {}) {
-  if (!fs.existsSync(lockDir)) {
+  const resolvedDir = path.resolve(lockDir);
+  const items = getLockDirEntries(resolvedDir);
+  if (!items) {
     return { lockDir, active: [], stale: [] };
   }
+  const aliveFn = checkAlive === isPidAlive ? isPidAliveCached : checkAlive;
   const active = [];
   const stale = [];
-  for (const entry of fs.readdirSync(lockDir, { withFileTypes: true })) {
-    if (!entry.isFile() || !entry.name.endsWith('.lock')) continue;
-    const lockPath = path.join(lockDir, entry.name);
-    try {
-      const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-      if (parsed?.pid && checkAlive(parsed.pid)) {
-        active.push({
-          file: entry.name,
-          pid: parsed.pid,
-          host: parsed.host || 'unknown',
-          class: parsed.class || entry.name.replace(/\.lock$/, ''),
-          startedAt: parsed.startedAt || null,
-        });
-      } else {
-        stale.push({
-          file: entry.name,
-          pid: parsed?.pid ?? null,
-          host: parsed?.host || 'unknown',
-          reason: 'dead-pid',
-        });
-      }
-    } catch {
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    const meta = item.meta;
+    if (meta.corrupt) {
       stale.push({
-        file: entry.name,
+        file: item.name,
         pid: null,
         host: 'unknown',
         reason: 'corrupt',
+      });
+    } else if (meta.pid && aliveFn(meta.pid)) {
+      active.push({
+        file: item.name,
+        pid: meta.pid,
+        host: meta.host,
+        class: meta.class,
+        startedAt: meta.startedAt,
+      });
+    } else {
+      stale.push({
+        file: item.name,
+        pid: meta.pid,
+        host: meta.host,
+        reason: 'dead-pid',
       });
     }
   }
@@ -138,6 +271,9 @@ export function purgeStaleLocks(
   lockDir = resolveLockDir(),
   { dryRun = false, isPidAlive: checkAlive = isPidAlive } = {}
 ) {
+  if (!dryRun) {
+    invalidateLockCaches(lockDir);
+  }
   const { active, stale } = listLocks(lockDir, { isPidAlive: checkAlive });
   const removed = [];
   for (const item of stale) {
@@ -146,12 +282,16 @@ export function purgeStaleLocks(
       try {
         fs.unlinkSync(lockPath);
         removed.push(item.file);
+        if (item.pid) pidLivenessCache.delete(item.pid);
       } catch {
         // Already removed concurrently.
       }
     } else {
       removed.push(item.file);
     }
+  }
+  if (!dryRun) {
+    invalidateLockCaches(lockDir);
   }
   return { lockDir, dryRun, removed, active };
 }
@@ -201,6 +341,7 @@ export async function acquireLock({
       try {
         fs.unlinkSync(lockPath);
         evictedStale = true;
+        invalidateLockCaches(lockDir);
       } catch {
         // ignore race
       }
@@ -218,6 +359,7 @@ export async function acquireLock({
         }),
         { flag: 'wx' }
       );
+      invalidateLockCaches(lockDir, pid);
       return { lockPath, pid, host, workClass, evictedStale };
     } catch (err) {
       if (err && err.code === 'EEXIST') continue;
@@ -232,6 +374,7 @@ export function releaseLock(lockPath, ownerPid = process.pid) {
     const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
     if (lock?.pid !== ownerPid) return false;
     fs.unlinkSync(lockPath);
+    invalidateLockCaches(path.dirname(lockPath), ownerPid);
     return true;
   } catch {
     return false;

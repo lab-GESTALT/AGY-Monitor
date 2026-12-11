@@ -11,6 +11,25 @@ import {
 } from './schema.mjs';
 import { collectFilesystemTelemetry } from './fs-collector.mjs';
 
+const STATIC_META_TTL_MS = 5 * 60 * 1000;
+const DEFAULT_DELTA_MAX_AGE_MS = 60 * 1000;
+const MIB = 1024 * 1024;
+const WATCHED_PROCESS_RE = new RegExp(WATCHED_PROCESS_REGEX_PS, 'i');
+const HOST_EXEC_CACHE = new WeakMap();
+
+function getExecCacheEntry(execFileSync) {
+  let entry = HOST_EXEC_CACHE.get(execFileSync);
+  if (!entry) {
+    entry = { staticMeta: null, prevSample: null };
+    HOST_EXEC_CACHE.set(execFileSync, entry);
+  }
+  return entry;
+}
+
+export function resetHostCollectorCache() {
+  HOST_EXEC_CACHE.delete(nodeExecFileSync);
+}
+
 export function collectGpuTelemetry({ execFileSync = nodeExecFileSync } = {}) {
   try {
     const out = String(
@@ -70,76 +89,94 @@ function sanitizeProcessRow(row, homeDir) {
   };
 }
 
-export function collectWindowsProcessTelemetry(
-  sampleSec = 2,
-  { execFileSync = nodeExecFileSync, homeDir = os.homedir() } = {}
-) {
-  const safeSample = Math.max(1, Math.min(10, Math.round(sampleSec)));
-  const psScript = [
+function insertTop12(list, item, scoreKey) {
+  const val = item[scoreKey];
+  if (list.length === 12 && val <= list[11][scoreKey]) return;
+  let pos = list.length;
+  while (pos > 0 && val > list[pos - 1][scoreKey]) {
+    pos -= 1;
+  }
+  if (pos >= 12) return;
+  list.splice(pos, 0, item);
+  if (list.length > 12) list.pop();
+}
+
+function buildColdPsScript(safeSample, includeDisplays) {
+  const displayLine = includeDisplays
+    ? `$displays = @(Get-CimInstance Win32_VideoController -Property Name,CurrentRefreshRate,Status -ErrorAction SilentlyContinue | Select-Object Name,CurrentRefreshRate,Status)`
+    : `$displays = @()`;
+
+  return [
     `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)`,
-    `$os = Get-CimInstance Win32_OperatingSystem`,
-    `$cores = (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors`,
+    `$os = Get-CimInstance Win32_OperatingSystem -Property FreePhysicalMemory,TotalVisibleMemorySize,FreeVirtualMemory,TotalVirtualMemorySize`,
+    `$cores = [Environment]::ProcessorCount`,
     `$p1 = @(Get-Process -ErrorAction SilentlyContinue | Select-Object Id,Name,CPU,WorkingSet64,Handles)`,
     `$cim1 = @(Get-CimInstance Win32_Process -Property ProcessId,ReadTransferCount,WriteTransferCount -ErrorAction SilentlyContinue)`,
     `$cm1 = @{}; foreach ($c1 in $cim1) { $cm1[[int]$c1.ProcessId] = $c1 }`,
     `Start-Sleep -Seconds ${safeSample}`,
     `$p2 = @(Get-Process -ErrorAction SilentlyContinue | Select-Object Id,Name,CPU,WorkingSet64,PrivateMemorySize64,Handles)`,
+    `$sampleTsMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()`,
     `$m = @{}; foreach ($x in $p1) { $m[[int]$x.Id] = $x }`,
     `$agyPids = @($p2 | Where-Object { $_.Name -ieq 'Antigravity' } | ForEach-Object { [int]$_.Id })`,
     `$gpuPidMap = @{}`,
     `if ($agyPids.Count -gt 0) {`,
     `  try {`,
-    `    $gpuCtr = Get-Counter '\\GPU Process Memory(*)\\Dedicated Usage','\\GPU Process Memory(*)\\Shared Usage' -ErrorAction SilentlyContinue`,
-    `    if ($gpuCtr) {`,
-    `      foreach ($s in $gpuCtr.CounterSamples) {`,
-    `        if ($s.InstanceName -match '^pid_(\\d+)_') {`,
-    `          $gpid = [int]$Matches[1]`,
-    `          if ($agyPids -contains $gpid) {`,
-    `            if (-not $gpuPidMap.ContainsKey($gpid)) { $gpuPidMap[$gpid] = @{ ded = 0.0; shr = 0.0 } }`,
-    `            if ($s.Path -like '*Dedicated Usage') { $gpuPidMap[$gpid].ded += [double]$s.CookedValue }`,
-    `            elseif ($s.Path -like '*Shared Usage') { $gpuPidMap[$gpid].shr += [double]$s.CookedValue }`,
-    `          }`,
+    `    $gpuRaw = @(Get-CimInstance Win32_PerfRawData_GPUPerformanceCounters_GPUProcessMemory -Property Name,DedicatedUsage,SharedUsage -ErrorAction SilentlyContinue)`,
+    `    foreach ($s in $gpuRaw) {`,
+    `      if ($s.Name -match '^pid_(\\d+)_') {`,
+    `        $gpid = [int]$Matches[1]`,
+    `        if ($agyPids -contains $gpid) {`,
+    `          if (-not $gpuPidMap.ContainsKey($gpid)) { $gpuPidMap[$gpid] = @{ ded = 0.0; shr = 0.0 } }`,
+    `          $gpuPidMap[$gpid].ded += [double]$s.DedicatedUsage`,
+    `          $gpuPidMap[$gpid].shr += [double]$s.SharedUsage`,
     `        }`,
     `      }`,
     `    }`,
     `  } catch {}`,
     `}`,
-    `$cim = @(Get-CimInstance Win32_Process -Property ProcessId,Name,ReadTransferCount,WriteTransferCount,PageFaults,CommandLine -ErrorAction SilentlyContinue)`,
+    `$cim = @(Get-CimInstance Win32_Process -Property ProcessId,ReadTransferCount,WriteTransferCount,PageFaults,CommandLine -ErrorAction SilentlyContinue)`,
     `$cm = @{}; foreach ($c in $cim) { $cm[[int]$c.ProcessId] = $c }`,
+    `$raw = [System.Collections.Generic.List[object]]::new($p2.Count)`,
     `$rows = @(foreach ($y in $p2) {`,
-    `  $prev = $m[[int]$y.Id]`,
-    `  $d = if ($null -ne $prev -and $null -ne $y.CPU -and $null -ne $prev.CPU) { [double]$y.CPU - [double]$prev.CPU } else { 0.0 }`,
+    `  $pidInt = [int]$y.Id`,
+    `  $prev = $m[$pidInt]`,
+    `  $yCpu = if ($null -ne $y.CPU) { [double]$y.CPU } else { 0.0 }`,
+    `  $d = if ($null -ne $prev -and $null -ne $y.CPU -and $null -ne $prev.CPU) { $yCpu - [double]$prev.CPU } else { 0.0 }`,
     `  if ($d -lt 0) { $d = 0.0 }`,
-    `  $ci = $cm[[int]$y.Id]`,
-    `  $ci1 = $cm1[[int]$y.Id]`,
-    `  $gmem = $gpuPidMap[[int]$y.Id]`,
-    `  $dRead = if ($null -ne $ci -and $null -ne $ci1 -and $null -ne $ci.ReadTransferCount -and $null -ne $ci1.ReadTransferCount) { [math]::Max(0.0, [double]$ci.ReadTransferCount - [double]$ci1.ReadTransferCount) } else { 0.0 }`,
-    `  $dWrite = if ($null -ne $ci -and $null -ne $ci1 -and $null -ne $ci.WriteTransferCount -and $null -ne $ci1.WriteTransferCount) { [math]::Max(0.0, [double]$ci.WriteTransferCount - [double]$ci1.WriteTransferCount) } else { 0.0 }`,
+    `  $ci = $cm[$pidInt]`,
+    `  $ci1 = $cm1[$pidInt]`,
+    `  $gmem = $gpuPidMap[$pidInt]`,
+    `  $ciRead = if ($null -ne $ci -and $null -ne $ci.ReadTransferCount) { [double]$ci.ReadTransferCount } else { 0.0 }`,
+    `  $ciWrite = if ($null -ne $ci -and $null -ne $ci.WriteTransferCount) { [double]$ci.WriteTransferCount } else { 0.0 }`,
+    `  $dRead = if ($null -ne $ci1 -and $null -ne $ci1.ReadTransferCount) { [math]::Max(0.0, $ciRead - [double]$ci1.ReadTransferCount) } else { 0.0 }`,
+    `  $dWrite = if ($null -ne $ci1 -and $null -ne $ci1.WriteTransferCount) { [math]::Max(0.0, $ciWrite - [double]$ci1.WriteTransferCount) } else { 0.0 }`,
+    `  $null = $raw.Add(@($pidInt, $yCpu, $ciRead, $ciWrite))`,
     `  [PSCustomObject]@{`,
-    `    pid = [int]$y.Id`,
+    `    pid = $pidInt`,
     `    name = [string]$y.Name`,
     `    oneCorePct = [math]::Round(($d / ${safeSample}.0) * 100, 1)`,
     `    allCoresPct = [math]::Round(($d / ${safeSample}.0 / [math]::Max(1, $cores)) * 100, 1)`,
-    `    cpuSec = if ($null -ne $y.CPU) { [math]::Round([double]$y.CPU, 1) } else { 0 }`,
+    `    cpuSec = if ($null -ne $y.CPU) { [math]::Round($yCpu, 1) } else { 0 }`,
     `    ramMb = if ($null -ne $y.WorkingSet64) { [math]::Round(([double]$y.WorkingSet64) / 1MB, 1) } else { 0 }`,
     `    privateMb = if ($null -ne $y.PrivateMemorySize64) { [math]::Round(([double]$y.PrivateMemorySize64) / 1MB, 1) } else { 0 }`,
     `    dedicatedVramMb = if ($null -ne $gmem) { [math]::Round(($gmem.ded) / 1MB, 1) } else { 0 }`,
     `    sharedGpuMb = if ($null -ne $gmem) { [math]::Round(($gmem.shr) / 1MB, 1) } else { 0 }`,
     `    handles = if ($null -ne $y.Handles) { [int]$y.Handles } else { 0 }`,
-    `    readMb = if ($null -ne $ci -and $null -ne $ci.ReadTransferCount) { [math]::Round(([double]$ci.ReadTransferCount) / 1MB, 1) } else { 0 }`,
-    `    writeMb = if ($null -ne $ci -and $null -ne $ci.WriteTransferCount) { [math]::Round(([double]$ci.WriteTransferCount) / 1MB, 1) } else { 0 }`,
+    `    readMb = [math]::Round($ciRead / 1MB, 1)`,
+    `    writeMb = [math]::Round($ciWrite / 1MB, 1)`,
     `    readMbPerSec = [math]::Round($dRead / 1MB / ${safeSample}.0, 2)`,
     `    writeMbPerSec = [math]::Round($dWrite / 1MB / ${safeSample}.0, 2)`,
     `    pageFaults = if ($null -ne $ci -and $null -ne $ci.PageFaults) { [int64]$ci.PageFaults } else { 0 }`,
     `    cmd = if ($null -ne $ci -and $ci.CommandLine) { $ci.CommandLine.Substring(0, [Math]::Min(320, $ci.CommandLine.Length)) } else { '' }`,
     `  }`,
     `})`,
-    `$pf = @(Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue | Select-Object Name,AllocatedBaseSize,CurrentUsage,PeakUsage)`,
-    `$displays = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Select-Object Name,CurrentRefreshRate,Status)`,
+    `$pf = @(Get-CimInstance Win32_PageFileUsage -Property Name,AllocatedBaseSize,CurrentUsage,PeakUsage -ErrorAction SilentlyContinue | Select-Object Name,AllocatedBaseSize,CurrentUsage,PeakUsage)`,
+    displayLine,
     `$watch = @($rows | Where-Object { $_.name -imatch '${WATCHED_PROCESS_REGEX_PS}' } | Sort-Object oneCorePct,ramMb -Descending)`,
     `$topCpu = @($rows | Sort-Object oneCorePct -Descending | Select-Object -First 12)`,
     `$topRam = @($rows | Sort-Object ramMb -Descending | Select-Object -First 12)`,
     `[PSCustomObject]@{`,
+    `  sampleTsMs = $sampleTsMs`,
     `  logicalCores = [int]$cores`,
     `  totalProcessCount = $rows.Count`,
     `  freeRamMb = [math]::Round($os.FreePhysicalMemory / 1024, 1)`,
@@ -151,19 +188,134 @@ export function collectWindowsProcessTelemetry(
     `  watched = $watch`,
     `  topCpu = $topCpu`,
     `  topRam = $topRam`,
+    `  _raw = $raw`,
     `} | ConvertTo-Json -Depth 4 -Compress`,
   ].join('\n');
+}
+
+function buildIncrementalPsScript(includeDisplays) {
+  const osProps = includeDisplays
+    ? 'FreePhysicalMemory,TotalVisibleMemorySize,FreeVirtualMemory,TotalVirtualMemorySize'
+    : 'FreePhysicalMemory,FreeVirtualMemory,TotalVirtualMemorySize';
+  const displayLine = includeDisplays
+    ? `$displays = @(Get-CimInstance Win32_VideoController -Property Name,CurrentRefreshRate,Status -ErrorAction SilentlyContinue | Select-Object Name,CurrentRefreshRate,Status)`
+    : `$displays = @()`;
+
+  return [
+    `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)`,
+    `$os = Get-CimInstance Win32_OperatingSystem -Property ${osProps}`,
+    `$cores = [Environment]::ProcessorCount`,
+    `$p2 = @(Get-Process -ErrorAction SilentlyContinue | Select-Object Id,Name,CPU,WorkingSet64,PrivateMemorySize64,Handles)`,
+    `$sampleTsMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()`,
+    `$agyPids = @($p2 | Where-Object { $_.Name -ieq 'Antigravity' } | ForEach-Object { [int]$_.Id })`,
+    `$gpuPidMap = @{}`,
+    `if ($agyPids.Count -gt 0) {`,
+    `  try {`,
+    `    $gpuRaw = @(Get-CimInstance Win32_PerfRawData_GPUPerformanceCounters_GPUProcessMemory -Property Name,DedicatedUsage,SharedUsage -ErrorAction SilentlyContinue)`,
+    `    foreach ($s in $gpuRaw) {`,
+    `      if ($s.Name -match '^pid_(\\d+)_') {`,
+    `        $gpid = [int]$Matches[1]`,
+    `        if ($agyPids -contains $gpid) {`,
+    `          if (-not $gpuPidMap.ContainsKey($gpid)) { $gpuPidMap[$gpid] = @{ ded = 0.0; shr = 0.0 } }`,
+    `          $gpuPidMap[$gpid].ded += [double]$s.DedicatedUsage`,
+    `          $gpuPidMap[$gpid].shr += [double]$s.SharedUsage`,
+    `        }`,
+    `      }`,
+    `    }`,
+    `  } catch {}`,
+    `}`,
+    `$cim = @(Get-CimInstance Win32_Process -Property ProcessId,ReadTransferCount,WriteTransferCount,PageFaults,CommandLine -ErrorAction SilentlyContinue)`,
+    `$cm = @{}; foreach ($c in $cim) { $cm[[int]$c.ProcessId] = $c }`,
+    `$rawRows = [System.Collections.Generic.List[object]]::new($p2.Count)`,
+    `foreach ($y in $p2) {`,
+    `  $pidInt = [int]$y.Id`,
+    `  $ci = $cm[$pidInt]`,
+    `  $gmem = $gpuPidMap[$pidInt]`,
+    `  $yName = [string]$y.Name`,
+    `  $yCpu = if ($null -ne $y.CPU) { [double]$y.CPU } else { 0.0 }`,
+    `  $yWs = if ($null -ne $y.WorkingSet64) { [double]$y.WorkingSet64 } else { 0.0 }`,
+    `  $yPm = if ($null -ne $y.PrivateMemorySize64) { [double]$y.PrivateMemorySize64 } else { 0.0 }`,
+    `  $gDed = if ($null -ne $gmem) { [double]$gmem.ded } else { 0.0 }`,
+    `  $gShr = if ($null -ne $gmem) { [double]$gmem.shr } else { 0.0 }`,
+    `  $yH = if ($null -ne $y.Handles) { [int]$y.Handles } else { 0 }`,
+    `  $cRead = if ($null -ne $ci -and $null -ne $ci.ReadTransferCount) { [double]$ci.ReadTransferCount } else { 0.0 }`,
+    `  $cWrite = if ($null -ne $ci -and $null -ne $ci.WriteTransferCount) { [double]$ci.WriteTransferCount } else { 0.0 }`,
+    `  $cPf = if ($null -ne $ci -and $null -ne $ci.PageFaults) { [int64]$ci.PageFaults } else { 0 }`,
+    `  $cCmd = if ($null -ne $ci -and $ci.CommandLine -and ($yWs -ge 67108864 -or $yCpu -ge 2.0 -or $yName -imatch '${WATCHED_PROCESS_REGEX_PS}')) { $ci.CommandLine.Substring(0, [Math]::Min(320, $ci.CommandLine.Length)) } else { '' }`,
+    `  $null = $rawRows.Add(@($pidInt, $yName, $yCpu, $yWs, $yPm, $gDed, $gShr, $yH, $cRead, $cWrite, $cPf, $cCmd))`,
+    `}`,
+    `$pf = @(Get-CimInstance Win32_PageFileUsage -Property Name,AllocatedBaseSize,CurrentUsage,PeakUsage -ErrorAction SilentlyContinue | Select-Object Name,AllocatedBaseSize,CurrentUsage,PeakUsage)`,
+    displayLine,
+    `[PSCustomObject]@{`,
+    `  sampleTsMs = $sampleTsMs`,
+    `  logicalCores = [int]$cores`,
+    `  totalProcessCount = $rawRows.Count`,
+    `  freeRamMb = [math]::Round($os.FreePhysicalMemory / 1024, 1)`,
+    `  totalRamMb = if ($os.TotalVisibleMemorySize) { [math]::Round($os.TotalVisibleMemorySize / 1024, 1) } else { 0 }`,
+    `  freeVirtualMb = [math]::Round($os.FreeVirtualMemory / 1024, 1)`,
+    `  totalVirtualMb = [math]::Round($os.TotalVirtualMemorySize / 1024, 1)`,
+    `  pagefiles = $pf`,
+    `  displays = $displays`,
+    `  rawRows = $rawRows`,
+    `} | ConvertTo-Json -Depth 4 -Compress`,
+  ].join('\n');
+}
+
+export function collectWindowsProcessTelemetry(
+  sampleSec = 2,
+  {
+    execFileSync = nodeExecFileSync,
+    homeDir = os.homedir(),
+    incremental = true,
+    maxDeltaAgeMs = DEFAULT_DELTA_MAX_AGE_MS,
+    nowMs = Date.now(),
+  } = {}
+) {
+  const safeSample = Math.max(1, Math.min(10, Math.round(sampleSec)));
+  const cacheEntry = getExecCacheEntry(execFileSync);
+  const hasFreshStatic = Boolean(
+    cacheEntry.staticMeta && nowMs - cacheEntry.staticMeta.cachedAtMs < STATIC_META_TTL_MS
+  );
+  const canDelta = Boolean(
+    incremental !== false &&
+      cacheEntry.prevSample &&
+      nowMs - cacheEntry.prevSample.capturedAtMs >= 0 &&
+      nowMs - cacheEntry.prevSample.capturedAtMs <= maxDeltaAgeMs
+  );
+
+  const psScript = canDelta
+    ? buildIncrementalPsScript(!hasFreshStatic)
+    : buildColdPsScript(safeSample, !hasFreshStatic);
 
   const out = String(
     execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript], {
       encoding: 'utf8',
-      timeout: (safeSample + 15) * 1000,
+      timeout: (canDelta ? 15 : safeSample + 15) * 1000,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
   );
 
   const parsed = JSON.parse(out.replace(/^\uFEFF/, '').trim());
+  const sampleTsMs = Number(parsed.sampleTsMs) || nowMs;
+  const logicalCores =
+    Number(parsed.logicalCores) || cacheEntry.staticMeta?.logicalCores || os.cpus().length;
+  const totalRamMb =
+    round1(Number(parsed.totalRamMb) || cacheEntry.staticMeta?.totalRamMb || 0);
+  const displays =
+    !hasFreshStatic || (Array.isArray(parsed.displays) && parsed.displays.length > 0)
+      ? toArray(parsed.displays)
+      : cacheEntry.staticMeta.displays;
+
+  if (!hasFreshStatic || !cacheEntry.staticMeta) {
+    cacheEntry.staticMeta = {
+      logicalCores,
+      totalRamMb,
+      displays,
+      cachedAtMs: nowMs,
+    };
+  }
+
   const pagefiles = toArray(parsed.pagefiles).map((pf) => ({
     ...pf,
     Name: pf?.Name ? sanitizePath(String(pf.Name), homeDir) : '',
@@ -172,18 +324,151 @@ export function collectWindowsProcessTelemetry(
     PeakUsage: Number(pf?.PeakUsage) || 0,
   }));
 
+  if (Array.isArray(parsed.rawRows)) {
+    const rawRows = parsed.rawRows;
+    const prevSample = cacheEntry.prevSample;
+    const prevProcs = prevSample?.procs || new Map();
+    const dtSec = Math.max(
+      0.1,
+      prevSample?.sampleTsMs
+        ? (sampleTsMs - prevSample.sampleTsMs) / 1000
+        : (nowMs - (prevSample?.capturedAtMs || nowMs - safeSample * 1000)) / 1000
+    );
+
+    const nextProcs = new Map();
+    const watchedRaw = [];
+    const topCpuRaw = [];
+    const topRamRaw = [];
+
+    for (let i = 0; i < rawRows.length; i += 1) {
+      const r = rawRows[i];
+      if (!r) continue;
+      const isTuple = Array.isArray(r);
+      const pid = Number(isTuple ? r[0] : r.pid) || 0;
+      const name = String((isTuple ? r[1] : r.name) || '');
+      const cpu = Number(isTuple ? r[2] : r.cpu) || 0;
+      const ws = Number(isTuple ? r[3] : r.ws) || 0;
+      const pm = Number(isTuple ? r[4] : r.pm) || 0;
+      const ded = Number(isTuple ? r[5] : r.ded) || 0;
+      const shr = Number(isTuple ? r[6] : r.shr) || 0;
+      const handles = Number(isTuple ? r[7] : r.handles) || 0;
+      const read = Number(isTuple ? r[8] : r.read) || 0;
+      const write = Number(isTuple ? r[9] : r.write) || 0;
+      const pf = Number(isTuple ? r[10] : r.pf) || 0;
+      const cmd = String((isTuple ? r[11] : r.cmd) || '');
+      nextProcs.set(pid, { cpu, read, write });
+
+      const prev = prevProcs.get(pid);
+      const dCpu = prev ? Math.max(0, cpu - prev.cpu) : 0;
+      const dRead = prev ? Math.max(0, read - prev.read) : 0;
+      const dWrite = prev ? Math.max(0, write - prev.write) : 0;
+
+      const row = {
+        pid,
+        name,
+        oneCorePct: round1((dCpu / dtSec) * 100),
+        allCoresPct: round1((dCpu / dtSec / Math.max(1, logicalCores)) * 100),
+        cpuSec: round1(cpu),
+        ramMb: round1(ws / MIB),
+        privateMb: round1(pm / MIB),
+        dedicatedVramMb: round1(ded / MIB),
+        sharedGpuMb: round1(shr / MIB),
+        handles,
+        readMb: round1(read / MIB),
+        writeMb: round1(write / MIB),
+        readMbPerSec: Math.round((dRead / MIB / dtSec) * 100) / 100,
+        writeMbPerSec: Math.round((dWrite / MIB / dtSec) * 100) / 100,
+        pageFaults: pf,
+        cmd,
+      };
+
+      if (WATCHED_PROCESS_RE.test(name)) {
+        watchedRaw.push(row);
+      }
+      insertTop12(topCpuRaw, row, 'oneCorePct');
+      insertTop12(topRamRaw, row, 'ramMb');
+    }
+
+    watchedRaw.sort((a, b) => b.oneCorePct - a.oneCorePct || b.ramMb - a.ramMb);
+
+    const sanitizedByPid = new Map();
+    const getSanitized = (r) => {
+      let s = sanitizedByPid.get(r.pid);
+      if (!s) {
+        s = sanitizeProcessRow(r, homeDir);
+        sanitizedByPid.set(r.pid, s);
+      }
+      return s;
+    };
+
+    cacheEntry.prevSample = {
+      capturedAtMs: nowMs,
+      sampleTsMs,
+      procs: nextProcs,
+    };
+
+    return {
+      logicalCores,
+      totalProcessCount: Number(parsed.totalProcessCount) || rawRows.length,
+      freeRamMb: round1(Number(parsed.freeRamMb) || 0),
+      totalRamMb,
+      freeVirtualMb: round1(Number(parsed.freeVirtualMb) || 0),
+      totalVirtualMb: round1(Number(parsed.totalVirtualMb) || 0),
+      pagefiles,
+      displays,
+      watched: watchedRaw.map(getSanitized),
+      topCpu: topCpuRaw.map(getSanitized),
+      topRam: topRamRaw.map(getSanitized),
+    };
+  }
+
+  const watched = toArray(parsed.watched).map((r) => sanitizeProcessRow(r, homeDir));
+  const topCpu = toArray(parsed.topCpu).map((r) => sanitizeProcessRow(r, homeDir));
+  const topRam = toArray(parsed.topRam).map((r) => sanitizeProcessRow(r, homeDir));
+
+  const nextProcs = new Map();
+  if (Array.isArray(parsed._raw)) {
+    for (let i = 0; i < parsed._raw.length; i += 1) {
+      const tuple = parsed._raw[i];
+      if (!Array.isArray(tuple)) continue;
+      nextProcs.set(Number(tuple[0]) || 0, {
+        cpu: Number(tuple[1]) || 0,
+        read: Number(tuple[2]) || 0,
+        write: Number(tuple[3]) || 0,
+      });
+    }
+  } else {
+    for (const list of [watched, topCpu, topRam]) {
+      for (let i = 0; i < list.length; i += 1) {
+        const r = list[i];
+        if (!nextProcs.has(r.pid)) {
+          nextProcs.set(r.pid, {
+            cpu: Number(r.cpuSec) || 0,
+            read: (Number(r.readMb) || 0) * MIB,
+            write: (Number(r.writeMb) || 0) * MIB,
+          });
+        }
+      }
+    }
+  }
+  cacheEntry.prevSample = {
+    capturedAtMs: nowMs,
+    sampleTsMs,
+    procs: nextProcs,
+  };
+
   return {
-    logicalCores: Number(parsed.logicalCores) || os.cpus().length,
+    logicalCores,
     totalProcessCount: Number(parsed.totalProcessCount) || 0,
     freeRamMb: round1(Number(parsed.freeRamMb) || 0),
-    totalRamMb: round1(Number(parsed.totalRamMb) || 0),
+    totalRamMb,
     freeVirtualMb: round1(Number(parsed.freeVirtualMb) || 0),
     totalVirtualMb: round1(Number(parsed.totalVirtualMb) || 0),
     pagefiles,
-    displays: toArray(parsed.displays),
-    watched: toArray(parsed.watched).map((r) => sanitizeProcessRow(r, homeDir)),
-    topCpu: toArray(parsed.topCpu).map((r) => sanitizeProcessRow(r, homeDir)),
-    topRam: toArray(parsed.topRam).map((r) => sanitizeProcessRow(r, homeDir)),
+    displays,
+    watched,
+    topCpu,
+    topRam,
   };
 }
 
@@ -193,6 +478,9 @@ export function collectHostSnapshot({
   repoRoot = process.cwd(),
   platform = process.platform,
   execFileSync = nodeExecFileSync,
+  incremental = true,
+  maxDeltaAgeMs = DEFAULT_DELTA_MAX_AGE_MS,
+  nowMs = Date.now(),
 } = {}) {
   const safeSample = Math.max(1, Math.min(10, Math.round(sampleSec)));
   const filesystem = collectFilesystemTelemetry(homeDir, repoRoot, {
@@ -203,7 +491,13 @@ export function collectHostSnapshot({
   const gpu = collectGpuTelemetry({ execFileSync });
 
   if (platform === 'win32') {
-    const win = collectWindowsProcessTelemetry(safeSample, { execFileSync, homeDir });
+    const win = collectWindowsProcessTelemetry(safeSample, {
+      execFileSync,
+      homeDir,
+      incremental,
+      maxDeltaAgeMs,
+      nowMs,
+    });
     const usedPct =
       win.totalRamMb > 0 ? round1(((win.totalRamMb - win.freeRamMb) / win.totalRamMb) * 100) : 0;
 

@@ -13,7 +13,6 @@
  *    undo/branching, plus `ledger_epoch` + `write_seq` cross-process WAL synchronization.
  */
 
-import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { inferCompactionStepModels, normalizeCachedStep } from '../trajectory-metrics.mjs';
@@ -64,6 +63,8 @@ const TSL_CORE_STEP_KEYS = new Set([
   'accountName',
   'anomaly',
 ]);
+
+const tslSlimStepWeakSet = new WeakSet();
 
 function tslCreateInternPool() {
   const pool = new Map();
@@ -191,11 +192,13 @@ export function splitStepForStorage(step) {
   ];
 
   let detailObj = null;
-  for (const key of Object.keys(s)) {
+  for (const key in s) {
+    if (!Object.prototype.hasOwnProperty.call(s, key)) continue;
     if (TSL_CORE_STEP_KEYS.has(key)) continue;
-    if (s[key] === undefined) continue;
+    const val = s[key];
+    if (val === undefined) continue;
     if (!detailObj) detailObj = {};
-    detailObj[key] = s[key];
+    detailObj[key] = val;
   }
   return { accountingTuple, detailObj };
 }
@@ -234,11 +237,11 @@ function tslQuarantineCorruptDbFiles(sqliteFilePath) {
   return quarantineBase;
 }
 
-export function buildSlimStepFromAccounting(rawAccounting, internFn = (v) => v || '') {
+function tslBuildSlimCore(rawAccounting, internFn = (v) => v || '') {
   if (!Array.isArray(rawAccounting)) {
     if (isPlainObject(rawAccounting)) {
       const { accountingTuple } = splitStepForStorage(rawAccounting);
-      return buildSlimStepFromAccounting(accountingTuple, internFn);
+      return tslBuildSlimCore(accountingTuple, internFn);
     }
     return {};
   }
@@ -248,16 +251,15 @@ export function buildSlimStepFromAccounting(rawAccounting, internFn = (v) => v |
     stepIndex: t[0] ?? null,
     createdAtMs: Number(t[1] || 0),
     isCompactionStep: Boolean(flags & TSL_FLAG_COMPACTION),
-    ...(flags & TSL_FLAG_IMAGE_GEN ? { isImageGenStep: true } : {}),
     isComplete: Boolean(flags & TSL_FLAG_COMPLETE),
     speedSampleEligible: Boolean(flags & TSL_FLAG_SPEED_ELIGIBLE),
     hasVisibleText: Boolean(flags & TSL_FLAG_VISIBLE_TEXT),
     hasToolCalls: Boolean(flags & TSL_FLAG_TOOL_CALLS),
-    modelKey: internFn(t[3] || ''),
-    responseModel: internFn(t[4] || ''),
-    apiProvider: internFn(t[5] || ''),
-    modelDisplayName: internFn(t[6] || ''),
-    modelSource: internFn(t[7] || ''),
+    modelKey: t[3] ? internFn(t[3]) : '',
+    responseModel: t[4] ? internFn(t[4]) : '',
+    apiProvider: t[5] ? internFn(t[5]) : '',
+    modelDisplayName: t[6] ? internFn(t[6]) : '',
+    modelSource: t[7] ? internFn(t[7]) : '',
     modelIdentityVersion: t[8] ?? null,
     inputTokens: Number(t[9] || 0),
     cacheReadTokens: Number(t[10] || 0),
@@ -270,12 +272,20 @@ export function buildSlimStepFromAccounting(rawAccounting, internFn = (v) => v |
     speedReason: t[17] ? internFn(t[17]) : null,
     measurementVersion: t[18] ?? null,
   };
+  if (flags & TSL_FLAG_IMAGE_GEN) {
+    slim.isImageGenStep = true;
+  }
   if (t[19]) {
     slim.accountName = internFn(t[19]);
   }
   if (t[20]) {
     slim.anomaly = t[20];
   }
+  return slim;
+}
+
+export function buildSlimStepFromAccounting(rawAccounting, internFn = (v) => v || '') {
+  const slim = tslBuildSlimCore(rawAccounting, internFn);
   Object.defineProperty(slim, '_isSlimStep', {
     value: true,
     enumerable: false,
@@ -295,10 +305,10 @@ export function buildSlimStepFromAccounting(rawAccounting, internFn = (v) => v |
  */
 export function mergeStepFromStorage(accountingOrSlim, detailObj, internFn) {
   const base = Array.isArray(accountingOrSlim)
-    ? buildSlimStepFromAccounting(accountingOrSlim, internFn)
+    ? tslBuildSlimCore(accountingOrSlim, internFn)
     : { ...(accountingOrSlim || {}) };
   if (detailObj && typeof detailObj === 'object' && !Array.isArray(detailObj)) {
-    return { ...base, ...detailObj };
+    return Object.assign(base, detailObj);
   }
   return base;
 }
@@ -312,18 +322,57 @@ export function mergeStepFromStorage(accountingOrSlim, detailObj, internFn) {
  */
 export function dehydrateStepForColdMemory(step, internFn) {
   const { accountingTuple } = splitStepForStorage(step);
-  return buildSlimStepFromAccounting(accountingTuple, internFn);
+  const slim = tslBuildSlimCore(accountingTuple, internFn);
+  tslSlimStepWeakSet.add(slim);
+  return slim;
 }
 
 function tslStepSignature(accountingJson, detailJson) {
-  return createHash('sha256').update(accountingJson).update('\n').update(detailJson || '').digest('base64');
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  const aLen = accountingJson.length;
+  let i = 0;
+  for (; i + 1 < aLen; i += 2) {
+    const c0 = accountingJson.charCodeAt(i);
+    const c1 = accountingJson.charCodeAt(i + 1);
+    h1 = Math.imul(h1 ^ c0, 0x01000193);
+    h1 = Math.imul(h1 ^ c1, 0x01000193);
+    h2 = Math.imul(h2 ^ (c0 + (c1 << 7) + i), 0x85ebca6b);
+  }
+  if (i < aLen) {
+    const c = accountingJson.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
+  }
+  h1 = Math.imul(h1 ^ 0x0a, 0x01000193);
+  const dLen = detailJson ? detailJson.length : 0;
+  if (dLen > 0) {
+    let j = 0;
+    for (; j + 1 < dLen; j += 2) {
+      const c0 = detailJson.charCodeAt(j);
+      const c1 = detailJson.charCodeAt(j + 1);
+      h1 = Math.imul(h1 ^ c0, 0x01000193);
+      h1 = Math.imul(h1 ^ c1, 0x01000193);
+      h2 = Math.imul(h2 ^ (c0 + (c1 << 7) + j), 0x85ebca6b);
+    }
+    if (j < dLen) {
+      const c = detailJson.charCodeAt(j);
+      h1 = Math.imul(h1 ^ c, 0x01000193);
+      h2 = Math.imul(h2 ^ (c + j), 0x85ebca6b);
+    }
+  }
+  return `${aLen}:${dLen}:${h1 >>> 0}:${h2 >>> 0}`;
 }
 
 function tslSerializeEntryHeader(entry) {
   const meta = {};
-  for (const [k, v] of Object.entries(entry || {})) {
-    if (k === 'steps' || k === '_coldSteps') continue;
-    if (v !== undefined) meta[k] = v;
+  if (entry && typeof entry === 'object') {
+    for (const k in entry) {
+      if (!Object.prototype.hasOwnProperty.call(entry, k)) continue;
+      if (k === 'steps' || k === '_coldSteps') continue;
+      const v = entry[k];
+      if (v !== undefined) meta[k] = v;
+    }
   }
   if (!meta._stepFlags && Array.isArray(entry?.steps) && !entry._coldSteps) {
     meta._stepFlags = computePrecomputedStepFlags(entry.steps);
@@ -331,7 +380,7 @@ function tslSerializeEntryHeader(entry) {
   return meta;
 }
 
-function tslWithSqliteConnection(dbPath, { readOnly = false }, fn) {
+function tslWithSqliteConnection(dbPath, { readOnly = false, skipWalPragma = false }, fn) {
   const DatabaseSync = getNodeSqliteDatabaseSync();
   if (!DatabaseSync) {
     throw new Error('node:sqlite DatabaseSync unavailable');
@@ -345,6 +394,8 @@ function tslWithSqliteConnection(dbPath, { readOnly = false }, fn) {
       db = readOnly ? new DatabaseSync(dbPath, { readOnly: true }) : new DatabaseSync(dbPath);
       if (readOnly) {
         db.exec(`PRAGMA busy_timeout = ${TSL_BUSY_TIMEOUT_READ_MS};`);
+      } else if (skipWalPragma) {
+        db.exec(`PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = ${TSL_BUSY_TIMEOUT_WRITE_MS};`);
       } else {
         db.exec(
           `PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = ${TSL_BUSY_TIMEOUT_WRITE_MS};`
@@ -416,10 +467,20 @@ function tslEnsureSchema(db) {
   }
 }
 
-function tslReadMetaInt(db, key, fallback = 0) {
-  const row = db.prepare('SELECT value FROM ledger_meta WHERE key = ?').get(key);
-  const num = Number(row?.value);
-  return Number.isFinite(num) && num >= 0 ? Math.floor(num) : fallback;
+function tslReadMetaEpochAndSeq(db, fallbackEpoch = 1, fallbackSeq = 0) {
+  let epoch = fallbackEpoch;
+  let seq = fallbackSeq;
+  const rows = db
+    .prepare("SELECT key, value FROM ledger_meta WHERE key IN ('ledger_epoch', 'last_write_seq')")
+    .all();
+  for (const r of rows) {
+    const num = Number(r?.value);
+    if (!Number.isFinite(num) || num < 0) continue;
+    const floored = Math.floor(num);
+    if (r.key === 'ledger_epoch') epoch = floored;
+    else if (r.key === 'last_write_seq') seq = floored;
+  }
+  return { epoch, seq };
 }
 
 function tslArchiveLegacyJsonToBak(legacyJsonPath) {
@@ -454,6 +515,7 @@ export function createTrajectorySqliteLedger({
   let localEpoch = 1;
   let localWriteSeq = 0;
   let lastSeenWalSig = '';
+  let schemaVerified = false;
 
   function normalizeLegacyEntriesForMigration(rawLoaded) {
     const dedupedByLower = new Map();
@@ -522,7 +584,7 @@ export function createTrajectorySqliteLedger({
             .prepare("SELECT value FROM ledger_meta WHERE key = 'migrated_legacy_json'")
             .get();
           if (migRowInTx?.value !== '1') {
-            let seq = tslReadMetaInt(db, 'last_write_seq', 0);
+            let { seq } = tslReadMetaEpochAndSeq(db, localEpoch, 0);
             const nowMs = Date.now();
             if (rawLoaded && isPlainObject(rawLoaded)) {
               const deduped = normalizeLegacyEntriesForMigration(rawLoaded);
@@ -618,6 +680,7 @@ export function createTrajectorySqliteLedger({
       if (!isSqliteCorruptError(err)) {
         throw err;
       }
+      schemaVerified = false;
       persistedByLower.clear();
       const quarantined = tslQuarantineCorruptDbFiles(sqliteFilePath);
       console.error(
@@ -633,13 +696,15 @@ export function createTrajectorySqliteLedger({
       localEpoch = 1;
       localWriteSeq = 0;
       lastSeenWalSig = '';
+      schemaVerified = false;
       return { cacheObj: Object.create(null) };
     }
     const cacheObj = Object.create(null);
     tslWithSqliteConnection(sqliteFilePath, { readOnly: true }, (db) => {
       db.exec('BEGIN');
-      localEpoch = tslReadMetaInt(db, 'ledger_epoch', 1);
-      localWriteSeq = tslReadMetaInt(db, 'last_write_seq', 0);
+      const meta = tslReadMetaEpochAndSeq(db, 1, 0);
+      localEpoch = meta.epoch;
+      localWriteSeq = meta.seq;
       const convRows = db
         .prepare(
           'SELECT cascade_id, lower_id, is_archived, step_count, write_seq, meta_json FROM conversations'
@@ -650,19 +715,20 @@ export function createTrajectorySqliteLedger({
         .all();
 
       for (const row of convRows) {
-        let meta = {};
+        let entry = null;
         try {
-          meta = JSON.parse(row.meta_json) || {};
+          entry = JSON.parse(row.meta_json);
         } catch {
-          meta = {};
+          entry = null;
         }
-        const entry = {
-          ...meta,
-          ...(row.is_archived ? { archived: true } : {}),
-          _coldSteps: true,
-          steps: [],
-        };
-        if (!row.is_archived && entry.archived) {
+        if (!entry || typeof entry !== 'object') {
+          entry = {};
+        }
+        entry._coldSteps = true;
+        entry.steps = [];
+        if (row.is_archived) {
+          entry.archived = true;
+        } else if (entry.archived) {
           delete entry.archived;
         }
         cacheObj[row.cascade_id] = entry;
@@ -679,16 +745,24 @@ export function createTrajectorySqliteLedger({
         }
       }
 
-      for (const sRow of stepRows) {
-        const target = cacheObj[sRow.cascade_id];
-        if (!target) continue;
+      let lastCid = '';
+      let lastTarget = null;
+      for (let i = 0; i < stepRows.length; i += 1) {
+        const sRow = stepRows[i];
+        if (sRow.cascade_id !== lastCid) {
+          lastCid = sRow.cascade_id;
+          lastTarget = cacheObj[lastCid] || null;
+        }
+        if (!lastTarget) continue;
         let parsedAcc = null;
         try {
           parsedAcc = JSON.parse(sRow.accounting_json);
         } catch {
           continue;
         }
-        target.steps.push(buildSlimStepFromAccounting(parsedAcc, internString));
+        const slim = tslBuildSlimCore(parsedAcc, internString);
+        tslSlimStepWeakSet.add(slim);
+        lastTarget.steps.push(slim);
       }
     });
     lastSeenWalSig = walInfo.sig;
@@ -709,15 +783,26 @@ export function createTrajectorySqliteLedger({
 
     return tslWithSqliteConnection(sqliteFilePath, { readOnly: true }, (db) => {
       const lower = String(cascadeId).toLowerCase();
-      const convRow = db
-        .prepare('SELECT cascade_id FROM conversations WHERE lower_id = ?')
-        .get(lower);
-      const dbCid = convRow?.cascade_id || cascadeId;
-      const detailRows = db
-        .prepare(
-          'SELECT pos, accounting_json, detail_json FROM steps WHERE cascade_id = ? ORDER BY pos ASC'
-        )
-        .all(dbCid);
+      const cachedDigest = persistedByLower.get(lower);
+      let dbCid = cachedDigest?.cascadeId || '';
+      let detailRows = null;
+      if (dbCid) {
+        detailRows = db
+          .prepare('SELECT pos, accounting_json, detail_json FROM steps WHERE cascade_id = ? ORDER BY pos ASC')
+          .all(dbCid);
+      }
+      if (!detailRows || detailRows.length === 0) {
+        const row = db
+          .prepare('SELECT cascade_id FROM conversations WHERE lower_id = ? LIMIT 1')
+          .get(lower);
+        const resolvedCid = row?.cascade_id || cascadeId;
+        if (resolvedCid !== dbCid) {
+          dbCid = resolvedCid;
+          detailRows = db
+            .prepare('SELECT pos, accounting_json, detail_json FROM steps WHERE cascade_id = ? ORDER BY pos ASC')
+            .all(dbCid);
+        }
+      }
       if (!detailRows || detailRows.length === 0) {
         return slimSteps.map((s) => ({ ...s }));
       }
@@ -769,12 +854,21 @@ export function createTrajectorySqliteLedger({
     if (upserts.length === 0 && removals.length === 0 && !bumpEpoch) {
       return true;
     }
-    tslWithSqliteConnection(sqliteFilePath, { readOnly: false }, (db) => {
-      tslEnsureSchema(db);
-      db.exec('BEGIN IMMEDIATE');
-      try {
-        let seq = tslReadMetaInt(db, 'last_write_seq', localWriteSeq);
-        let epoch = tslReadMetaInt(db, 'ledger_epoch', localEpoch);
+    if (schemaVerified && !existsSync(sqliteFilePath)) {
+      schemaVerified = false;
+    }
+    const runFlush = (ensureSchemaNow) =>
+      tslWithSqliteConnection(
+        sqliteFilePath,
+        { readOnly: false, skipWalPragma: !ensureSchemaNow },
+        (db) => {
+          if (ensureSchemaNow) {
+            tslEnsureSchema(db);
+            schemaVerified = true;
+          }
+          db.exec('BEGIN IMMEDIATE');
+          try {
+            let { epoch, seq } = tslReadMetaEpochAndSeq(db, localEpoch, localWriteSeq);
         const caughtUp = seq === localWriteSeq && epoch === localEpoch;
         const digestChanges = new Map();
         const nowMs = Date.now();
@@ -910,7 +1004,9 @@ export function createTrajectorySqliteLedger({
               const { accountingTuple, detailObj } = splitStepForStorage(rawStep);
               const accJson = JSON.stringify(accountingTuple);
               const detJson = detailObj ? JSON.stringify(detailObj) : null;
-              const isUnexpandedSlim = Boolean(rawStep?._isSlimStep === true && detJson === null);
+              const isUnexpandedSlim = Boolean(
+                (tslSlimStepWeakSet.has(rawStep) || rawStep?._isSlimStep === true) && detJson === null
+              );
               const sig = tslStepSignature(accJson, detJson);
               nextStepSigs[pos] = sig;
               if (pos >= effectiveStepCount) continue;
@@ -973,7 +1069,23 @@ export function createTrajectorySqliteLedger({
         }
         throw err;
       }
-    });
+        }
+      );
+
+    if (!schemaVerified) {
+      runFlush(true);
+    } else {
+      try {
+        runFlush(false);
+      } catch (err) {
+        if (/no such table/i.test(String(err?.message || ''))) {
+          schemaVerified = false;
+          runFlush(true);
+        } else {
+          throw err;
+        }
+      }
+    }
 
     return true;
   }
@@ -1001,8 +1113,7 @@ export function createTrajectorySqliteLedger({
 
     tslWithSqliteConnection(sqliteFilePath, { readOnly: true }, (db) => {
       db.exec('BEGIN');
-      const dbEpoch = tslReadMetaInt(db, 'ledger_epoch', 1);
-      const dbSeq = tslReadMetaInt(db, 'last_write_seq', 0);
+      const { epoch: dbEpoch, seq: dbSeq } = tslReadMetaEpochAndSeq(db, 1, 0);
       if (dbEpoch !== localEpoch) {
         fullResetNeeded = true;
         return;
@@ -1040,7 +1151,9 @@ export function createTrajectorySqliteLedger({
         const slimSteps = [];
         for (const sr of sRows) {
           try {
-            slimSteps.push(buildSlimStepFromAccounting(JSON.parse(sr.accounting_json), internString));
+            const slim = tslBuildSlimCore(JSON.parse(sr.accounting_json), internString);
+            tslSlimStepWeakSet.add(slim);
+            slimSteps.push(slim);
           } catch {
             // Skip malformed step JSON
           }

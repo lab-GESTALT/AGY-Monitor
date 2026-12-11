@@ -131,7 +131,7 @@ export function normalizeSettingsSchemaVersion(rawValue) {
 
 export const DEFAULT_SETTINGS_SCHEMA = Object.freeze({
   settingsSchemaVersion: CURRENT_SETTINGS_SCHEMA_VERSION,
-  language: 'zh-CN',
+  language: 'auto',
   uiTheme: DEFAULT_UI_THEME,
   themeAccent: 'host',
   fontScale: 'md',

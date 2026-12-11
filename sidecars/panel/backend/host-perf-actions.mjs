@@ -65,6 +65,8 @@ const LEDGER_MAX_BYTES = 2 * 1024 * 1024;
 const LEDGER_MAX_ARCHIVES = 5;
 const DEFAULT_COOLDOWN_MS = 3000;
 const SAMPLE_WORKER_TIMEOUT_MS = 18_000;
+const WORKER_IDLE_TERMINATE_MS = 60_000;
+const REPORT_CACHE_MAX_ENTRIES = 8;
 const JSON_HEADERS = Object.freeze({ 'Cache-Control': 'no-store' });
 const CONVERSATION_ID_RE = /^[a-zA-Z0-9_-]{8,80}$/;
 const STRICT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -656,49 +658,165 @@ function isStrictLoopbackUrl(rawUrl) {
   }
 }
 
-function runHostPerfWorkerTask(workerData, timeoutMs = SAMPLE_WORKER_TIMEOUT_MS) {
-  return new Promise((resolve, reject) => {
-    const workerUrl = new URL('./host-perf-sample-worker.mjs', import.meta.url);
-    let settled = false;
-    let worker;
-    try {
-      worker = new Worker(workerUrl, { workerData });
-    } catch (err) {
-      reject(err);
-      return;
+export function createHostPerfWorkerPool({
+  workerUrl = new URL('./host-perf-sample-worker.mjs', import.meta.url),
+  idleTimeoutMs = WORKER_IDLE_TERMINATE_MS,
+  WorkerClass = Worker,
+} = {}) {
+  let activeWorker = null;
+  let idleTimer = null;
+  let nextId = 1;
+  let spawnCount = 0;
+  let taskCount = 0;
+  const pending = new Map();
+
+  function clearIdleTimer() {
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
     }
+  }
 
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      worker.terminate().catch(() => {});
-      reject(new Error(`Host perf worker task (${workerData?.task || 'snapshot'}) timed out`));
-    }, timeoutMs);
-    timer.unref?.();
+  function scheduleIdleTermination() {
+    clearIdleTimer();
+    if (!activeWorker || pending.size > 0 || !(idleTimeoutMs > 0)) return;
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      if (activeWorker && pending.size === 0) {
+        const staleWorker = activeWorker;
+        activeWorker = null;
+        staleWorker.terminate().catch(() => {});
+      }
+    }, idleTimeoutMs);
+    idleTimer.unref?.();
+  }
 
-    const finish = (fn, val) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      fn(val);
-    };
+  function teardownWorker(reasonErr, targetWorker = activeWorker) {
+    if (!targetWorker) return;
+    if (activeWorker === targetWorker) {
+      activeWorker = null;
+      clearIdleTimer();
+    }
+    for (const [id, entry] of pending.entries()) {
+      if (entry.worker !== targetWorker) continue;
+      pending.delete(id);
+      clearTimeout(entry.timer);
+      entry.reject(reasonErr);
+    }
+    targetWorker.terminate().catch(() => {});
+  }
 
-    worker.once('message', (msg) => {
-      if (msg && msg.ok && (msg.result !== undefined || msg.snapshot !== undefined)) {
-        finish(resolve, msg.result !== undefined ? msg.result : msg.snapshot);
+  function ensureWorker() {
+    if (activeWorker) return activeWorker;
+    const w = new WorkerClass(workerUrl);
+    spawnCount += 1;
+    w.unref?.();
+
+    w.on('message', (msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      const entry = pending.get(msg.id);
+      if (!entry) return;
+      pending.delete(msg.id);
+      clearTimeout(entry.timer);
+      if (pending.size === 0 && activeWorker === w) {
+        w.unref?.();
+        scheduleIdleTermination();
+      }
+      if (msg.ok && (msg.result !== undefined || msg.snapshot !== undefined)) {
+        entry.resolve(msg.result !== undefined ? msg.result : msg.snapshot);
       } else {
-        finish(reject, new Error(msg?.error || 'Host perf worker failed'));
+        entry.reject(new Error(msg?.error || 'Host perf worker failed'));
       }
     });
-    worker.once('error', (err) => {
-      finish(reject, err);
+
+    w.on('error', (err) => {
+      const normalized = err instanceof Error ? err : new Error(String(err));
+      teardownWorker(normalized, w);
     });
-    worker.once('exit', (code) => {
-      if (!settled) {
-        finish(reject, new Error(`Host perf worker exited with code ${code}`));
+
+    w.on('exit', (code) => {
+      teardownWorker(new Error(`Host perf worker exited with code ${code}`), w);
+    });
+
+    activeWorker = w;
+    return w;
+  }
+
+  function runTask(workerData, timeoutMs = SAMPLE_WORKER_TIMEOUT_MS) {
+    return new Promise((resolve, reject) => {
+      clearIdleTimer();
+      let w;
+      try {
+        w = ensureWorker();
+      } catch (err) {
+        reject(err);
+        return;
+      }
+
+      const id = nextId;
+      nextId += 1;
+      taskCount += 1;
+      const taskLabel = workerData?.task || 'snapshot';
+      w.ref?.();
+
+      const timer = setTimeout(() => {
+        const timedOutEntry = pending.get(id);
+        if (!timedOutEntry) return;
+        pending.delete(id);
+        timedOutEntry.reject(new Error(`Host perf worker task (${taskLabel}) timed out`));
+        teardownWorker(new Error(`Host perf worker restarted after ${taskLabel} timeout`), w);
+      }, timeoutMs);
+      timer.unref?.();
+
+      pending.set(id, { resolve, reject, timer, worker: w });
+      try {
+        w.postMessage({ id, payload: workerData });
+      } catch (err) {
+        pending.delete(id);
+        clearTimeout(timer);
+        if (pending.size === 0 && activeWorker === w) {
+          w.unref?.();
+          scheduleIdleTermination();
+        }
+        reject(err);
       }
     });
-  });
+  }
+
+  async function dispose() {
+    clearIdleTimer();
+    const cur = activeWorker;
+    activeWorker = null;
+    for (const [id, entry] of pending.entries()) {
+      pending.delete(id);
+      clearTimeout(entry.timer);
+      entry.reject(new Error('Host perf worker pool disposed'));
+    }
+    if (cur) {
+      await cur.terminate().catch(() => {});
+    }
+  }
+
+  function getStats() {
+    return {
+      hasWorker: Boolean(activeWorker),
+      pendingCount: pending.size,
+      spawnCount,
+      taskCount,
+    };
+  }
+
+  return { runTask, dispose, getStats };
+}
+
+const defaultWorkerPool = createHostPerfWorkerPool();
+
+export function runHostPerfWorkerTask(workerData, timeoutMs = SAMPLE_WORKER_TIMEOUT_MS) {
+  return defaultWorkerPool.runTask(workerData, timeoutMs);
+}
+
+export function disposeHostPerfWorkerPool() {
+  return defaultWorkerPool.dispose();
 }
 
 function execFileAsync(file, args, options = {}) {
@@ -869,11 +987,25 @@ export function createHostPerfController(customDeps = {}) {
     customDeps.cleanAntigravityCache || defaultCleanAntigravityCache;
   const callConversationService =
     customDeps.callConversationService || defaultCallConversationService;
+  const workerPool = customDeps.workerPool || defaultWorkerPool;
+  const execWorkerTask = (payload, timeoutMs) => workerPool.runTask(payload, timeoutMs);
 
   let lastSnapshotPayload = null;
   let lastSnapshotAtMs = 0;
   let inFlightSnapshot = null;
   let inFlightMutation = null;
+  const reportCache = new Map();
+  const hostLedgerPath = path.join(dataDir, HOST_LEDGER_FILE);
+  const hookLedgerPath = path.join(dataDir, HOOK_LEDGER_FILE);
+
+  function readFileStamp(targetPath) {
+    try {
+      const st = fs.statSync(targetPath);
+      return `${st.size}:${st.mtimeMs}:${st.ctimeMs}:${st.ino || 0}`;
+    } catch {
+      return 'missing';
+    }
+  }
 
   async function runExclusiveMutation(kind, fn) {
     if (inFlightMutation) {
@@ -1072,6 +1204,10 @@ export function createHostPerfController(customDeps = {}) {
 
   function getReportPayload(windowSize = 20) {
     const safeWindow = clampInt(windowSize, 20, 1, 200);
+    const cacheKey = `${safeWindow}|${readFileStamp(dataDir)}|${readFileStamp(hostLedgerPath)}|${readFileStamp(hookLedgerPath)}`;
+    if (reportCache.has(cacheKey)) {
+      return reportCache.get(cacheKey);
+    }
     const hostLedger = makeHostLedger();
     const hookLedger = makeHookLedger();
     const hostRead = hostLedger.readRecords({ limit: safeWindow });
@@ -1083,15 +1219,26 @@ export function createHostPerfController(customDeps = {}) {
     });
     const latestRecorded =
       hostRead.records.length > 0 ? hostRead.records[hostRead.records.length - 1] : null;
-    return {
+    const latestRecordedSnapshot = latestRecorded?.snapshot || null;
+    const latestRecordedAnalysis = latestRecordedSnapshot
+      ? analyzeSnapshot(latestRecordedSnapshot)
+      : null;
+    const payload = {
       report,
-      hooks: summarizeHookOverhead(hookRead.records),
-      latestRecordedSnapshot: latestRecorded?.snapshot || null,
+      hooks: report.hookOverhead || summarizeHookOverhead(hookRead.records),
+      latestRecordedSnapshot,
+      latestRecordedAnalysis,
       ledgers: {
         host: sanitizeLedgerStats(hostLedger.stats(), hostRead.corruptLines),
         hooks: sanitizeLedgerStats(hookLedger.stats(), hookRead.corruptLines),
       },
     };
+    if (reportCache.size >= REPORT_CACHE_MAX_ENTRIES) {
+      const oldestKey = reportCache.keys().next().value;
+      if (oldestKey !== undefined) reportCache.delete(oldestKey);
+    }
+    reportCache.set(cacheKey, payload);
+    return payload;
   }
 
   function getLocksPayload() {
@@ -1108,12 +1255,18 @@ export function createHostPerfController(customDeps = {}) {
     const endpointId =
       String(opts?.endpointId || LOCAL_ENDPOINT_ID).trim() || LOCAL_ENDPOINT_ID;
     const isRemoteEndpoint = endpointId !== LOCAL_ENDPOINT_ID;
-    const { report, hooks, latestRecordedSnapshot, ledgers } = getReportPayload(query?.window || 20);
+    const { report, hooks, latestRecordedSnapshot, latestRecordedAnalysis, ledgers } =
+      getReportPayload(query?.window || 20);
     const locks = getLocksPayload();
     const configPayload = getConfigPayload();
     const currentSnapshot = lastSnapshotPayload?.snapshot || latestRecordedSnapshot;
     const currentAnalysis =
-      lastSnapshotPayload?.analysis || (currentSnapshot ? analyzeSnapshot(currentSnapshot) : null);
+      lastSnapshotPayload?.analysis ||
+      (currentSnapshot === latestRecordedSnapshot
+        ? latestRecordedAnalysis
+        : currentSnapshot
+          ? analyzeSnapshot(currentSnapshot)
+          : null);
     const workers = currentSnapshot?.filesystem?.workers || {
       antigravity: collectSubagentResidue({ homeDir, sqliteModule: customDeps.sqliteModule }),
       orca: { available: false, total: 0, liveCount: 0, unreleasedCount: 0, releasedCount: 0, unreleasedDispatches: [], samples: [] },
@@ -1163,7 +1316,7 @@ export function createHostPerfController(customDeps = {}) {
         execFileSync: customDeps.execFileSync,
       });
     }
-    return runHostPerfWorkerTask({
+    return execWorkerTask({
       task: 'snapshot',
       sampleSec,
       homeDir,
@@ -1207,6 +1360,7 @@ export function createHostPerfController(customDeps = {}) {
               findingIds: analysis.findings.map((f) => f.id),
             },
           });
+          reportCache.clear();
           recorded = {
             path: sanitizePath(rec.path, homeDir),
             bytes: rec.bytes,
@@ -1230,7 +1384,7 @@ export function createHostPerfController(customDeps = {}) {
     const repoRoot = resolveHostPerfWorkspaceRepo(query?.repo, defaultRepo);
     const magpieMaxMb = clampInt(query?.magpieMaxMb, 20, 1, 10240);
     if (!hasInjectedFixer && typeof Worker === 'function') {
-      return runHostPerfWorkerTask({
+      return execWorkerTask({
         task: 'fix-preview',
         repoRoot,
         homeDir,
@@ -1256,7 +1410,7 @@ export function createHostPerfController(customDeps = {}) {
     const magpieMaxMb = clampInt(body?.magpieMaxMb, 20, 1, 10240);
     const confirmKillBrowsers = body?.confirmKillBrowsers === true;
     if (!hasInjectedFixer && typeof Worker === 'function') {
-      return runHostPerfWorkerTask({
+      return execWorkerTask({
         task: 'fix-apply',
         repoRoot,
         homeDir,
@@ -1280,7 +1434,7 @@ export function createHostPerfController(customDeps = {}) {
 
   async function handleCleanCachePreview() {
     if (!hasInjectedCacheCleaner && typeof Worker === 'function') {
-      return runHostPerfWorkerTask({
+      return execWorkerTask({
         task: 'cache-preview',
         homeDir,
         platform,
@@ -1343,7 +1497,7 @@ export function createHostPerfController(customDeps = {}) {
         return runExclusiveMutation(kind, async () => {
           const result =
             !hasInjectedFixer && typeof Worker === 'function'
-              ? await runHostPerfWorkerTask({
+              ? await execWorkerTask({
                   task: 'fix-apply',
                   repoRoot,
                   homeDir,
@@ -1421,7 +1575,7 @@ export function createHostPerfController(customDeps = {}) {
         return runExclusiveMutation(kind, async () => {
           const result =
             !customDeps.execFileSync && typeof Worker === 'function'
-              ? await runHostPerfWorkerTask({
+              ? await execWorkerTask({
                   task: 'kill-orphan-browsers',
                   homeDir,
                   platform,
@@ -1951,6 +2105,7 @@ export function createHostPerfController(customDeps = {}) {
     handleConfigSave,
     handleHostPerfAction,
     executeAction,
+    dispose: () => (customDeps.workerPool ? customDeps.workerPool.dispose() : Promise.resolve()),
   };
 }
 

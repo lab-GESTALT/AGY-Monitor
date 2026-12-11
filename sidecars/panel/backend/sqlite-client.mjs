@@ -14,6 +14,8 @@ const SQLITE_MIN_READY_BYTES = 4096;
 const SQLITE_HEADER_BYTES = 100;
 const SQLITE_WAL_HEADER_BYTES = 32;
 const SQLITE_MAGIC_PREFIX = 'SQLite format 3\0';
+const scMagicBuf = Buffer.from(SQLITE_MAGIC_PREFIX, 'latin1');
+const scHeaderBuf = Buffer.allocUnsafe(SQLITE_HEADER_BYTES);
 const MAX_SQLITE_READY_MEMO = 512;
 const sqliteWalReadyMemo = new Map();
 
@@ -98,21 +100,27 @@ export function isSqliteDbReadyForRead(
       return false;
     }
   }
-  const dbSize = Number(dbStat?.size || 0);
+  const dbSize = dbStat ? dbStat.size || 0 : 0;
   if (!dbStat || dbSize < SQLITE_MIN_READY_BYTES) {
     sqliteWalReadyMemo.delete(dbPath);
     return false;
   }
 
-  const birthKey = `${Number(dbStat.birthtimeMs || 0)}:${Number(dbStat.ino || 0)}`;
+  const birthtimeMs = dbStat.birthtimeMs || 0;
+  const ino = dbStat.ino || 0;
   const cachedReady = sqliteWalReadyMemo.get(dbPath);
-  if (cachedReady && cachedReady.birthKey === birthKey && dbSize >= cachedReady.minVerifiedSize) {
+  if (
+    cachedReady &&
+    cachedReady.birthtimeMs === birthtimeMs &&
+    cachedReady.ino === ino &&
+    dbSize >= cachedReady.minVerifiedSize
+  ) {
     return true;
   }
 
   try {
     const journalStat = statSync(`${dbPath}-journal`, { throwIfNoEntry: false });
-    if (journalStat && Number(journalStat.size || 0) > 0) {
+    if (journalStat && (journalStat.size || 0) > 0) {
       return false;
     }
   } catch {
@@ -122,15 +130,16 @@ export function isSqliteDbReadyForRead(
   let fd = -1;
   try {
     fd = openSync(dbPath, 'r');
-    const header = Buffer.allocUnsafe(SQLITE_HEADER_BYTES);
-    const bytesRead = readSync(fd, header, 0, SQLITE_HEADER_BYTES, 0);
+    const bytesRead = readSync(fd, scHeaderBuf, 0, SQLITE_HEADER_BYTES, 0);
     if (bytesRead < SQLITE_HEADER_BYTES) return false;
-    if (header.toString('latin1', 0, 16) !== SQLITE_MAGIC_PREFIX) return false;
+    for (let i = 0; i < 16; i++) {
+      if (scHeaderBuf[i] !== scMagicBuf[i]) return false;
+    }
 
-    const writeVersion = header[18];
-    const readVersion = header[19];
-    const pageCount = header.readUInt32BE(28);
-    const schemaCookie = header.readUInt32BE(40);
+    const writeVersion = scHeaderBuf[18];
+    const readVersion = scHeaderBuf[19];
+    const pageCount = scHeaderBuf.readUInt32BE(28);
+    const schemaCookie = scHeaderBuf.readUInt32BE(40);
     const isWalMode = writeVersion === 2 && readVersion === 2;
 
     if (isWalMode) {
@@ -144,7 +153,7 @@ export function isSqliteDbReadyForRead(
             walStat = null;
           }
         }
-        hasCommittedSchema = Number(walStat?.size || 0) > SQLITE_WAL_HEADER_BYTES;
+        hasCommittedSchema = ((walStat && walStat.size) || 0) > SQLITE_WAL_HEADER_BYTES;
       }
       if (!hasCommittedSchema) return false;
 
@@ -153,7 +162,8 @@ export function isSqliteDbReadyForRead(
         if (oldestKey !== undefined) sqliteWalReadyMemo.delete(oldestKey);
       }
       sqliteWalReadyMemo.set(dbPath, {
-        birthKey,
+        birthtimeMs,
+        ino,
         minVerifiedSize: SQLITE_MIN_READY_BYTES,
       });
       return true;
@@ -181,18 +191,20 @@ export function isSqliteDbReadyForRead(
  * @param {{ skipWalCheck?: boolean }} [opts={}]
  * @returns {{ exists: boolean, mtimeMs: number, sig: string, dbSize: number, walSize: number, totalBytes: number }}
  */
-export function computeSqliteWalSig(dbPath, { skipWalCheck = false } = {}) {
+const SC_EMPTY_WAL_SIG = { exists: false, mtimeMs: 0, sig: '', dbSize: 0, walSize: 0, totalBytes: 0 };
+
+export function computeSqliteWalSigWithStats(dbPath, { skipWalCheck = false } = {}) {
   if (!dbPath || typeof dbPath !== 'string') {
-    return { exists: false, mtimeMs: 0, sig: '', dbSize: 0, walSize: 0, totalBytes: 0 };
+    return { info: { ...SC_EMPTY_WAL_SIG }, dbStat: null, walStat: null };
   }
   let dbStat = null;
   try {
     dbStat = statSync(dbPath, { throwIfNoEntry: false });
   } catch {
-    return { exists: false, mtimeMs: 0, sig: '', dbSize: 0, walSize: 0, totalBytes: 0 };
+    return { info: { ...SC_EMPTY_WAL_SIG }, dbStat: null, walStat: null };
   }
   if (!dbStat) {
-    return { exists: false, mtimeMs: 0, sig: '', dbSize: 0, walSize: 0, totalBytes: 0 };
+    return { info: { ...SC_EMPTY_WAL_SIG }, dbStat: null, walStat: null };
   }
 
   let walStat = null;
@@ -203,24 +215,33 @@ export function computeSqliteWalSig(dbPath, { skipWalCheck = false } = {}) {
       walStat = null;
     }
   }
-  const dbMtimeMs = Number(dbStat.mtimeMs || 0);
-  const dbSize = Number(dbStat.size || 0);
-  const walSize = Number(walStat?.size || 0);
+  const dbMtimeMs = dbStat.mtimeMs || 0;
+  const dbSize = dbStat.size || 0;
+  const walSize = (walStat && walStat.size) || 0;
   // 0 字节的空 .db-wal 不含未 checkpoint 事务帧，忽略其 mtime 避免只读打开或宿主 LRU 驱逐触发死循环重扫
-  const walMtimeMs = walSize > 0 ? Number(walStat?.mtimeMs || 0) : 0;
+  const walMtimeMs = walSize > 0 ? walStat.mtimeMs || 0 : 0;
   return {
-    exists: true,
-    mtimeMs: Math.max(dbMtimeMs, walMtimeMs),
-    sig: `${Math.floor(dbMtimeMs)}:${dbSize}|${Math.floor(walMtimeMs)}:${walSize}`,
-    dbSize,
-    walSize,
-    totalBytes: dbSize + walSize,
+    info: {
+      exists: true,
+      mtimeMs: dbMtimeMs >= walMtimeMs ? dbMtimeMs : walMtimeMs,
+      sig: `${Math.floor(dbMtimeMs)}:${dbSize}|${Math.floor(walMtimeMs)}:${walSize}`,
+      dbSize,
+      walSize,
+      totalBytes: dbSize + walSize,
+    },
+    dbStat,
+    walStat,
   };
+}
+
+export function computeSqliteWalSig(dbPath, opts) {
+  return computeSqliteWalSigWithStats(dbPath, opts).info;
 }
 
 export function isSqliteBusyError(err) {
   const msg = String(err?.message || err?.code || '');
-  return /SQLITE_BUSY|database is locked/i.test(msg);
+  if (!msg) return false;
+  return msg.includes('SQLITE_BUSY') || /SQLITE_BUSY|database is locked/i.test(msg);
 }
 
 /**
@@ -273,5 +294,19 @@ export function withReadOnlySqliteDb(dbPath, queryFn) {
 export function normalizeSqliteIsoTime(value) {
   const raw = String(value || '').trim();
   if (!raw || raw.startsWith('0001-01-01') || raw.startsWith('1970-01-01 00:00:00')) return '';
-  return raw.replace(/^(\d{4}-\d{2}-\d{2})\s+/, '$1T').replace(/\+00:00$/, 'Z');
+  let out = raw;
+  if (
+    out.length > 11 &&
+    out.charCodeAt(4) === 45 &&
+    out.charCodeAt(7) === 45 &&
+    out.charCodeAt(10) === 32
+  ) {
+    let sp = 10;
+    while (sp < out.length && out.charCodeAt(sp) === 32) sp++;
+    out = `${out.slice(0, 10)}T${out.slice(sp)}`;
+  }
+  if (out.endsWith('+00:00')) {
+    out = `${out.slice(0, -6)}Z`;
+  }
+  return out;
 }

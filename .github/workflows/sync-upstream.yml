@@ -1,0 +1,212 @@
+name: Sync Upstream AGY Monitor
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      sync_feature_branch:
+        description: 'Attempt merge of upstream/main into feat/host-perf-guard-tab via PR'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: sync-upstream-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  sync-upstream:
+    name: Sync Fork & Feature Branch with Upstream
+    if: github.repository != 'infinitex233/AGY-Monitor'
+    runs-on: ubuntu-latest
+    env:
+      UPSTREAM_URL: https://github.com/infinitex233/AGY-Monitor.git
+      FEATURE_BRANCH: feat/host-perf-guard-tab
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Fetch upstream main and fork branches
+        id: fetch
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git remote get-url upstream >/dev/null 2>&1; then
+            git remote set-url upstream "$UPSTREAM_URL"
+          else
+            git remote add upstream "$UPSTREAM_URL"
+          fi
+
+          git fetch upstream main --tags
+          git fetch origin main
+
+          UPSTREAM_SHA="$(git rev-parse upstream/main)"
+          UPSTREAM_SHORT="$(git rev-parse --short=7 upstream/main)"
+          echo "upstream_sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
+          echo "upstream_short=$UPSTREAM_SHORT" >> "$GITHUB_OUTPUT"
+
+          if git ls-remote --exit-code --heads origin "$FEATURE_BRANCH" >/dev/null 2>&1; then
+            git fetch origin "$FEATURE_BRANCH"
+            echo "feature_exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "feature_exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Fast-forward fork main if strictly behind upstream/main
+        run: |
+          set -euo pipefail
+          ORIGIN_MAIN_SHA="$(git rev-parse origin/main)"
+          UPSTREAM_SHA="${{ steps.fetch.outputs.upstream_sha }}"
+
+          if [ "$ORIGIN_MAIN_SHA" = "$UPSTREAM_SHA" ]; then
+            echo "Fork main is already up to date with upstream/main ($UPSTREAM_SHA)."
+            exit 0
+          fi
+
+          if git merge-base --is-ancestor origin/main upstream/main; then
+            echo "Fast-forwarding fork main: $ORIGIN_MAIN_SHA -> $UPSTREAM_SHA"
+            git push origin "refs/remotes/upstream/main:refs/heads/main"
+          elif git merge-base --is-ancestor upstream/main origin/main; then
+            echo "::notice::Fork main ($ORIGIN_MAIN_SHA) is ahead of upstream/main ($UPSTREAM_SHA); skipping fast-forward."
+          else
+            echo "::warning::Fork main ($ORIGIN_MAIN_SHA) has diverged from upstream/main ($UPSTREAM_SHA); skipping fast-forward without force-push."
+          fi
+
+      - name: Merge upstream/main into feat/host-perf-guard-tab via sync PR
+        if: ${{ steps.fetch.outputs.feature_exists == 'true' && (github.event_name != 'workflow_dispatch' || inputs.sync_feature_branch == true) }}
+        run: |
+          set -euo pipefail
+          UPSTREAM_SHA="${{ steps.fetch.outputs.upstream_sha }}"
+          UPSTREAM_SHORT="${{ steps.fetch.outputs.upstream_short }}"
+          SYNC_BRANCH="sync/upstream-${UPSTREAM_SHORT}"
+          CONFLICT_TITLE="[sync-upstream] Conflict merging upstream/main into ${FEATURE_BRANCH}"
+
+          if git merge-base --is-ancestor upstream/main "origin/${FEATURE_BRANCH}"; then
+            echo "${FEATURE_BRANCH} already contains upstream/main (${UPSTREAM_SHORT})."
+            exit 0
+          fi
+
+          git checkout -B "$SYNC_BRANCH" "origin/${FEATURE_BRANCH}"
+
+          set +e
+          git merge --no-edit upstream/main
+          MERGE_EXIT=$?
+          set -e
+
+          if [ "$MERGE_EXIT" -ne 0 ]; then
+            UNMERGED="$(git diff --name-only --diff-filter=U)"
+            NON_BUNDLE_CONFLICTS="$(printf '%s\n' "$UNMERGED" | grep -Ev '^(sidecars/panel/(app\.js|styles\.css|index\.html))?$' || true)"
+            if [ -n "$UNMERGED" ] && [ -z "$NON_BUNDLE_CONFLICTS" ]; then
+              echo "Only generated bundle files conflicted; rebuilding from cleanly merged sources."
+              git checkout --theirs -- sidecars/panel/index.html
+              npm --prefix sidecars/panel run build
+              git add sidecars/panel/app.js sidecars/panel/styles.css sidecars/panel/index.html
+              git commit --no-edit
+              MERGE_EXIT=0
+            fi
+          fi
+
+          if [ "$MERGE_EXIT" -ne 0 ]; then
+            CONFLICT_FILES="$(git diff --name-only --diff-filter=U | sed 's/^/- /')"
+            if [ -z "$CONFLICT_FILES" ]; then
+              CONFLICT_FILES="- (unable to enumerate conflicted paths)"
+            fi
+            git merge --abort || true
+
+            BODY_FILE="$(mktemp)"
+            cat > "$BODY_FILE" <<EOF
+          Automated upstream sync detected merge conflicts when merging \`upstream/main\` (\`${UPSTREAM_SHA}\`) into \`${FEATURE_BRANCH}\`.
+
+          \`${FEATURE_BRANCH}\` was left untouched.
+
+          ### Conflicted files
+          ${CONFLICT_FILES}
+
+          ### Manual resolution
+          \`\`\`bash
+          git fetch upstream main
+          git checkout ${FEATURE_BRANCH}
+          git merge upstream/main
+          # resolve conflicts, rebuild bundle, and run tests
+          npm --prefix sidecars/panel run build
+          node --test --test-concurrency=4 sidecars/panel/test/*.test.mjs
+          \`\`\`
+          EOF
+
+            EXISTING_ISSUE="$(gh issue list --state open --search "in:title \"${CONFLICT_TITLE}\"" --json number,title --jq "map(select(.title == \"${CONFLICT_TITLE}\")) | .[0].number // empty")"
+            if [ -n "$EXISTING_ISSUE" ]; then
+              gh issue edit "$EXISTING_ISSUE" --body-file "$BODY_FILE"
+              gh issue comment "$EXISTING_ISSUE" --body "Latest upstream/main \`${UPSTREAM_SHORT}\` (\`${UPSTREAM_SHA}\`) still conflicts with \`${FEATURE_BRANCH}\`."
+            else
+              gh issue create --title "$CONFLICT_TITLE" --body-file "$BODY_FILE"
+            fi
+            rm -f "$BODY_FILE"
+            echo "::warning::Merge conflict detected merging upstream/main (${UPSTREAM_SHORT}); opened/updated notice issue."
+            exit 0
+          fi
+
+          npm --prefix sidecars/panel run build
+          if [ -n "$(git status --porcelain -- sidecars/panel/app.js sidecars/panel/styles.css sidecars/panel/index.html)" ]; then
+            git add sidecars/panel/app.js sidecars/panel/styles.css sidecars/panel/index.html
+            git commit -m "chore(panel): rebuild bundles after merging upstream/main (${UPSTREAM_SHORT})"
+          fi
+
+          set +e
+          node --test --test-concurrency=4 sidecars/panel/test/*.test.mjs
+          TEST_EXIT=$?
+          set -e
+
+          git push --force-with-lease origin "HEAD:refs/heads/${SYNC_BRANCH}"
+
+          EXISTING_PR="$(gh pr list --base "$FEATURE_BRANCH" --head "$SYNC_BRANCH" --state open --json number --jq '.[0].number // empty')"
+          PR_BODY_FILE="$(mktemp)"
+
+          if [ "$TEST_EXIT" -eq 0 ]; then
+            PR_TITLE="chore(sync): merge upstream/main (${UPSTREAM_SHORT}) into ${FEATURE_BRANCH}"
+            cat > "$PR_BODY_FILE" <<EOF
+          Automated merge of \`upstream/main\` (\`${UPSTREAM_SHA}\`) into \`${FEATURE_BRANCH}\`.
+
+          ### Verification
+          - \`npm --prefix sidecars/panel run build\`: passed
+          - \`node --test --test-concurrency=4 sidecars/panel/test/*.test.mjs\`: passed
+          EOF
+            if [ -n "$EXISTING_PR" ]; then
+              gh pr edit "$EXISTING_PR" --title "$PR_TITLE" --body-file "$PR_BODY_FILE"
+            else
+              gh pr create --base "$FEATURE_BRANCH" --head "$SYNC_BRANCH" --title "$PR_TITLE" --body-file "$PR_BODY_FILE"
+            fi
+            rm -f "$PR_BODY_FILE"
+            exit 0
+          fi
+
+          PR_TITLE="[Draft] chore(sync): merge upstream/main (${UPSTREAM_SHORT}) - tests failed"
+          cat > "$PR_BODY_FILE" <<EOF
+          Automated clean merge of \`upstream/main\` (\`${UPSTREAM_SHA}\`) into \`${FEATURE_BRANCH}\` succeeded, but \`node --test --test-concurrency=4 sidecars/panel/test/*.test.mjs\` failed.
+
+          Opened as draft without modifying \`${FEATURE_BRANCH}\`. Please inspect the workflow run logs and fix failing assertions on \`${SYNC_BRANCH}\`.
+          EOF
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --title "$PR_TITLE" --body-file "$PR_BODY_FILE"
+          else
+            gh pr create --draft --base "$FEATURE_BRANCH" --head "$SYNC_BRANCH" --title "$PR_TITLE" --body-file "$PR_BODY_FILE"
+          fi
+          rm -f "$PR_BODY_FILE"
+          exit "$TEST_EXIT"
