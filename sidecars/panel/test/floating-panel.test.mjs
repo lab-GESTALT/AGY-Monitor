@@ -10,12 +10,18 @@ import {
 } from '../src/components/layout/overlayHostAnchors.js';
 import { mountWindowOverlay } from '../src/components/layout/WindowOverlayShell.js';
 import { i18nStore, setI18nLanguage } from '../src/i18n/index.js';
-import { telemetryStore } from '../src/store/telemetryStore.js';
+import {
+  fetchTelemetry,
+  isEquivalentTelemetry,
+  resetAllSettings,
+  telemetryStore,
+} from '../src/store/telemetryStore.js';
 import { uiStore } from '../src/store/uiStore.js';
 import { WINDOW_BRIDGE_KEY } from '../shared/window-bridge-protocol.mjs';
+import { DEFAULT_SETTINGS_SCHEMA, normalizeFullSettings } from '../backend/settings-schema.mjs';
 import { createMockDom, MockDomNode } from './mock-dom.mjs';
 
-const DEFAULT_LAYOUT = { x: 680, y: 52, width: 580, height: 560, collapsed: false, locked: false };
+const DEFAULT_LAYOUT = { x: 840, y: 160, width: 420, height: 620, collapsed: false, locked: false };
 
 function makeStorage(initialValue = null) {
   let value = initialValue;
@@ -30,6 +36,10 @@ function makeStorage(initialValue = null) {
       assert.equal(key, FLOATING_PANEL_STORAGE_KEY);
       writes.push(JSON.parse(nextValue));
       value = nextValue;
+    },
+    removeItem(key) {
+      assert.equal(key, FLOATING_PANEL_STORAGE_KEY);
+      value = null;
     },
   };
 }
@@ -59,10 +69,10 @@ function makeController(t, { storage = makeStorage(), ...options } = {}) {
   const viewport = { width: 1280, height: 800 };
   const bar = trackPointerCapture(new MockDomNode());
   const pill = trackPointerCapture(new MockDomNode('button'));
-  const handles = ['right', 'bottom', 'bottom-right'].map((edge) => [
+  const handles = ['top', 'left', 'right', 'bottom', 'top-left', 'bottom-left', 'bottom-right'].map((edge) => [
     trackPointerCapture(new MockDomNode()), edge,
   ]);
-  const [right, bottom, corner] = handles.map(([node]) => node);
+  const [top, left, right, bottom, topLeft, bottomLeft, corner] = handles.map(([node]) => node);
   const layouts = [];
   const controller = createFloatingPanelController({
     bar,
@@ -76,22 +86,26 @@ function makeController(t, { storage = makeStorage(), ...options } = {}) {
   t.after(() => controller.dispose());
   controller.reflow();
   return {
-    bar, pill, right, bottom, corner, controller, viewport, storage, layouts,
+    bar, pill, top, left, right, bottom, topLeft, bottomLeft, corner, controller, viewport, storage, layouts,
     layout: () => layouts.at(-1).layout,
   };
 }
 
-test('floating default has a scaled aspect ratio, clears the left sidebar and fits small viewports', (t) => {
+test('floating default anchors bottom-right with compact width, clears the left sidebar and fits small viewports', (t) => {
   const normal = makeController(t);
   assert.deepEqual(normal.layout(), DEFAULT_LAYOUT);
   const scaled = makeController(t, { getScale: () => 1.25, getSidebarRight: () => 490 });
-  assert.deepEqual(scaled.layout(), { ...DEFAULT_LAYOUT, x: 535, width: 725, height: 700 });
-  scaled.viewport.width = 1020;
+  assert.deepEqual(scaled.layout(), { ...DEFAULT_LAYOUT, x: 767, y: 53, width: 493, height: 727 });
+  scaled.viewport.height = 960;
+  scaled.controller.reflow();
+  assert.deepEqual(scaled.layout(), { ...DEFAULT_LAYOUT, x: 735, y: 165, width: 525, height: 775 });
+  scaled.viewport.width = 920;
   scaled.controller.reflow();
   const narrow = scaled.layout();
   assert.ok(narrow.x >= 502);
-  assert.equal(narrow.x + narrow.width, 1000);
-  assert.ok(Math.abs(narrow.width / narrow.height - 580 / 560) < 0.005);
+  assert.equal(narrow.x + narrow.width, 900);
+  assert.equal(narrow.y + narrow.height, 940);
+  assert.ok(Math.abs(narrow.width / narrow.height - 420 / 620) < 0.005);
   scaled.viewport.width = 800;
   scaled.controller.reflow();
   assert.ok(scaled.layout().x >= 502);
@@ -106,9 +120,9 @@ test('floating default has a scaled aspect ratio, clears the left sidebar and fi
 
 test('floating drag and resize clamp the rect and persist only completed gestures', (t) => {
   const { bar, right, bottom, corner, storage, layout, layouts, controller, viewport } = makeController(t);
-  pointer(bar, 'pointerdown', 680, 52);
+  pointer(bar, 'pointerdown', 840, 160);
   assert.equal(bar.hasPointerCapture(1), true);
-  pointer(bar, 'pointermove', 682, 53);
+  pointer(bar, 'pointermove', 842, 161);
   assert.deepEqual(layout(), DEFAULT_LAYOUT);
   pointer(bar, 'pointermove', 100, 100, { pointerId: 2 });
   assert.deepEqual(layout(), DEFAULT_LAYOUT);
@@ -119,7 +133,7 @@ test('floating drag and resize clamp the rect and persist only completed gesture
   pointer(bar, 'pointerup', 100, 100);
   assert.equal(bar.hasPointerCapture(1), false);
   assert.deepEqual(storage.writes, [
-    { rect: { x: 100, y: 100, width: 580, height: 560 }, collapsed: false, locked: false },
+    { rect: { x: 100, y: 100, width: 420, height: 620 }, collapsed: false, locked: false },
   ]);
 
   drag(right, -900, 400);
@@ -179,9 +193,9 @@ test('floating lock blocks pointer changes, reset keeps default dynamic after re
   pointer(bar, 'pointerdown', 0, 0, { target: innerButton });
   assert.equal(bar.hasPointerCapture(1), false);
 
-  drag(bar, -160, 150);
+  drag(bar, -160, -40);
   controller.toggleLocked();
-  const locked = { ...DEFAULT_LAYOUT, x: 520, y: 202, locked: true };
+  const locked = { ...DEFAULT_LAYOUT, x: 680, y: 120, locked: true };
   assert.deepEqual(layout(), locked);
   drag(bar, -120, -30);
   drag(corner, -120, -30);
@@ -194,15 +208,15 @@ test('floating lock blocks pointer changes, reset keeps default dynamic after re
   // Reloading after reset at a wider viewport computes the fresh default instead of freezing 1280px geometry
   const wideReload = makeController(t, {
     storage,
-    getViewport: () => ({ width: 1600, height: 800 }),
+    getViewport: () => ({ width: 1600, height: 900 }),
   });
   assert.deepEqual(wideReload.layout(), {
-    x: 1000, y: 52, width: 580, height: 560, collapsed: false, locked: true,
+    x: 1160, y: 260, width: 420, height: 620, collapsed: false, locked: true,
   });
 
   controller.setCollapsed(true);
   drag(pill, 300, 300);
-  assert.equal(layout().x, 680);
+  assert.equal(layout().x, 840);
   pill.dispatchEvent({ type: 'click', detail: 1 });
   assert.equal(layout().collapsed, false);
   controller.toggleLocked();
@@ -210,7 +224,7 @@ test('floating lock blocks pointer changes, reset keeps default dynamic after re
   drag(pill, 400, 900);
   assert.deepEqual(layout(), { x: 1052, y: 752, width: 216, height: 36, collapsed: true, locked: false });
   assert.deepEqual(storage.writes.at(-1), {
-    rect: { x: 1052, y: 752, width: 580, height: 560 },
+    rect: { x: 1052, y: 752, width: 420, height: 620 },
     collapsed: true,
     locked: false,
   });
@@ -219,31 +233,31 @@ test('floating lock blocks pointer changes, reset keeps default dynamic after re
   pointer(pill, 'pointerdown', 20, 20);
   pointer(pill, 'pointerup', 22, 21);
   pill.dispatchEvent({ type: 'click', detail: 1 });
-  assert.deepEqual(layout(), { ...DEFAULT_LAYOUT, x: 688, y: 228 });
+  assert.deepEqual(layout(), { ...DEFAULT_LAYOUT, x: 848, y: 168 });
 });
 
 test('floating merges cross-window storage updates, tolerates corrupt or unavailable storage, and discards mid-drag on dispose', (t) => {
   const storage = makeStorage();
   const winA = makeController(t, { storage });
   const winB = makeController(t, { storage });
-  drag(winA.bar, -380, 20);
-  assert.equal(winA.layout().x, 300);
+  drag(winA.bar, -380, -20);
+  assert.equal(winA.layout().x, 460);
   // Window B toggles lock without clobbering Window A's saved rect
   winB.controller.toggleLocked();
   assert.deepEqual(storage.writes.at(-1), {
-    rect: { x: 300, y: 72, width: 580, height: 560 },
+    rect: { x: 460, y: 140, width: 420, height: 620 },
     collapsed: false,
     locked: true,
   });
 
   const original = makeController(t, { storage: makeStorage() });
-  drag(original.bar, -120, 20);
+  drag(original.bar, -120, -20);
   original.controller.setCollapsed(true);
   original.controller.toggleLocked();
   const reopened = makeController(t, { storage: original.storage });
   assert.deepEqual(reopened.layout(), original.layout());
   reopened.pill.dispatchEvent({ type: 'click', detail: 0 });
-  assert.deepEqual(reopened.layout(), { ...DEFAULT_LAYOUT, x: 560, y: 72, locked: true });
+  assert.deepEqual(reopened.layout(), { ...DEFAULT_LAYOUT, x: 720, y: 140, locked: true });
 
   for (const invalid of ['not JSON', '{"rect":{"x":10,"y":10,"width":-1,"height":20}}']) {
     assert.deepEqual(makeController(t, { storage: makeStorage(invalid) }).layout(), DEFAULT_LAYOUT);
@@ -254,7 +268,7 @@ test('floating merges cross-window storage updates, tolerates corrupt or unavail
   const midDrag = makeController(t, { storage: disposalStorage });
   pointer(midDrag.bar, 'pointerdown', 0, 0);
   pointer(midDrag.bar, 'pointermove', -100, 35);
-  assert.equal(midDrag.layout().x, 580);
+  assert.equal(midDrag.layout().x, 740);
   midDrag.controller.dispose();
   assert.equal(midDrag.bar.hasPointerCapture(1), false);
   assert.equal(disposalStorage.writes.length, 0);
@@ -282,6 +296,7 @@ test('floating shell stays visible until minimized and cleans up on live mount m
   const previousLanguage = i18nStore.getState().language;
   setI18nLanguage('en-US');
   const { document, docListeners } = createMockDom();
+  document.documentElement.lang = 'fr';
   const windowEvents = new EventTarget();
   const storage = makeStorage();
   let telemetry = {
@@ -312,6 +327,9 @@ test('floating shell stays visible until minimized and cleans up on live mount m
   overlay = mountWindowOverlay();
   const capsule = document.getElementById('ag-usage-monitor-capsule');
   const portal = document.getElementById('ag-usage-monitor-portal');
+  assert.equal(capsule.lang, 'en-US');
+  assert.equal(portal.lang, 'en-US');
+  assert.equal(document.documentElement.lang, 'fr');
   const popover = portal.shadowRoot.querySelector('.wm-popover-panel');
   const app = popover.querySelector('.app-shell');
   const pill = portal.shadowRoot.querySelector('.wm-floating-pill');
@@ -325,8 +343,8 @@ test('floating shell stays visible until minimized and cleans up on live mount m
   assert.equal(capsule.style.display, 'none');
   assert.equal(overlay.isOpen(), true);
   assert.equal(uiStore.getState().monitorVisible, true);
-  assert.equal(popover.style.width, '580px');
-  assert.equal(popover.style.height, '560px');
+  assert.equal(popover.style.width, '420px');
+  assert.equal(popover.style.height, '620px');
   assert.equal(pill.hasAttribute('hidden'), true);
 
   document.dispatchEvent({ type: 'mousedown', target: document.body });
@@ -351,10 +369,12 @@ test('floating shell stays visible until minimized and cleans up on live mount m
   assert.equal(uiStore.getState().monitorVisible, false);
   assert.equal(pill.getAttribute('aria-label'), 'Expand floating monitor');
   const tps = pill.querySelector('[data-metric="tps"] .wm-slot-text');
-  assert.match(tps.getAttribute('data-od-value'), /42/);
+  assert.equal(tps.hasAttribute('data-od-active'), false);
+  assert.equal(tps.querySelectorAll('.wm-od-digit').length, 0);
+  assert.match(tps.textContent, /42/);
   telemetry = { ...telemetry, activeConversation: { ...telemetry.activeConversation, latestTokPerSec: 91 } };
   telemetryStore.setState({ telemetry }, { sync: true });
-  assert.match(tps.getAttribute('data-od-value'), /91/);
+  assert.match(tps.textContent, /91/);
   pill.dispatchEvent({ type: 'click', detail: 1 });
   assert.equal(popover.querySelector('.app-shell'), app);
   assert.equal(uiStore.getState().monitorVisible, true);
@@ -427,7 +447,7 @@ test('floating shell stays visible until minimized and cleans up on live mount m
   assert.equal(summaryEl.classList.contains('is-waiting'), false);
 
   // Default floating panel geometry refreshes when host sidebar disappears and ensureAlive() runs
-  window.innerWidth = 1000;
+  window.innerWidth = 920;
   window.innerHeight = 800;
   const nav = document.createElement('div');
   nav.setAttribute('role', 'navigation');
@@ -435,10 +455,10 @@ test('floating shell stays visible until minimized and cleans up on live mount m
   document.body.appendChild(nav);
   popover.querySelectorAll('.wm-floating-bar button')[1].dispatchEvent({ type: 'click' });
   const narrowedWidth = parseInt(popover.style.width, 10);
-  assert.ok(narrowedWidth < 500);
+  assert.ok(narrowedWidth < 400);
   nav.remove();
   overlay.ensureAlive();
-  assert.equal(parseInt(popover.style.width, 10), 580);
+  assert.equal(parseInt(popover.style.width, 10), 420);
 
   // Clamped floating panel resizes anchor on the rendered edge without shifting the opposite wall
   nav.remove();
@@ -470,10 +490,10 @@ test('clamped floating resize anchors on rendered edge, narrow sidebars do not c
 
   // 2. Cramped sidebar clearance preserves full vertical height on the uncramped axis and allows overlap below 380px
   const tightCtrl = makeController(t, { getScale: () => 1.25, getSidebarRight: () => 470 });
-  tightCtrl.viewport.width = 760;
+  tightCtrl.viewport.width = 720;
   tightCtrl.viewport.height = 800;
   tightCtrl.controller.reflow();
-  assert.equal(tightCtrl.layout().height, 700);
+  assert.equal(tightCtrl.layout().height, 727);
 
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
@@ -592,4 +612,551 @@ test('clamped floating resize anchors on rendered edge, narrow sidebars do not c
   const multiMaxH = Number.parseInt(multiPanel.style.maxHeight, 10);
   assert.ok(multiMaxW <= 736 && multiMaxH <= 190, 'multiPanel respects zoomed viewport bounds');
   overlay.closeMulti();
+});
+
+test('floating panel persists geometry and lock state via backend settings across host restarts even without localStorage', async (t) => {
+  // 1. Schema normalization validates rect & rejects malformed inputs
+  assert.equal(DEFAULT_SETTINGS_SCHEMA.floatingPanelState, null);
+  assert.deepEqual(
+    normalizeFullSettings({
+      floatingPanelState: {
+        rect: { x: 120.4, y: 88.6, width: 430.2, height: 590.8 },
+        collapsed: false,
+        locked: true,
+      },
+    }).floatingPanelState,
+    { rect: { x: 120, y: 89, width: 430, height: 591 }, collapsed: false, locked: true }
+  );
+  assert.equal(
+    normalizeFullSettings({
+      floatingPanelState: { rect: { x: 10, y: 10, width: 0, height: 500 }, collapsed: false, locked: false },
+    }).floatingPanelState,
+    null
+  );
+
+  // 2. End-to-end mount -> drag/resize/lock -> restart with blocked/empty localStorage -> exact restore
+  const previous = { window: globalThis.window, document: globalThis.document };
+  const previousTelemetry = telemetryStore.getState();
+  const previousUi = uiStore.getState();
+  const previousLanguage = i18nStore.getState().language;
+  setI18nLanguage('en-US');
+
+  let persistedSettings = normalizeFullSettings({
+    language: 'en-US',
+    windowMountMode: 'floating',
+    enableWindowOverlay: true,
+  });
+  const savedPayloads = [];
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    const method = String(init?.method || 'GET').toUpperCase();
+    if (String(url).includes('/api/settings') && method === 'POST') {
+      const body = JSON.parse(String(init.body || '{}'));
+      savedPayloads.push(body);
+      persistedSettings = normalizeFullSettings({ ...persistedSettings, ...body });
+      return { ok: true, status: 200, json: async () => persistedSettings };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        settings: persistedSettings,
+        activeConversation: { stepCount: 1, isRunning: false },
+      }),
+    };
+  });
+
+  const brokenStorage = {
+    getItem() {
+      throw new Error('SecurityError: storage unavailable');
+    },
+    setItem() {
+      throw new Error('SecurityError: storage unavailable');
+    },
+    removeItem() {
+      throw new Error('SecurityError: storage unavailable');
+    },
+  };
+
+  let overlay = null;
+  t.after(() => {
+    overlay?.dispose();
+    Object.assign(globalThis, previous);
+    telemetryStore.setState(previousTelemetry, { sync: true });
+    uiStore.setState(previousUi, { sync: true });
+    setI18nLanguage(previousLanguage);
+  });
+
+  const mountWithFreshHost = (initialTelemetry) => {
+    const { document } = createMockDom();
+    const windowEvents = new EventTarget();
+    globalThis.document = document;
+    globalThis.window = {
+      innerWidth: 1440,
+      innerHeight: 900,
+      localStorage: brokenStorage,
+      addEventListener: windowEvents.addEventListener.bind(windowEvents),
+      removeEventListener: windowEvents.removeEventListener.bind(windowEvents),
+      [WINDOW_BRIDGE_KEY]: {
+        mountMode: 'floating',
+        port: 43112,
+        token: 'test-token',
+        initialTelemetry,
+      },
+    };
+    telemetryStore.setState({ telemetry: initialTelemetry }, { sync: true });
+    return { document, overlay: mountWindowOverlay() };
+  };
+
+  // Session 1: drag & resize & lock with broken localStorage
+  const session1 = mountWithFreshHost({
+    settings: persistedSettings,
+    activeConversation: { stepCount: 1, isRunning: false },
+  });
+  overlay = session1.overlay;
+  const portal1 = session1.document.getElementById('ag-usage-monitor-portal');
+  const popover1 = portal1.shadowRoot.querySelector('.wm-popover-panel');
+  const bar1 = trackPointerCapture(popover1.querySelector('.wm-floating-bar'));
+  const right1 = trackPointerCapture(popover1.querySelector('.wm-floating-resize[data-edge="right"]'));
+  const bottom1 = trackPointerCapture(popover1.querySelector('.wm-floating-resize[data-edge="bottom"]'));
+  const [lock1] = bar1.querySelectorAll('button');
+
+  drag(bar1, -300, -100);
+  drag(right1, 40, 0);
+  drag(bottom1, 0, -50);
+  lock1.dispatchEvent({ type: 'click' });
+  await new Promise((r) => setTimeout(r, 20));
+
+  const expectedLeft = popover1.style.left;
+  const expectedTop = popover1.style.top;
+  const expectedWidth = popover1.style.width;
+  const expectedHeight = popover1.style.height;
+  assert.ok(savedPayloads.length >= 1, 'drag, resize, and lock persist via /api/settings');
+  assert.deepEqual(persistedSettings.floatingPanelState, {
+    rect: {
+      x: parseInt(expectedLeft, 10),
+      y: parseInt(expectedTop, 10),
+      width: parseInt(expectedWidth, 10),
+      height: parseInt(expectedHeight, 10),
+    },
+    collapsed: false,
+    locked: true,
+  });
+
+  // Dispose Session 1 (simulate Antigravity restart)
+  overlay.dispose();
+  overlay = null;
+
+  // Session 2: fresh host window + blocked localStorage restores exact persisted geometry & lock state
+  const session2 = mountWithFreshHost({
+    settings: persistedSettings,
+    activeConversation: { stepCount: 1, isRunning: false },
+  });
+  overlay = session2.overlay;
+  const portal2 = session2.document.getElementById('ag-usage-monitor-portal');
+  const popover2 = portal2.shadowRoot.querySelector('.wm-popover-panel');
+  assert.equal(popover2.style.left, expectedLeft);
+  assert.equal(popover2.style.top, expectedTop);
+  assert.equal(popover2.style.width, expectedWidth);
+  assert.equal(popover2.style.height, expectedHeight);
+  assert.equal(popover2.classList.contains('is-locked'), true);
+
+  // External settings reset (floatingPanelState: null) restores default bottom-right compact geometry
+  telemetryStore.setState(
+    {
+      telemetry: {
+        settings: { ...persistedSettings, floatingPanelState: null },
+        activeConversation: { stepCount: 1, isRunning: false },
+      },
+    },
+    { sync: true }
+  );
+  assert.equal(popover2.style.width, '420px');
+  assert.equal(popover2.style.height, '620px');
+  assert.equal(popover2.style.left, '1000px');
+  assert.equal(popover2.style.top, '260px');
+  assert.equal(popover2.classList.contains('is-locked'), false);
+
+  // Dispose Session 2 and verify cold-boot late hydration (mounted before settings arrive)
+  overlay.dispose();
+  overlay = null;
+  const session3 = mountWithFreshHost(null);
+  overlay = session3.overlay;
+  const portal3 = session3.document.getElementById('ag-usage-monitor-portal');
+  const popover3 = portal3.shadowRoot.querySelector('.wm-popover-panel');
+  assert.equal(popover3.style.width, '420px');
+  telemetryStore.setState(
+    {
+      telemetry: {
+        settings: persistedSettings,
+        activeConversation: { stepCount: 1, isRunning: false },
+      },
+    },
+    { sync: true }
+  );
+  assert.equal(popover3.style.left, expectedLeft);
+  assert.equal(popover3.style.top, expectedTop);
+  assert.equal(popover3.style.width, expectedWidth);
+  assert.equal(popover3.style.height, expectedHeight);
+  assert.equal(popover3.classList.contains('is-locked'), true);
+});
+
+test('floating panel supports inward left/top/top-left resize from default bottom-right anchor', (t) => {
+  const ctx = makeController(t);
+  assert.deepEqual(ctx.layout(), DEFAULT_LAYOUT);
+
+  // Drag left handle outward to the left: right edge stays pinned at 840 + 420 = 1260
+  drag(ctx.left, -120, 0);
+  assert.deepEqual(ctx.layout(), { ...DEFAULT_LAYOUT, x: 720, width: 540 });
+
+  // Drag top handle upward: bottom edge stays pinned at 160 + 620 = 780
+  drag(ctx.top, 0, -80);
+  assert.deepEqual(ctx.layout(), { ...DEFAULT_LAYOUT, x: 720, y: 80, width: 540, height: 700 });
+
+  // Drag top-left corner inward on both axes
+  drag(ctx.topLeft, -60, -40);
+  assert.deepEqual(ctx.layout(), { ...DEFAULT_LAYOUT, x: 660, y: 40, width: 600, height: 740 });
+
+  // Shrinking past min width clamps at 400 while keeping right edge pinned at 1260
+  drag(ctx.left, 400, 0);
+  assert.deepEqual(ctx.layout(), { ...DEFAULT_LAYOUT, x: 860, y: 40, width: 400, height: 740 });
+});
+
+test('failed floating settings write preserves local fallback, retries on recovery, and isEquivalentTelemetry detects cross-window floatingPanelState updates', async (t) => {
+  const baseTel = {
+    settings: normalizeFullSettings({
+      language: 'en-US',
+      windowMountMode: 'floating',
+      enableWindowOverlay: true,
+      floatingPanelState: {
+        rect: { x: 200, y: 120, width: 420, height: 620 },
+        collapsed: false,
+        locked: false,
+      },
+    }),
+    activeConversation: { stepCount: 1, isRunning: false },
+  };
+  assert.equal(
+    isEquivalentTelemetry(baseTel, {
+      ...baseTel,
+      settings: {
+        ...baseTel.settings,
+        floatingPanelState: {
+          rect: { x: 200, y: 120, width: 420, height: 620 },
+          collapsed: false,
+          locked: false,
+        },
+      },
+    }),
+    true
+  );
+  assert.equal(
+    isEquivalentTelemetry(baseTel, {
+      ...baseTel,
+      settings: {
+        ...baseTel.settings,
+        floatingPanelState: {
+          rect: { x: 320, y: 120, width: 480, height: 620 },
+          collapsed: false,
+          locked: false,
+        },
+      },
+    }),
+    false,
+    'idle windows must detect cross-window floatingPanelState rect changes'
+  );
+  assert.equal(
+    isEquivalentTelemetry(baseTel, {
+      ...baseTel,
+      settings: { ...baseTel.settings, floatingPanelState: null },
+    }),
+    false,
+    'idle windows must detect floatingPanelState reset to null'
+  );
+
+  const previous = { window: globalThis.window, document: globalThis.document };
+  const previousTelemetry = telemetryStore.getState();
+  const previousUi = uiStore.getState();
+  const previousLanguage = i18nStore.getState().language;
+  setI18nLanguage('en-US');
+
+  let persistedSettings = { ...baseTel.settings };
+  let failSettingsPost = true;
+  let postAttempts = 0;
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    const method = String(init?.method || 'GET').toUpperCase();
+    if (String(url).includes('/api/settings') && method === 'POST') {
+      postAttempts += 1;
+      if (failSettingsPost) {
+        return { ok: false, status: 503, json: async () => ({ error: 'offline' }) };
+      }
+      const body = JSON.parse(String(init.body || '{}'));
+      persistedSettings = normalizeFullSettings({ ...persistedSettings, ...body });
+      return { ok: true, status: 200, json: async () => persistedSettings };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        settings: persistedSettings,
+        activeConversation: { stepCount: 1, isRunning: false },
+      }),
+    };
+  });
+
+  const storage = makeStorage();
+  const { document } = createMockDom();
+  const windowEvents = new EventTarget();
+  globalThis.document = document;
+  globalThis.window = {
+    innerWidth: 1440,
+    innerHeight: 900,
+    localStorage: storage,
+    addEventListener: windowEvents.addEventListener.bind(windowEvents),
+    removeEventListener: windowEvents.removeEventListener.bind(windowEvents),
+    [WINDOW_BRIDGE_KEY]: {
+      mountMode: 'floating',
+      port: 43113,
+      token: 'test-token',
+      initialTelemetry: baseTel,
+    },
+  };
+  telemetryStore.setState({ telemetry: baseTel }, { sync: true });
+
+  let overlay = null;
+  t.after(() => {
+    overlay?.dispose();
+    Object.assign(globalThis, previous);
+    telemetryStore.setState(previousTelemetry, { sync: true });
+    uiStore.setState(previousUi, { sync: true });
+    setI18nLanguage(previousLanguage);
+  });
+
+  overlay = mountWindowOverlay();
+  const portal = document.getElementById('ag-usage-monitor-portal');
+  const popover = portal.shadowRoot.querySelector('.wm-popover-panel');
+  const bar = trackPointerCapture(popover.querySelector('.wm-floating-bar'));
+  assert.equal(popover.style.left, '200px');
+
+  // Drag while backend POST /api/settings fails -> local UI and localStorage must NOT roll back to x:200
+  drag(bar, 150, 40);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(postAttempts, 1);
+  assert.equal(popover.style.left, '350px', 'UI keeps dragged position after failed settings write');
+  assert.equal(popover.style.top, '160px');
+  assert.deepEqual(JSON.parse(storage.getItem(FLOATING_PANEL_STORAGE_KEY)).rect, {
+    x: 350,
+    y: 160,
+    width: 420,
+    height: 620,
+  });
+
+  // Backend recovers and a fresh telemetry snapshot arrives -> pending local floating state retries & commits
+  failSettingsPost = false;
+  telemetryStore.setState(
+    {
+      telemetry: {
+        settings: persistedSettings,
+        activeConversation: { stepCount: 2, isRunning: false },
+      },
+    },
+    { sync: true }
+  );
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(postAttempts, 2);
+  assert.deepEqual(persistedSettings.floatingPanelState.rect, {
+    x: 350,
+    y: 160,
+    width: 420,
+    height: 620,
+  });
+
+  // Subsequent external update from another window back to x:200 applies cleanly once synced
+  const externalState = {
+    rect: { x: 200, y: 120, width: 420, height: 620 },
+    collapsed: false,
+    locked: false,
+  };
+  telemetryStore.setState(
+    {
+      telemetry: {
+        settings: { ...persistedSettings, floatingPanelState: externalState },
+        activeConversation: { stepCount: 3, isRunning: false },
+      },
+    },
+    { sync: true }
+  );
+  assert.equal(popover.style.left, '200px');
+  assert.equal(popover.style.top, '120px');
+});
+
+test('floating panel retries failed saves on idle equivalent polls, drains queued saves across mode switches, clears localStorage on Reset All Settings, and buffers external updates during cancelled gestures', async (t) => {
+  // 1. Cross-window external update arriving during a click (no move) or cancelled drag is buffered & applied on release
+  const gestureCtrl = makeController(t);
+  pointer(gestureCtrl.bar, 'pointerdown', 10, 10);
+  gestureCtrl.controller.applyExternalState({
+    rect: { x: 180, y: 90, width: 460, height: 540 },
+    collapsed: false,
+    locked: false,
+  });
+  assert.deepEqual(gestureCtrl.layout(), DEFAULT_LAYOUT, 'active gesture defers external update until release');
+  pointer(gestureCtrl.bar, 'pointerup', 10, 10);
+  assert.deepEqual(gestureCtrl.layout(), {
+    x: 180,
+    y: 90,
+    width: 460,
+    height: 540,
+    collapsed: false,
+    locked: false,
+  });
+
+  pointer(gestureCtrl.bar, 'pointerdown', 10, 10);
+  pointer(gestureCtrl.bar, 'pointermove', 60, 40);
+  gestureCtrl.controller.applyExternalState({
+    rect: { x: 240, y: 110, width: 500, height: 560 },
+    collapsed: false,
+    locked: true,
+  });
+  pointer(gestureCtrl.bar, 'pointercancel', 60, 40);
+  assert.deepEqual(gestureCtrl.layout(), {
+    x: 240,
+    y: 110,
+    width: 500,
+    height: 560,
+    collapsed: false,
+    locked: true,
+  });
+
+  // 2. Idle equivalent poll recovery, mode-switch write queue persistence, and Reset All Settings localStorage cleanup
+  const previous = { window: globalThis.window, document: globalThis.document };
+  const previousTelemetry = telemetryStore.getState();
+  const previousUi = uiStore.getState();
+  const previousLanguage = i18nStore.getState().language;
+  setI18nLanguage('en-US');
+
+  let persistedSettings = normalizeFullSettings({
+    language: 'en-US',
+    windowMountMode: 'floating',
+    enableWindowOverlay: true,
+    floatingPanelState: {
+      rect: { x: 200, y: 120, width: 420, height: 620 },
+      collapsed: false,
+      locked: false,
+    },
+  });
+  let failSettingsPost = true;
+  let holdFirstPost = false;
+  let releaseHeldPost = null;
+  let postCount = 0;
+
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    const method = String(init?.method || 'GET').toUpperCase();
+    if (String(url).includes('/api/settings/reset') && method === 'POST') {
+      persistedSettings = normalizeFullSettings({ language: 'en-US' });
+      return { ok: true, status: 200, json: async () => persistedSettings };
+    }
+    if (String(url).includes('/api/settings') && method === 'POST') {
+      postCount += 1;
+      if (failSettingsPost) {
+        return { ok: false, status: 503, json: async () => ({ error: 'offline' }) };
+      }
+      if (holdFirstPost) {
+        holdFirstPost = false;
+        await new Promise((resolve) => {
+          releaseHeldPost = resolve;
+        });
+      }
+      const body = JSON.parse(String(init.body || '{}'));
+      persistedSettings = normalizeFullSettings({ ...persistedSettings, ...body });
+      return { ok: true, status: 200, json: async () => persistedSettings };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        settings: persistedSettings,
+        activeConversation: { stepCount: 1, isRunning: false },
+      }),
+    };
+  });
+
+  const storage = makeStorage();
+  const { document } = createMockDom();
+  const windowEvents = new EventTarget();
+  const initialTel = {
+    settings: persistedSettings,
+    activeConversation: { stepCount: 1, isRunning: false },
+  };
+  globalThis.document = document;
+  globalThis.window = {
+    innerWidth: 1440,
+    innerHeight: 900,
+    localStorage: storage,
+    addEventListener: windowEvents.addEventListener.bind(windowEvents),
+    removeEventListener: windowEvents.removeEventListener.bind(windowEvents),
+    [WINDOW_BRIDGE_KEY]: {
+      mountMode: 'floating',
+      port: 43114,
+      token: 'test-token',
+      initialTelemetry: initialTel,
+    },
+  };
+  telemetryStore.setState({ telemetry: initialTel, pollSuccessSeq: 0, settingsResetSeq: 0 }, { sync: true });
+
+  let overlay = null;
+  t.after(() => {
+    overlay?.dispose();
+    Object.assign(globalThis, previous);
+    telemetryStore.setState(previousTelemetry, { sync: true });
+    uiStore.setState(previousUi, { sync: true });
+    setI18nLanguage(previousLanguage);
+  });
+
+  overlay = mountWindowOverlay();
+  const portal = document.getElementById('ag-usage-monitor-portal');
+  const popover = portal.shadowRoot.querySelector('.wm-popover-panel');
+  const bar = trackPointerCapture(popover.querySelector('.wm-floating-bar'));
+
+  // 2a. Fail POST on drag -> idle equivalent poll (same telemetry payload) must retry and commit x:350
+  drag(bar, 150, 0);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(postCount, 1);
+  assert.equal(popover.style.left, '350px');
+  assert.equal(persistedSettings.floatingPanelState.rect.x, 200);
+
+  failSettingsPost = false;
+  await fetchTelemetry({ force: false });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(postCount, 2, 'idle equivalent poll retried pending floating save');
+  assert.equal(persistedSettings.floatingPanelState.rect.x, 350);
+
+  // 2b. Delay drag POST, click Lock while in flight, switch to Dual -> queued Lock save must still reach backend
+  holdFirstPost = true;
+  const [lockBtn] = bar.querySelectorAll('button');
+  drag(bar, 30, 0);
+  lockBtn.dispatchEvent({ type: 'click' });
+  overlay.applyMountMode('dual');
+  assert.equal(overlay.getMountMode(), 'dual');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(typeof releaseHeldPost, 'function', 'first drag save is in flight while switching modes');
+  releaseHeldPost();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(persistedSettings.floatingPanelState.rect.x, 380);
+  assert.equal(persistedSettings.floatingPanelState.locked, true, 'queued lock change survived mode switch');
+
+  overlay.applyMountMode('floating');
+  assert.equal(popover.classList.contains('is-locked'), true);
+  assert.equal(popover.style.left, '380px');
+
+  // 2c. Reset All Settings switches to Composer & clears localStorage before teardown -> re-entering Floating uses default rect
+  await resetAllSettings();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(overlay.getMountMode(), 'composer');
+  assert.equal(storage.getItem(FLOATING_PANEL_STORAGE_KEY), null, 'Reset All Settings cleared floating localStorage');
+
+  overlay.applyMountMode('floating');
+  assert.equal(popover.style.width, '420px');
+  assert.equal(popover.style.height, '620px');
+  assert.equal(popover.style.left, '1000px');
+  assert.equal(popover.style.top, '260px');
+  assert.equal(popover.classList.contains('is-locked'), false);
 });

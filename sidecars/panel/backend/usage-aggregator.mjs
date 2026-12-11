@@ -103,21 +103,21 @@ function resolveTimeWindow(
       return {
         key: '7d',
         label: '近 7 天',
-        startMs: getStartOfLocalOffsetDaysMs(nowMs, 7),
+        startMs: getStartOfLocalOffsetDaysMs(nowMs, 6),
         endMs: nowMs,
       };
     case '14d':
       return {
         key: '14d',
         label: '近 14 天',
-        startMs: getStartOfLocalOffsetDaysMs(nowMs, 14),
+        startMs: getStartOfLocalOffsetDaysMs(nowMs, 13),
         endMs: nowMs,
       };
     case '30d':
       return {
         key: '30d',
         label: '近 30 天',
-        startMs: getStartOfLocalOffsetDaysMs(nowMs, 30),
+        startMs: getStartOfLocalOffsetDaysMs(nowMs, 29),
         endMs: nowMs,
       };
     case 'custom': {
@@ -535,12 +535,12 @@ const UNBOUND_WORKSPACE_KEY = '__unbound__';
  * @returns {{ workspaceKey: string, label: string, workspacePath: string }|null}
  */
 export function normalizeWorkspaceBucket(rawUri) {
-  const decoded = decodeWorkspaceFileUriToPath(rawUri);
+  const decoded = decodeWorkspaceFileUriToPath(rawUri).replace(/^\/+(?=[a-z]:(?:\/|$))/i, '');
   if (!decoded) return null;
   const parts = decoded.split('/').filter(Boolean);
   const label = parts.length > 0 ? parts[parts.length - 1] : decoded;
   return {
-    workspaceKey: decoded.toLowerCase(),
+    workspaceKey: /^(?:[a-z]:(?:\/|$)|\/\/)/i.test(decoded) ? decoded.toLowerCase() : decoded,
     label,
     workspacePath: decoded,
   };

@@ -774,16 +774,44 @@
   touch-action: none;
 }
 
+.wm-floating-resize[data-edge="top"] {
+  inset: 0 14px auto 14px;
+  height: 5px;
+  cursor: ns-resize;
+}
+
+.wm-floating-resize[data-edge="left"] {
+  inset: 14px auto 16px 0;
+  width: var(--wm-floating-resize-edge);
+  cursor: ew-resize;
+}
+
 .wm-floating-resize[data-edge="right"] {
-  inset: 0 0 20px auto;
+  inset: 5px 0 20px auto;
   width: var(--wm-floating-resize-edge);
   cursor: ew-resize;
 }
 
 .wm-floating-resize[data-edge="bottom"] {
-  inset: auto 20px 0 0;
+  inset: auto 20px 0 16px;
   height: var(--wm-floating-resize-edge);
   cursor: ns-resize;
+}
+
+.wm-floating-resize[data-edge="top-left"] {
+  top: 0;
+  left: 0;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+}
+
+.wm-floating-resize[data-edge="bottom-left"] {
+  bottom: 0;
+  left: 0;
+  width: 16px;
+  height: 16px;
+  cursor: nesw-resize;
 }
 
 .wm-floating-resize[data-edge="bottom-right"] {

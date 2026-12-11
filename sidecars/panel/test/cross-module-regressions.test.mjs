@@ -534,7 +534,7 @@ test('BUG-20 & BUG-24: reactive store microtask deduplication, stripModuleSyntax
 
 test('bundle validation rejects incompatible imports and duplicate bindings before touching output', (t) => {
   const tempDir = fs.mkdtempSync(fileURLToPath(new URL('./.bundle-test-', import.meta.url)));
-  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   for (const dir of ['src', 'shared']) {
     fs.cpSync(new URL(`../${dir}/`, import.meta.url), join(tempDir, dir), { recursive: true });
   }

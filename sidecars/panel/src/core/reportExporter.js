@@ -13,6 +13,7 @@ import {
   formatSpeedMetric,
   formatTokensPrecise,
   formatUsd,
+  isFullyUnpricedModel,
   mergeModelsByDisplayName,
   resolveModelDisplayInfo,
 } from './formatters.js';
@@ -869,7 +870,7 @@ export function buildConsumptionXlsx(
         totTok,
         computeCacheHitRatio(inTok, cacheTok, m.cacheHitPct),
         tps,
-        cost,
+        isFullyUnpricedModel(m) ? null : cost,
       ];
     });
     const directAccountTps =
@@ -1258,8 +1259,9 @@ export function buildConsumptionMarkdownReport(
       '| --- | ---: | ---: | ---: | ---: | ---: |'
     );
     for (const m of models) {
+      const cost = isFullyUnpricedModel(m) ? '—' : formatUsd(m.costUsd || 0);
       lines.push(
-        `| ${escapeMdCell(m.displayText || m.label || m.shortName)} | ${Number(m.calls || 0)} | ${formatTokensPrecise(m.totalTokens || 0)} | ${formatPctNumber(m.cacheHitPct || 0, { withSymbol: true })} | ${m.avgTokPerSec != null ? formatSpeedMetric(m.avgTokPerSec, ' tok/s') : '—'} | ${formatUsd(m.costUsd || 0)} |`
+        `| ${escapeMdCell(m.displayText || m.label || m.shortName)} | ${Number(m.calls || 0)} | ${formatTokensPrecise(m.totalTokens || 0)} | ${formatPctNumber(m.cacheHitPct || 0, { withSymbol: true })} | ${m.avgTokPerSec != null ? formatSpeedMetric(m.avgTokPerSec, ' tok/s') : '—'} | ${cost} |`
       );
     }
   }

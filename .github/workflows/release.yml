@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag (vX.Y.Z)'
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -12,14 +17,34 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - name: Verify release tag matches all manifest versions
+        run: |
+          node <<'NODE'
+          const { readFileSync } = require('node:fs');
+          const tag = process.env.RELEASE_TAG;
+          if (!/^v\d+\.\d+\.\d+$/.test(tag)) throw new Error(`Invalid release tag: ${tag}`);
+          for (const [path, key] of [
+            ['plugin.json', 'version'],
+            ['sidecars/panel/package.json', 'version'],
+            ['pricing-catalog.json', 'latestPluginVersion'],
+          ]) {
+            const version = JSON.parse(readFileSync(path, 'utf8'))[key];
+            if (version !== tag.slice(1)) throw new Error(`${path} has ${key}=${version}, expected ${tag.slice(1)}`);
+          }
+          NODE
 
       - name: Build, test, and pack release archive
         working-directory: sidecars/panel
@@ -31,5 +56,6 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
           files: dist/agy-monitor.zip
           generate_release_notes: true

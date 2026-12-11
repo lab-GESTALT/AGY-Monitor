@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { backendHarness } from './backend-harness.mjs';
 import { touchInstalledRuntimeMtimes } from '../backend/plugin-updater.mjs';
 
@@ -374,6 +374,59 @@ test('performPluginUpdate blocks overwriting dirty worktrees (including untracke
   }
 });
 
+test('ZIP updater retries after an up-to-date check and preserves the backup if rollback fails', async (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), 'agy-update-'));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const pluginRootPath = join(tmp, 'installed');
+  const dataDir = join(tmp, 'data');
+  mkdirSync(pluginRootPath);
+  const oldManifest = JSON.stringify({ name: 'agy-monitor', version: '1.0.0' });
+  writeFileSync(join(pluginRootPath, 'plugin.json'), oldManifest);
+  let downloads = 0;
+  let backupPath;
+  const h = backendHarness({
+    pluginRootPath, dataDir,
+    fsOps: {
+      existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync,
+      cpSync(from, to, opts) {
+        if (basename(to) === 'backup') {
+          backupPath = to;
+          return cpSync(from, to, opts);
+        }
+        throw new Error(from === backupPath ? 'restore failed' : 'install failed');
+      },
+    },
+    remoteFetch: async () => {
+      downloads++;
+      const zip = Buffer.alloc(1024);
+      zip.write('PK');
+      return { ok: true, arrayBuffer: async () => zip };
+    },
+    execFileImpl(cmd, _args, _opts, cb) {
+      if (cmd === 'powershell.exe') {
+        const extracted = join(dataDir, readdirSync(dataDir)[0], 'extracted');
+        writeFileSync(join(extracted, 'plugin.json'), JSON.stringify({ version: '1.1.0' }));
+        const panel = join(extracted, 'sidecars', 'panel');
+        mkdirSync(panel, { recursive: true });
+        for (const file of ['main.mjs', 'app.js', 'styles.css', 'index.html']) writeFileSync(join(panel, file), '');
+      }
+      cb(null, '', '');
+    },
+  });
+
+  assert.equal((await h.performPluginUpdate()).upToDate, true);
+  writeFileSync(join(pluginRootPath, 'pricing-catalog.json'), JSON.stringify({
+    schemaVersion: 1, latestPluginVersion: '1.1.0', pricing: { model: { input: 1, cache: 1, output: 1, short: 'model', family: 'Gemini' } },
+  }));
+  h.rebuildActiveCatalog();
+  const result = await h.performPluginUpdate();
+  assert.equal(result.ok, false);
+  assert.match(result.message, /install failed.*rollback failed.*restore failed/);
+  assert.ok(result.message.includes(backupPath));
+  assert.equal(readFileSync(join(backupPath, 'plugin.json'), 'utf8'), oldManifest);
+  assert.equal(downloads, 1);
+});
+
 test('performPluginUpdate blocks non-main branches and diverged git history', async () => {
   const branchH = backendHarness({
     hasGitDir: true,
@@ -614,15 +667,6 @@ test('repository decoupling: ignores foreign upstream catalog latestPluginVersio
   );
   assert.equal(synced.catalogVersion, '2026.11.26.1');
   assert.equal(synced.latestPluginVersion, '1.0.1');
-
-  assert.equal(
-    cacheH.resolveMigratedGitRemoteUrl('https://github.com/infinitex233/AGY-Monitor.git'),
-    ''
-  );
-  assert.equal(
-    cacheH.resolveMigratedGitRemoteUrl('https://github.com/custom-fork/antigravity-usage-monitor.git'),
-    ''
-  );
 
   const gitCalls = [];
   const updateH = backendHarness({

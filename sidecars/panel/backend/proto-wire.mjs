@@ -22,8 +22,11 @@ export function unescapePbtxtString(raw) {
   for (let i = 0; i < raw.length; i++) {
     const ch = raw[i];
     if (ch !== '\\' || i + 1 >= raw.length) {
-      const encoded = Buffer.from(ch, 'utf8');
+      const nextEscape = raw.indexOf('\\', i + 1);
+      const end = nextEscape === -1 ? raw.length : nextEscape;
+      const encoded = Buffer.from(raw.slice(i, end), 'utf8');
       for (let b = 0; b < encoded.length; b++) bytes.push(encoded[b]);
+      i = end - 1;
       continue;
     }
     const next = raw[++i];

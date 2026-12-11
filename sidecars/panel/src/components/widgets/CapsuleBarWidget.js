@@ -224,15 +224,17 @@ export function buildCapsuleSlotContext(
   const conversationKey = convId ? `${convId}::${scopeId}` : '';
   const stepCount = Math.max(0, Number(capActive.stepCount ?? activeConv.stepCount ?? 0));
 
-  const rawTtft =
-    scopedConv?.latestTtftSec ?? aggregated?.latestTtftSec ?? activeConv.latestTtftSec ?? null;
+  // The all-agents scope resolves to the aggregate object. Individual agents own their readings.
+  let fallbackConv = null;
+  if (!scopedConv || scopedConv === aggregated) fallbackConv = activeConv;
+  else if (scopedConv === activeConv) fallbackConv = aggregated;
+  const rawTtft = capActive.latestTtftSec ?? fallbackConv?.latestTtftSec;
   const fallbackTtft = isValidTtftSec(rawTtft)
     ? Number(rawTtft)
-    : scopedConv?.lastKnownTtftSec ??
-      findFallbackRecentStepTtft(scopedConv?.recentSteps) ??
-      aggregated?.lastKnownTtftSec ??
-      activeConv.lastKnownTtftSec ??
-      findFallbackRecentStepTtft(activeConv.recentSteps);
+    : capActive.lastKnownTtftSec ??
+      findFallbackRecentStepTtft(capActive.recentSteps) ??
+      fallbackConv?.lastKnownTtftSec ??
+      findFallbackRecentStepTtft(fallbackConv?.recentSteps);
   const resolvedTtft = isValidTtftSec(fallbackTtft) ? Number(fallbackTtft) : null;
 
   const { latestTokPerSec, lastKnownTokPerSec } = capActive;
@@ -258,15 +260,10 @@ export function buildCapsuleSlotContext(
     isRunning,
     tps: hasLatestTps ? latestTokPerSec : tpsIsCarried ? lastKnownTokPerSec : null,
     tpsIsCarried,
-    avgTps: scopedConv?.avgTokPerSec ?? aggregated?.avgTokPerSec ?? activeConv.avgTokPerSec ?? null,
+    avgTps: capActive.avgTokPerSec ?? fallbackConv?.avgTokPerSec ?? null,
     ttft: resolvedTtft,
-    stepCost:
-      scopedConv?.latestStepCostUsd ??
-      aggregated?.latestStepCostUsd ??
-      activeConv.latestStepCostUsd ??
-      null,
-    sessionCost:
-      scopedConv?.sessionCostUsd ?? aggregated?.sessionCostUsd ?? activeConv.sessionCostUsd ?? null,
+    stepCost: capActive.latestStepCostUsd ?? fallbackConv?.latestStepCostUsd ?? null,
+    sessionCost: capActive.sessionCostUsd ?? fallbackConv?.sessionCostUsd ?? null,
     cacheHitPct:
       Number(capActive.stepCount || 0) > 0
         ? capActive.latestCacheHitPct ?? capActive.sessionCacheHitPct ?? null
@@ -392,7 +389,13 @@ export function createCapsuleSlotNode(slotIndex, initialMetric) {
 /**
  * Patch 5 pre-allocated capsule slots and 4 separators in-place via `metricRegistry`.
  */
-export function syncCapsuleSlotNodes(capsuleSlots, capsuleSeps, slotKeys, slotCtx) {
+export function syncCapsuleSlotNodes(
+  capsuleSlots,
+  capsuleSeps,
+  slotKeys,
+  slotCtx,
+  { odometer = undefined } = {}
+) {
   let visRank = 0;
   const visRanks = [0, 0, 0, 0, 0];
   for (let i = 0; i < capsuleSlots.length; i += 1) {
@@ -444,7 +447,10 @@ export function syncCapsuleSlotNodes(capsuleSlots, capsuleSeps, slotKeys, slotCt
     patchAttr(slot.el, 'class', fullSegClass);
     const fullTextClass = `${pres.textClass}${toneCls ? ` ${toneCls}` : ''}`;
     patchAttr(slot.textSpan, 'class', fullTextClass);
-    patchCapsuleOdometerText(slot.textSpan, pres.text, { resetKey: pres.metric });
+    patchCapsuleOdometerText(slot.textSpan, pres.text, {
+      resetKey: pres.metric,
+      modernUi: odometer === false ? false : undefined,
+    });
 
     if (pres.showRing) {
       slot.ringFill.setAttribute('stroke-dashoffset', String(pres.dashOffset));

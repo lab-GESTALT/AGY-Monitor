@@ -15,6 +15,7 @@
  */
 
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import {
   cpSync,
   existsSync,
@@ -33,8 +34,6 @@ import {
   DATA_DIR,
   DEFAULT_ARCHIVE_FALLBACK_URL,
   DEFAULT_DOWNLOAD_URL,
-  LEGACY_GITHUB_REPOS,
-  OFFICIAL_GITHUB_REPO,
   PLUGIN_ROOT,
   REMOTE_CATALOG_CACHE_FILE,
   cloudSyncState,
@@ -157,24 +156,13 @@ function isSafeCopyPath(srcPath) {
  * @param {string} referenceDir
  */
 function pruneExtraneousFiles(targetDir, referenceDir) {
-  if (!existsSync(targetDir) || !existsSync(referenceDir)) return;
-  let names = [];
-  try {
-    names = readdirSync(targetDir);
-  } catch {
-    return;
-  }
-  for (const name of names) {
-    const targetChild = join(targetDir, name);
+  for (const child of readdirSync(targetDir, { withFileTypes: true })) {
+    const targetChild = join(targetDir, child.name);
     if (!isSafeCopyPath(targetChild)) continue;
-    const refChild = join(referenceDir, name);
+    const refChild = join(referenceDir, child.name);
     if (!existsSync(refChild)) {
-      try {
-        rmSync(targetChild, { recursive: true, force: true });
-      } catch {
-        // 忽略单项删除异常
-      }
-    } else {
+      rmSync(targetChild, { recursive: true, force: true });
+    } else if (child.isDirectory()) {
       pruneExtraneousFiles(targetChild, refChild);
     }
   }
@@ -233,31 +221,6 @@ export function touchInstalledRuntimeMtimes(rootDir, targetTimeMs = Date.now()) 
     }
   };
   visit(rootDir);
-}
-
-/**
- * 若本地 Git 仓库的 `origin` 仍指向已迁移的旧官方仓库地址，返回同协议的新官方仓库地址；
- * 对于非旧官方仓库（如已是新地址或用户自建 Fork）返回空字符串，不做改动。
- *
- * @param {string} rawUrl
- * @returns {string}
- */
-export function resolveMigratedGitRemoteUrl(rawUrl) {
-  const trimmed = String(rawUrl || '').trim();
-  if (!trimmed) return '';
-  for (const legacyRepo of LEGACY_GITHUB_REPOS) {
-    const escaped = legacyRepo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (new RegExp(`^https://github\\.com/${escaped}(?:\\.git)?/?$`, 'i').test(trimmed)) {
-      return `https://github.com/${OFFICIAL_GITHUB_REPO}.git`;
-    }
-    if (new RegExp(`^git@github\\.com:${escaped}(?:\\.git)?/?$`, 'i').test(trimmed)) {
-      return `git@github.com:${OFFICIAL_GITHUB_REPO}.git`;
-    }
-    if (new RegExp(`^ssh://git@github\\.com/${escaped}(?:\\.git)?/?$`, 'i').test(trimmed)) {
-      return `ssh://git@github.com/${OFFICIAL_GITHUB_REPO}.git`;
-    }
-  }
-  return '';
 }
 
 /**
@@ -354,33 +317,7 @@ export async function performPluginUpdate({ onRestart } = {}) {
         const targetBranch = currentBranch || 'main';
         const remoteRef = `origin/${targetBranch}`;
 
-        // 3. 存量旧仓库远程地址平滑迁移：若 origin 仍指向已更换的旧官方仓库，自动切换至新仓库地址
-        if (LEGACY_GITHUB_REPOS.length > 0) {
-          try {
-            const remoteUrlRes = await runExecFile('git', [
-              '-C',
-              PLUGIN_ROOT,
-              'remote',
-              'get-url',
-              'origin',
-            ]);
-            const migratedRemoteUrl = resolveMigratedGitRemoteUrl(remoteUrlRes.stdout);
-            if (migratedRemoteUrl) {
-              await runExecFile('git', [
-                '-C',
-                PLUGIN_ROOT,
-                'remote',
-                'set-url',
-                'origin',
-                migratedRemoteUrl,
-              ]);
-            }
-          } catch {
-            // 忽略非标准 remote 配置异常，不阻断常规拉取
-          }
-        }
-
-        // 4. 固定已拉取的提交，后续版本检查和合并都使用此提交。
+        // 3. 固定已拉取的提交，后续版本检查和合并都使用此提交。
         await runExecFile('git', ['-C', PLUGIN_ROOT, 'fetch', 'origin', targetBranch, '--tags']);
         const { stdout: fetchedRef } = await runExecFile('git', [
           '-C', PLUGIN_ROOT, 'rev-parse', '--verify', `${remoteRef}^{commit}`,
@@ -405,7 +342,7 @@ export async function performPluginUpdate({ onRestart } = {}) {
           remoteVersion = '';
         }
 
-        // 5. 强制版本门禁：远端版本无法确认或不高于当前版本时，跳过更新
+        // 4. 强制版本门禁：远端版本无法确认或不高于当前版本时，跳过更新
         if (!remoteVersion || compareSemver(remoteVersion, previousVersion) <= 0) {
           const msg = `当前已是最新版本 (v${previousVersion})`;
           const result = {
@@ -424,7 +361,7 @@ export async function performPluginUpdate({ onRestart } = {}) {
           return result;
         }
 
-        // 6. 提交拓扑预检：确保当前 HEAD 是远端分支的祖先提交（无本地超前或分叉提交）
+        // 5. 提交拓扑预检：确保当前 HEAD 是远端分支的祖先提交（无本地超前或分叉提交）
         try {
           await runExecFile('git', [
             '-C',
@@ -450,7 +387,7 @@ export async function performPluginUpdate({ onRestart } = {}) {
           return pluginUpdateState.lastResult;
         }
 
-        // 7. 确认全部门禁通过后，执行快进合并并校验 JS 语法
+        // 6. 确认全部门禁通过后，执行快进合并并校验 JS 语法
         const { stdout: prevHeadRef } = await runExecFile('git', ['-C', PLUGIN_ROOT, 'rev-parse', 'HEAD']);
         const prevHead = prevHeadRef.trim();
         await runExecFile('git', ['-C', PLUGIN_ROOT, 'merge', '--ff-only', fetchedSha]);
@@ -511,10 +448,11 @@ export async function performPluginUpdate({ onRestart } = {}) {
 
       let lastZipErr = null;
       for (const zipUrl of candidateUrls) {
-        const stagingDir = join(DATA_DIR, `.update-staging-${Date.now()}`);
+        const stagingDir = join(DATA_DIR, `.update-staging-${randomUUID()}`);
         const zipFile = join(stagingDir, 'bundle.zip');
         const extractDir = join(stagingDir, 'extracted');
         const backupDir = join(stagingDir, 'backup');
+        let rollbackFailed = false;
         try {
           mkdirSync(extractDir, { recursive: true });
           const res = await fetch(zipUrl, {
@@ -600,8 +538,11 @@ export async function performPluginUpdate({ onRestart } = {}) {
                 filter: isSafeCopyPath,
               });
               pruneExtraneousFiles(PLUGIN_ROOT, backupDir);
-            } catch {
-              // 忽略回滚二级异常
+            } catch (rollbackErr) {
+              rollbackFailed = true;
+              throw new Error(`${copyErr.message}; rollback failed: ${rollbackErr.message}; backup: ${backupDir}`, {
+                cause: copyErr,
+              });
             }
             throw copyErr;
           }
@@ -629,6 +570,7 @@ export async function performPluginUpdate({ onRestart } = {}) {
           pluginUpdateState.lastResult = result;
           return result;
         } catch (err) {
+          if (rollbackFailed) throw err;
           lastZipErr = err;
           try {
             rmSync(stagingDir, { recursive: true, force: true });
@@ -651,11 +593,11 @@ export async function performPluginUpdate({ onRestart } = {}) {
       };
       pluginUpdateState.lastResult = result;
       return result;
-    } finally {
-      pluginUpdateState.isUpdating = false;
-      pluginUpdateState.inFlight = null;
     }
-  })();
+  })().finally(() => {
+    pluginUpdateState.isUpdating = false;
+    pluginUpdateState.inFlight = null;
+  });
   return pluginUpdateState.inFlight;
 }
 

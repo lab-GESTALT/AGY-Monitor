@@ -387,6 +387,7 @@ async function probeLsCandidate(port, csrfToken, fetchFn, protos = ['http', 'htt
         `${baseUrl}/exa.language_server_pb.LanguageServerService/GetUserStatus`,
         {
           method: 'POST',
+          redirect: 'error',
           headers: {
             'Content-Type': 'application/json',
             'x-codeium-csrf-token': csrfToken,
@@ -395,6 +396,7 @@ async function probeLsCandidate(port, csrfToken, fetchFn, protos = ['http', 'htt
           signal: AbortSignal.timeout(1500),
         }
       );
+      await res?.body?.cancel?.();
       if (res?.ok) {
         return { addr: proto === 'https' ? `https://${addr}` : addr, baseUrl, csrfToken };
       }

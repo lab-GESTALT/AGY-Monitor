@@ -353,20 +353,6 @@ export const ContextWindowWidget = defineComponent({
       const curLocale = getEffectiveLocale();
       patchText(titleTextEl, t('module.context'));
 
-      if (!data) {
-        if (curLocale !== lastLocale) {
-          lastLocale = curLocale;
-          syncLegendVisibility();
-          for (const entry of ctxChannels) {
-            patchText(entry.labelEl, entry.ch.label);
-            if (interactiveInspector) {
-              patchAttr(entry.itemEl, 'title', entry.ch.title);
-            }
-          }
-        }
-        return;
-      }
-
       let availRowWidth = CTX_DEFAULT_BAR_WIDTH_PX;
       if (interactiveInspector) {
         const measuredWidth =
@@ -376,13 +362,15 @@ export const ContextWindowWidget = defineComponent({
         }
         availRowWidth = cachedBarWidth > 160 ? cachedBarWidth : CTX_DEFAULT_BAR_WIDTH_PX;
 
-        const currentCascadeId = data.activeConversation?.cascadeId || '';
-        if (currentCascadeId && currentCascadeId !== lastCascadeId) {
+        const currentCascadeId = data?.activeConversation?.cascadeId || '';
+        if (currentCascadeId !== lastCascadeId) {
           if (lastCascadeId) {
             clearCtxExpandAnim();
             ctxPillsExpanded = false;
             ctxLegendExpanded = false;
             syncLegendVisibility();
+            ctxSegmentBar.refs.setHoveredKey('');
+            syncHoverReadout(null);
           }
           lastCascadeId = currentCascadeId;
         }
@@ -397,7 +385,7 @@ export const ContextWindowWidget = defineComponent({
         ctxAgent,
       } = resolveScopedConversation(data, 'all', getCtxAgentId());
 
-      const active = scopedConv || data.activeConversation || {};
+      const active = scopedConv || data?.activeConversation || {};
       const ctx = ctxAgent?.context || active.context || {};
 
       patchAttr(ctxAgentBadge, 'hidden', !(hasSubagents && ctxAgent));
@@ -413,6 +401,7 @@ export const ContextWindowWidget = defineComponent({
 
       if (interactiveInspector) {
         patchAttr(ctxInspectorBar, 'hidden', !hasSubagents);
+        if (!data) patchKeyedList(ctxPillGroup, []);
         if (!hasSubagents && isCollapsingCtxPills) {
           clearCtxExpandAnim();
         }
@@ -646,8 +635,8 @@ export const ContextWindowWidget = defineComponent({
         'class',
         ctxToneCls ? `ctx-summary-pct text-mono ${ctxToneCls}` : 'ctx-summary-pct text-mono'
       );
-      patchText(ctxPctEl, `${usedPct}%`);
-      patchText(ctxRatioEl, `(${formatTokens(totalTokens)} / ${formatTokens(limitTokens)})`);
+      patchText(ctxPctEl, data ? `${usedPct}%` : '—');
+      patchText(ctxRatioEl, data ? `(${formatTokens(totalTokens)} / ${formatTokens(limitTokens)})` : '');
       const isRunning = Boolean(aggregated?.isRunning || active.isRunning);
       ctxSegmentBar.setProps({
         context: { ...ctx, limitTokens, usedPct },

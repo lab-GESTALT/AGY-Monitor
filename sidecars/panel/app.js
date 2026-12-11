@@ -2,7 +2,7 @@
 'use strict';
 
 // --- shared/settings-normalization.mjs ---
-const { SUPPORTED_LANGUAGES, THEME_ACCENT_KEYS, UI_THEME_KEYS, DEFAULT_UI_THEME, DEFAULT_WINDOW_MOUNT_MODE, FONT_SCALE_KEYS, TOPBAR_SLOT_KEYS, DEFAULT_TOPBAR_SLOTS, MIN_TOPBAR_SLOTS, MAX_TOPBAR_SLOTS, DEFAULT_CLI_STATUSLINE_SLOTS, MIN_CLI_STATUSLINE_SLOTS, MAX_CLI_STATUSLINE_SLOTS, CLI_STATUSLINE_PRESETS, OVERVIEW_MODULE_KEYS, DEFAULT_OVERVIEW_MODULES, DEFAULT_HOVER_MODULES, OVERVIEW_METRIC_KEYS, DEFAULT_OVERVIEW_METRICS, STEP_TABLE_COLUMN_KEYS, DEFAULT_STEP_TABLE_COLUMNS, DEFAULT_STEP_TOKEN_COMBO_FORMAT, STEP_TOKEN_SEGMENT_ALIASES, POPOVER_WIDTH_MODES, MIN_POPOVER_WIDTH, MAX_POPOVER_WIDTH, DEFAULT_POPOVER_WIDTH, normalizeLanguageSetting, normalizeThemeAccent, normalizeUiTheme, normalizeFontScale, normalizeModelDisplayMode, normalizeOrchestratorIdMode, normalizePopoverWidthMode, normalizePopoverWidth, parseStepTokenComboSegments, normalizeStepTokenComboFormat, normalizePluginUpdateMode, normalizeWindowMountMode, normalizeTopbarCapsuleSlots, normalizeCliStatusLineSlots, resolveEffectiveCliStatusLineSlots, normalizeOverviewMetrics, normalizeOverviewModules, normalizeHoverModules, normalizeStepTableColumns, normalizeStandalonePort, normalizeModernUi, CONTEXT_AGENT_MODES, DEFAULT_CONTEXT_AGENT_MODE, normalizeContextAgentMode, normalizeExperimentalModernUi } = (() => {
+const { SUPPORTED_LANGUAGES, THEME_ACCENT_KEYS, UI_THEME_KEYS, DEFAULT_UI_THEME, DEFAULT_WINDOW_MOUNT_MODE, FONT_SCALE_KEYS, TOPBAR_SLOT_KEYS, DEFAULT_TOPBAR_SLOTS, MIN_TOPBAR_SLOTS, MAX_TOPBAR_SLOTS, DEFAULT_CLI_STATUSLINE_SLOTS, MIN_CLI_STATUSLINE_SLOTS, MAX_CLI_STATUSLINE_SLOTS, CLI_STATUSLINE_PRESETS, OVERVIEW_MODULE_KEYS, DEFAULT_OVERVIEW_MODULES, DEFAULT_HOVER_MODULES, OVERVIEW_METRIC_KEYS, DEFAULT_OVERVIEW_METRICS, STEP_TABLE_COLUMN_KEYS, DEFAULT_STEP_TABLE_COLUMNS, DEFAULT_STEP_TOKEN_COMBO_FORMAT, STEP_TOKEN_SEGMENT_ALIASES, POPOVER_WIDTH_MODES, MIN_POPOVER_WIDTH, MAX_POPOVER_WIDTH, DEFAULT_POPOVER_WIDTH, normalizeLanguageSetting, normalizeThemeAccent, normalizeUiTheme, normalizeFontScale, normalizeModelDisplayMode, normalizeOrchestratorIdMode, normalizePopoverWidthMode, normalizePopoverWidth, parseStepTokenComboSegments, normalizeStepTokenComboFormat, normalizePluginUpdateMode, normalizeWindowMountMode, normalizeTopbarCapsuleSlots, normalizeCliStatusLineSlots, resolveEffectiveCliStatusLineSlots, normalizeOverviewMetrics, normalizeOverviewModules, normalizeHoverModules, normalizeStepTableColumns, normalizeStandalonePort, normalizeModernUi, CONTEXT_AGENT_MODES, DEFAULT_CONTEXT_AGENT_MODE, normalizeContextAgentMode, normalizeExperimentalModernUi, normalizeFloatingPanelState } = (() => {
 /**
  * @fileoverview 前后端与 CLI 共用的偏好设置枚举常量、默认值与无状态纯函数归一化规则。
  */
@@ -214,17 +214,23 @@ function normalizeFontScale(scale) {
 }
 
 /**
- * 归一化模型名称展示模式（`'short'` | `'upstream_compact'` | `'upstream'`），兼容历史 `showUpstreamModel`。
+ * 归一化模型名称展示模式（`'short'` | `'upstream'`），兼容历史 `upstream_compact` 与 `showUpstreamModel`。
  *
  * @param {unknown} mode
  * @param {unknown} [legacyShowUpstream]
- * @returns {'short'|'upstream_compact'|'upstream'}
+ * @returns {'short'|'upstream'}
  */
 function normalizeModelDisplayMode(mode, legacyShowUpstream) {
   const m = String(mode ?? '').trim().toLowerCase();
-  if (m === 'upstream' || m === 'raw' || m === 'full') return 'upstream';
-  if (m === 'upstream_compact' || m === 'compact_upstream' || m === 'trimmed') {
-    return 'upstream_compact';
+  if (
+    m === 'upstream' ||
+    m === 'raw' ||
+    m === 'full' ||
+    m === 'upstream_compact' ||
+    m === 'compact_upstream' ||
+    m === 'trimmed'
+  ) {
+    return 'upstream';
   }
   if (m === 'short') return 'short';
   if (legacyShowUpstream === true) return 'upstream';
@@ -575,7 +581,39 @@ function normalizeExperimentalModernUi(val) {
   }
   return Boolean(val);
 }
-return { SUPPORTED_LANGUAGES, THEME_ACCENT_KEYS, UI_THEME_KEYS, DEFAULT_UI_THEME, DEFAULT_WINDOW_MOUNT_MODE, FONT_SCALE_KEYS, TOPBAR_SLOT_KEYS, DEFAULT_TOPBAR_SLOTS, MIN_TOPBAR_SLOTS, MAX_TOPBAR_SLOTS, DEFAULT_CLI_STATUSLINE_SLOTS, MIN_CLI_STATUSLINE_SLOTS, MAX_CLI_STATUSLINE_SLOTS, CLI_STATUSLINE_PRESETS, OVERVIEW_MODULE_KEYS, DEFAULT_OVERVIEW_MODULES, DEFAULT_HOVER_MODULES, OVERVIEW_METRIC_KEYS, DEFAULT_OVERVIEW_METRICS, STEP_TABLE_COLUMN_KEYS, DEFAULT_STEP_TABLE_COLUMNS, DEFAULT_STEP_TOKEN_COMBO_FORMAT, STEP_TOKEN_SEGMENT_ALIASES, POPOVER_WIDTH_MODES, MIN_POPOVER_WIDTH, MAX_POPOVER_WIDTH, DEFAULT_POPOVER_WIDTH, normalizeLanguageSetting, normalizeThemeAccent, normalizeUiTheme, normalizeFontScale, normalizeModelDisplayMode, normalizeOrchestratorIdMode, normalizePopoverWidthMode, normalizePopoverWidth, parseStepTokenComboSegments, normalizeStepTokenComboFormat, normalizePluginUpdateMode, normalizeWindowMountMode, normalizeTopbarCapsuleSlots, normalizeCliStatusLineSlots, resolveEffectiveCliStatusLineSlots, normalizeOverviewMetrics, normalizeOverviewModules, normalizeHoverModules, normalizeStepTableColumns, normalizeStandalonePort, normalizeModernUi, CONTEXT_AGENT_MODES, DEFAULT_CONTEXT_AGENT_MODE, normalizeContextAgentMode, normalizeExperimentalModernUi };
+
+/**
+ * 归一化悬浮窗持久化状态（窗口位置/尺寸、折叠态、锁定态；缺省或非法时返回 `null`）。
+ *
+ * @param {unknown} raw
+ * @returns {{ rect: { x: number, y: number, width: number, height: number } | null, collapsed: boolean, locked: boolean } | null}
+ */
+function normalizeFloatingPanelState(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  let rect = null;
+  if (raw.rect !== null && raw.rect !== undefined) {
+    if (typeof raw.rect !== 'object' || Array.isArray(raw.rect)) return null;
+    const x = Number(raw.rect.x);
+    const y = Number(raw.rect.y);
+    const width = Number(raw.rect.width);
+    const height = Number(raw.rect.height);
+    if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) {
+      return null;
+    }
+    rect = {
+      x: Math.round(x),
+      y: Math.round(y),
+      width: Math.round(width),
+      height: Math.round(height),
+    };
+  }
+  return {
+    rect,
+    collapsed: raw.collapsed === true,
+    locked: raw.locked === true,
+  };
+}
+return { SUPPORTED_LANGUAGES, THEME_ACCENT_KEYS, UI_THEME_KEYS, DEFAULT_UI_THEME, DEFAULT_WINDOW_MOUNT_MODE, FONT_SCALE_KEYS, TOPBAR_SLOT_KEYS, DEFAULT_TOPBAR_SLOTS, MIN_TOPBAR_SLOTS, MAX_TOPBAR_SLOTS, DEFAULT_CLI_STATUSLINE_SLOTS, MIN_CLI_STATUSLINE_SLOTS, MAX_CLI_STATUSLINE_SLOTS, CLI_STATUSLINE_PRESETS, OVERVIEW_MODULE_KEYS, DEFAULT_OVERVIEW_MODULES, DEFAULT_HOVER_MODULES, OVERVIEW_METRIC_KEYS, DEFAULT_OVERVIEW_METRICS, STEP_TABLE_COLUMN_KEYS, DEFAULT_STEP_TABLE_COLUMNS, DEFAULT_STEP_TOKEN_COMBO_FORMAT, STEP_TOKEN_SEGMENT_ALIASES, POPOVER_WIDTH_MODES, MIN_POPOVER_WIDTH, MAX_POPOVER_WIDTH, DEFAULT_POPOVER_WIDTH, normalizeLanguageSetting, normalizeThemeAccent, normalizeUiTheme, normalizeFontScale, normalizeModelDisplayMode, normalizeOrchestratorIdMode, normalizePopoverWidthMode, normalizePopoverWidth, parseStepTokenComboSegments, normalizeStepTokenComboFormat, normalizePluginUpdateMode, normalizeWindowMountMode, normalizeTopbarCapsuleSlots, normalizeCliStatusLineSlots, resolveEffectiveCliStatusLineSlots, normalizeOverviewMetrics, normalizeOverviewModules, normalizeHoverModules, normalizeStepTableColumns, normalizeStandalonePort, normalizeModernUi, CONTEXT_AGENT_MODES, DEFAULT_CONTEXT_AGENT_MODE, normalizeContextAgentMode, normalizeExperimentalModernUi, normalizeFloatingPanelState };
 })();
 
 // --- shared/telemetry-display-rules.mjs ---
@@ -1291,7 +1329,7 @@ const { I18N_MESSAGES_ZH_CN } = (() => {
 
 const I18N_MESSAGES_ZH_CN = Object.freeze({
   // Top Navigation
-  'nav.mainAria': '主功能视图分割导航',
+  'nav.ariaLabel': '监控视图导航',
   'nav.overview': '实时监控',
   'nav.consumption': '用量统计',
   'nav.hostPerf': '宿主机性能',
@@ -1605,32 +1643,18 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
 
   // Step Table Columns (Headers & Option Labels)
   'stepCol.step.th': '步序',
-  'stepCol.step.opt': '调用步序 (#)',
   'stepCol.time.th': '时间',
-  'stepCol.time.opt': '调用时间 (HH:mm:ss)',
   'stepCol.model.th': '模型',
-  'stepCol.model.opt': '调用模型',
   'stepCol.tps.th': '速度',
-  'stepCol.tps.opt': '输出速度 (TPS)',
   'stepCol.ttft.th': '首字',
-  'stepCol.ttft.opt': '首字延迟 (TTFT)',
   'stepCol.duration.th': '耗时',
-  'stepCol.duration.opt': '端到端耗时 (s)',
   'stepCol.tokens_combo.th': '上下文 / 思考 / 正文',
-  'stepCol.tokens_combo.opt': '上下文 / 思考 / 正文 (组合)',
   'stepCol.tokens_io_cache.th': '输入 / 输出 / 缓存',
-  'stepCol.tokens_io_cache.opt': '输入 / 输出 / 缓存 (组合)',
-  'stepCol.tokens_custom.opt': '自定义组合 ({fmt})',
   'stepCol.input_tokens.th': '新输入',
-  'stepCol.input_tokens.opt': '新输入 Token',
   'stepCol.cache_tokens.th': '缓存读',
-  'stepCol.cache_tokens.opt': '缓存读取 Token',
   'stepCol.output_tokens.th': '总输出',
-  'stepCol.output_tokens.opt': '总输出 Token',
   'stepCol.cache.th': '缓存命中率',
-  'stepCol.cache.opt': '缓存命中率 (%)',
   'stepCol.cost.th': '费用',
-  'stepCol.cost.opt': '单步费用 ($)',
 
   // Preferences
   'settings.simple.appearanceTitle': '外观与显示',
@@ -1641,7 +1665,7 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
   'settings.saveFailed': '保存失败',
 
   // Appearance and updates
-  'settings.gen.language': '界面语言',
+  'settings.gen.language': '语言',
   'settings.gen.langZh': '简体中文',
   'settings.gen.langEn': 'English',
   'settings.gen.langAuto': '跟随系统',
@@ -1663,11 +1687,11 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
   'settings.gen.fontXl': '特大',
   'settings.gen.modernUiOff': '关闭',
   'settings.gen.modernUiOn': '开启',
-  'settings.gen.syncBtn': '更新价格表',
-  'settings.gen.syncingBtn': '更新中…',
+  'settings.gen.syncBtn': '同步价格',
+  'settings.gen.syncingBtn': '同步中…',
   'settings.gen.syncingMsg': '正在同步价格表…',
   'settings.gen.syncedMsg': '价格表已更新 ({count} 个模型)',
-  'settings.gen.syncFallbackMsg': '连接超时，使用本地价格表',
+  'settings.gen.syncFallbackMsg': '同步失败，已用本地价格表',
   'settings.gen.checkUpdateBtn': '检查更新',
   'settings.gen.checkingBtn': '检查中…',
   'settings.gen.checkingMsg': '正在检查新版本…',
@@ -1675,28 +1699,28 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
   'settings.gen.upToDateMsg': '当前已是最新版本',
   'settings.gen.upToDateVersionMsg': '当前已是最新版本 (v{ver})',
   'settings.gen.downloadingMsg': '正在下载更新…',
-  'settings.gen.updatedRestartMsg': '更新完成，正在重启面板…',
+  'settings.gen.updatedRestartMsg': '已更新，正在重载面板…',
   'settings.gen.updateSkippedMsg': '未执行更新',
   'settings.gen.updateFailedMsg': '更新失败',
   'settings.gen.upgradeToBtn': '升级至 v{ver}',
 
   // Mount modes and control labels
-  'settings.str.mountMode': '面板挂载方式',
-  'settings.str.mountDual': '双栖挂载 (顶部栏 + 侧边栏)',
-  'settings.str.mountComposer': '输入框挂载 (输入框 + 侧边栏)',
-  'settings.str.mountFloating': '悬浮窗挂载 (页内悬浮 + 侧边栏)',
+  'settings.str.mountMode': '显示方式',
+  'settings.str.mountDual': '顶部栏胶囊',
+  'settings.str.mountComposer': '输入框胶囊',
+  'settings.str.mountFloating': '页内悬浮窗',
   'settings.str.mountSidebar': '仅侧边栏',
-  'settings.bridge.restartTitle': '已自动补齐启动参数，重启一次即可启用悬浮胶囊',
+  'settings.bridge.restartTitle': '已配置启动参数，重启一次即可生效',
   'settings.bridge.restartBody': '已自动为快捷方式、自启项及协议关联写入 --remote-debugging-port=0（后续通过常规快捷方式打开均自动生效）。点击下方按钮即可退出后台进程并立即生效。',
   'settings.bridge.readOnlyTitle': '公共桌面快捷方式受权限保护，授权重启即可生效',
   'settings.bridge.readOnlyBody': '个人启动项已配好，但公共桌面或开始菜单快捷方式需管理员权限修改。点击下方按钮并在系统弹窗中确认授权，即可一次性修补公共图标并带参重开（后续日常打开均自动生效）。',
   'settings.bridge.macTitle': '当前会话未开启调试端口，一键重开即可启用挂载',
   'settings.bridge.noPortTitle': '未检测到本地调试端口，主窗口挂载暂未生效',
   'settings.bridge.unreachableTitle': '本地调试端口未就绪，主窗口挂载暂未生效',
-  'settings.bridge.guideWin': 'Antigravity 2.33.0+ 默认不再开启调试端口。点击「立即重启并启用挂载」即可自动补齐快捷方式参数、退出托盘后台并带参重启生效。',
+  'settings.bridge.guideWin': 'Antigravity 2.33.0+ 默认不再开启调试端口。点击「重启并启用」即可自动补齐快捷方式参数、退出托盘后台并带参重启生效。',
   'settings.bridge.guideMac': '受 macOS 应用签名限制，从 Dock 直接冷启动默认不带调试端口参数。点击下方按钮即可一键带参重开恢复（日常仅关窗不完全退出 Cmd+Q 则持续有效）。',
-  'settings.bridge.guideLinux': 'Antigravity 2.33.0+ 默认不再开启调试端口。点击「立即重启并启用挂载」即可自动写入 .desktop 启动器并重启生效。',
-  'settings.bridge.relaunchBtn': '立即重启并启用挂载',
+  'settings.bridge.guideLinux': 'Antigravity 2.33.0+ 默认不再开启调试端口。点击「重启并启用」即可自动写入 .desktop 启动器并重启生效。',
+  'settings.bridge.relaunchBtn': '重启并启用',
   'settings.bridge.relaunchAuthBtn': '授权修补并立即重启',
   'settings.bridge.relaunchingBtn': '正在重启客户端...',
   'settings.bridge.relaunchFailed': '自动重启失败，请从托盘退出后重试',
@@ -1709,19 +1733,18 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
   'settings.str.off': '关闭',
 
   // Model display and maintenance
-  'settings.oth.modelFormat': '模型名称格式',
-  'settings.oth.modelShort': '精简代号 (如 4-neon-high)',
-  'settings.oth.modelUpstream': '原始模型 ID (如 gemini-3.8-flash-n)',
-  'settings.oth.modelUpstreamCompact': '去前缀原始 ID (如 3.8-flash-n / sonnet-4-6 / 5.4-mini)',
-  'settings.oth.cacheLabel': '本地轨迹缓存',
-  'settings.oth.rebuildBtn': '重建本地轨迹缓存',
+  'settings.oth.modelFormat': '模型名称',
+  'settings.oth.modelShort': '简洁 (如 4-neon-high)',
+  'settings.oth.modelUpstream': '完整 (如 gemini-4-neon-high)',
+  'settings.oth.cacheLabel': '缓存与重置',
+  'settings.oth.rebuildBtn': '重建缓存',
   'settings.oth.rebuildingBtn': '重建中…',
-  'settings.oth.rebuildDone': '本地轨迹缓存已重建',
+  'settings.oth.rebuildDone': '缓存已重建',
   'settings.oth.rebuildFailed': '缓存重建失败',
-  'settings.oth.resetAllBtn': '恢复全部默认设置',
-  'settings.oth.resetConfirmBtn': '再次点击确认重置',
+  'settings.oth.resetAllBtn': '恢复默认',
+  'settings.oth.resetConfirmBtn': '确认重置',
   'settings.oth.resettingBtn': '重置中…',
-  'settings.oth.resetAllDone': '已恢复全部默认设置',
+  'settings.oth.resetAllDone': '已恢复默认设置',
 
   // Structured Live Activity Actions
   'live.act.run_command': '执行命令',
@@ -2095,7 +2118,7 @@ const { I18N_MESSAGES_EN_US } = (() => {
 
 const I18N_MESSAGES_EN_US = Object.freeze({
   // Top Navigation
-  'nav.mainAria': 'Primary monitor views',
+  'nav.ariaLabel': 'Monitor views',
   'nav.overview': 'Live',
   'nav.consumption': 'Usage',
   'nav.hostPerf': 'Host Perf',
@@ -2409,32 +2432,18 @@ const I18N_MESSAGES_EN_US = Object.freeze({
 
   // Step Table Columns (Headers & Option Labels)
   'stepCol.step.th': 'Step',
-  'stepCol.step.opt': 'Step Number (#)',
   'stepCol.time.th': 'Time',
-  'stepCol.time.opt': 'Timestamp (HH:mm:ss)',
   'stepCol.model.th': 'Model',
-  'stepCol.model.opt': 'Model',
   'stepCol.tps.th': 'Speed',
-  'stepCol.tps.opt': 'Output Speed (TPS)',
   'stepCol.ttft.th': 'TTFT',
-  'stepCol.ttft.opt': 'First Token (TTFT)',
   'stepCol.duration.th': 'Time(s)',
-  'stepCol.duration.opt': 'Total Duration (s)',
   'stepCol.tokens_combo.th': 'Ctx / Think / Reply',
-  'stepCol.tokens_combo.opt': 'Ctx / Think / Reply (Combo)',
   'stepCol.tokens_io_cache.th': 'In / Out / Cache',
-  'stepCol.tokens_io_cache.opt': 'In / Out / Cache (Combo)',
-  'stepCol.tokens_custom.opt': 'Custom Combo ({fmt})',
   'stepCol.input_tokens.th': 'Input',
-  'stepCol.input_tokens.opt': 'New Input Tokens',
   'stepCol.cache_tokens.th': 'CacheTok',
-  'stepCol.cache_tokens.opt': 'Cache Read Tokens',
   'stepCol.output_tokens.th': 'Output',
-  'stepCol.output_tokens.opt': 'Total Output Tokens',
   'stepCol.cache.th': 'Cache',
-  'stepCol.cache.opt': 'Cache Hit Rate (%)',
   'stepCol.cost.th': 'Cost',
-  'stepCol.cost.opt': 'Step Cost ($)',
 
   // Preferences
   'settings.simple.appearanceTitle': 'Appearance & Display',
@@ -2471,7 +2480,7 @@ const I18N_MESSAGES_EN_US = Object.freeze({
   'settings.gen.syncingBtn': 'Syncing…',
   'settings.gen.syncingMsg': 'Syncing pricing catalog…',
   'settings.gen.syncedMsg': 'Pricing updated ({count} models)',
-  'settings.gen.syncFallbackMsg': 'Timed out, using local catalog',
+  'settings.gen.syncFallbackMsg': 'Sync failed, using local catalog',
   'settings.gen.checkUpdateBtn': 'Check Updates',
   'settings.gen.checkingBtn': 'Checking…',
   'settings.gen.checkingMsg': 'Checking for updates…',
@@ -2479,28 +2488,28 @@ const I18N_MESSAGES_EN_US = Object.freeze({
   'settings.gen.upToDateMsg': 'Already up to date',
   'settings.gen.upToDateVersionMsg': 'Already up to date (v{ver})',
   'settings.gen.downloadingMsg': 'Downloading update…',
-  'settings.gen.updatedRestartMsg': 'Update complete, restarting panel…',
+  'settings.gen.updatedRestartMsg': 'Update complete, reloading panel…',
   'settings.gen.updateSkippedMsg': 'Update not applied',
   'settings.gen.updateFailedMsg': 'Update failed',
   'settings.gen.upgradeToBtn': 'Upgrade to v{ver}',
 
   // Mount modes and control labels
-  'settings.str.mountMode': 'Panel Mount Mode',
-  'settings.str.mountDual': 'Dual Mount (Titlebar + Sidebar)',
-  'settings.str.mountComposer': 'Composer Mount (Input Box + Sidebar)',
-  'settings.str.mountFloating': 'Floating Window (In-Page + Sidebar)',
+  'settings.str.mountMode': 'Display Mode',
+  'settings.str.mountDual': 'Titlebar Capsule',
+  'settings.str.mountComposer': 'Composer Capsule',
+  'settings.str.mountFloating': 'Floating Window',
   'settings.str.mountSidebar': 'Sidebar Only',
-  'settings.bridge.restartTitle': 'Launch Flag Auto-Configured — Restart Once to Activate',
+  'settings.bridge.restartTitle': 'Launch flag ready — restart once to enable',
   'settings.bridge.restartBody': 'Automatically added --remote-debugging-port=0 to your shortcuts, startup entries, and protocol handlers (subsequent shortcut launches mount automatically). Click below to close background processes and relaunch now.',
   'settings.bridge.readOnlyTitle': 'Public Shortcut Protected — Authorize & Relaunch to Activate',
   'settings.bridge.readOnlyBody': 'Personal launch entries are configured, but public shortcuts require administrator permission. Click below and approve the system prompt to patch public shortcuts once and relaunch.',
   'settings.bridge.macTitle': 'Debug Port Inactive — One-Click Relaunch to Enable Mount',
   'settings.bridge.noPortTitle': 'Local Debug Port Missing — Window Mount Inactive',
   'settings.bridge.unreachableTitle': 'Local Debug Port Not Ready — Window Mount Inactive',
-  'settings.bridge.guideWin': 'Antigravity 2.33.0+ no longer opens a debug port by default. Click "Relaunch & Enable Mount" to auto-configure shortcuts, close tray background processes, and relaunch.',
+  'settings.bridge.guideWin': 'Antigravity 2.33.0+ no longer opens a debug port by default. Click "Relaunch & Enable" to auto-configure shortcuts, close tray background processes, and relaunch.',
   'settings.bridge.guideMac': 'Due to macOS app code signing, cold launches from Dock omit the debug port flag. Click below to relaunch with the flag in one click (stays active until you fully Quit via Cmd+Q).',
-  'settings.bridge.guideLinux': 'Antigravity 2.33.0+ no longer opens a debug port by default. Click "Relaunch & Enable Mount" to update your .desktop launcher and relaunch.',
-  'settings.bridge.relaunchBtn': 'Relaunch & Enable Mount',
+  'settings.bridge.guideLinux': 'Antigravity 2.33.0+ no longer opens a debug port by default. Click "Relaunch & Enable" to update your .desktop launcher and relaunch.',
+  'settings.bridge.relaunchBtn': 'Relaunch & Enable',
   'settings.bridge.relaunchAuthBtn': 'Authorize & Relaunch',
   'settings.bridge.relaunchingBtn': 'Relaunching Host...',
   'settings.bridge.relaunchFailed': 'Auto-relaunch failed — quit from tray and retry',
@@ -2513,19 +2522,18 @@ const I18N_MESSAGES_EN_US = Object.freeze({
   'settings.str.off': 'Off',
 
   // Model display and maintenance
-  'settings.oth.modelFormat': 'Model Name Format',
-  'settings.oth.modelShort': 'Short Alias (e.g. 4-neon-high)',
-  'settings.oth.modelUpstream': 'Raw Upstream ID (e.g. gemini-3.8-flash-n)',
-  'settings.oth.modelUpstreamCompact': 'Trimmed Raw ID (hide gemini- / claude- / gpt-)',
-  'settings.oth.cacheLabel': 'Local Trajectory Cache',
-  'settings.oth.rebuildBtn': 'Rebuild Trajectory Cache',
+  'settings.oth.modelFormat': 'Model Name',
+  'settings.oth.modelShort': 'Short (e.g. 4-neon-high)',
+  'settings.oth.modelUpstream': 'Full (e.g. gemini-4-neon-high)',
+  'settings.oth.cacheLabel': 'Cache & Reset',
+  'settings.oth.rebuildBtn': 'Rebuild Cache',
   'settings.oth.rebuildingBtn': 'Rebuilding…',
-  'settings.oth.rebuildDone': 'Trajectory cache rebuilt',
+  'settings.oth.rebuildDone': 'Cache rebuilt',
   'settings.oth.rebuildFailed': 'Failed to rebuild cache',
-  'settings.oth.resetAllBtn': 'Reset All Defaults',
-  'settings.oth.resetConfirmBtn': 'Click Again to Confirm',
+  'settings.oth.resetAllBtn': 'Reset Defaults',
+  'settings.oth.resetConfirmBtn': 'Confirm Reset',
   'settings.oth.resettingBtn': 'Resetting…',
-  'settings.oth.resetAllDone': 'All preferences restored to defaults',
+  'settings.oth.resetAllDone': 'Defaults restored',
 
   // Structured Live Activity Actions
   'live.act.run_command': 'Run Command',
@@ -2927,6 +2935,10 @@ function setI18nLanguage(rawLang) {
   const language = normalizeI18nLanguage(rawLang);
   const locale = language === 'auto' ? detectHostSystemLocale() : language;
   const cur = i18nStore.getState();
+  const root = globalThis.document?.documentElement;
+  if (root && root.lang !== locale && (globalThis.window?.sidecar?.fetch || !readInjectedWindowBridge())) {
+    root.lang = locale;
+  }
   if (cur.language !== language || cur.locale !== locale) {
     i18nStore.setState({ language, locale });
   }
@@ -4300,7 +4312,7 @@ return { defineComponent };
 })();
 
 // --- src/core/formatters.js ---
-const { formatMetric, formatSpeedMetric, formatCachePct, formatPctNumber, getSpeedToneClass, getCacheToneClass, getStepCostToneClass, getTtftToneClass, formatTokens, formatTokensPrecise, formatDateSpanBadge, formatTrendSlotFullLabel, formatUsd, speedReasonText, formatAnomalyKindLabel, buildStepAnomalyDiagnostic, buildStepCompactionDiagnostic, formatTimingDetailSec, hasStepTimingData, buildStepTimingDiagnostic, sampleSummary, formatCompactDateTime, formatElapsedSec, normalizeOrchestratorIdDisplayMode, resolveModelDisplayInfo, mergeModelsByDisplayName, getAgentBadgeClass, formatAgentBadgeText, formatAgentLabel, formatConversationMeta, formatLiveActivityLabel, formatLiveActivityDetail, getCanonicalModelColorSeed, resolveDeterministicModelColor, buildDeterministicModelColorMap } = (() => {
+const { formatMetric, formatSpeedMetric, formatCachePct, formatPctNumber, getSpeedToneClass, getCacheToneClass, getStepCostToneClass, getTtftToneClass, formatTokens, formatTokensPrecise, formatDateSpanBadge, formatTrendSlotFullLabel, formatUsd, speedReasonText, formatAnomalyKindLabel, buildStepAnomalyDiagnostic, buildStepCompactionDiagnostic, formatTimingDetailSec, hasStepTimingData, buildStepTimingDiagnostic, sampleSummary, formatCompactDateTime, formatElapsedSec, normalizeOrchestratorIdDisplayMode, resolveModelDisplayInfo, isFullyUnpricedModel, mergeModelsByDisplayName, getAgentBadgeClass, formatAgentBadgeText, formatAgentLabel, formatConversationMeta, formatLiveActivityLabel, formatLiveActivityDetail, getCanonicalModelColorSeed, resolveDeterministicModelColor } = (() => {
 /**
  * @fileoverview Pure formatting utilities for speed metrics, token counts,
  * USD estimates, countdown timers, and custom datetime displays.
@@ -4693,18 +4705,6 @@ function formatElapsedSec(seconds) {
 }
 
 
-/**
- * 隐藏原始模型 ID 开头的 `gemini-`、`claude-`、`gpt-` 厂商前缀以节省单行表格空间（确保剥离后非空）。
- *
- * @param {string} rawText
- * @returns {string}
- */
-function stripVendorModelPrefix(rawText) {
-  return String(rawText || '')
-    .trim()
-    .replace(/^(?:gemini|claude|gpt)-(?=.+)/i, '');
-}
-
 function stripCompactionMarker(rawText) {
   return String(rawText || '')
     .replace(/(?:·(?:压缩|compact)|\[自动压缩\]|\[auto[- ]?compact\])\s*$/iu, '')
@@ -4805,6 +4805,33 @@ function extractDynamicOrchVariant(fields = []) {
 
 const GEMINI_SHORT_ALIAS_RE =
   /^(argon|carbon|neon|hydrogen|helix|flash|pro)-(\d+(?:\.\d+)?)(-[a-z0-9.-]+)?$/i;
+
+const THINKING_EFFORT_HAS_RE =
+  /(?:^|[-_\s(])(xhigh|extra[-_]?high|high|medium|low|xlow|extra[-_]?low|max|thinking)(?:$|[-_\s)])/i;
+
+const THINKING_EFFORT_SUFFIX_RE =
+  /(?:^|[-_\s(])(xhigh|extra[-_]?high|high|medium|low|xlow|extra[-_]?low|max|thinking)(?:\s*\))?$/i;
+
+function extractThinkingEffortSuffix(candidates) {
+  for (const raw of candidates) {
+    const clean = stripCompactionMarker(String(raw ?? '')).trim();
+    if (!clean) continue;
+    const match = clean.match(THINKING_EFFORT_SUFFIX_RE);
+    if (!match) continue;
+    const token = match[1].toLowerCase().replace(/_/g, '-');
+    if (token === 'extra-high') return 'xhigh';
+    if (token === 'extra-low') return 'xlow';
+    return token;
+  }
+  return '';
+}
+
+function appendThinkingEffortIfMissing(baseName, hintCandidates) {
+  const base = String(baseName ?? '').trim();
+  if (!base || THINKING_EFFORT_HAS_RE.test(base)) return base;
+  const effort = extractThinkingEffortSuffix(hintCandidates);
+  return effort ? `${base}-${effort}` : base;
+}
 
 /**
  * 将 Gemini 系列精简代号格式化为版本号前置（如 `neon-4-high` -> `4-neon-high`），符合 Gemini 命名习惯。
@@ -5013,12 +5040,13 @@ function resolveModelDisplayInfo(target, settings = {}, options = {}) {
         ? labelText || shortText
         : shortText || labelText) || fallback;
   const cleanRawBase = stripCompactionMarker(rawSelected) || fallback;
-  const baseText =
-    modelDisplayMode === 'upstream_compact'
-      ? stripVendorModelPrefix(cleanRawBase) || cleanRawBase
-      : modelDisplayMode === 'short' && !preferLabelInShort
-        ? formatGeminiShortAlias(cleanRawBase)
-        : cleanRawBase;
+  const rawDisplayBase =
+    modelDisplayMode === 'short' && !preferLabelInShort
+      ? formatGeminiShortAlias(cleanRawBase)
+      : cleanRawBase;
+  const baseText = showUpstream
+    ? appendThinkingEffortIfMissing(rawDisplayBase, [shortText, labelText, modelKeyText])
+    : rawDisplayBase;
   const text = `${baseText}${compactionSuffix}`;
   const fullUpstreamWithSuffix = `${cleanRawBase}${compactionSuffix}`;
   const standardTitle =
@@ -5035,6 +5063,11 @@ function resolveModelDisplayInfo(target, settings = {}, options = {}) {
     title: standardTitle,
     isOrchestratorSeries: false,
   };
+}
+
+function isFullyUnpricedModel(model) {
+  const calls = Number(model.calls || 0);
+  return calls > 0 && Number(model.unpricedCalls || 0) >= calls && !(model.costUsd > 0);
 }
 
 /**
@@ -5553,12 +5586,6 @@ function hashModelSeed32(str) {
   return h >>> 0;
 }
 
-function formatRingSlotHsl(slotIdx, shiftLight = 0) {
-  const [hue, sat, light] = PERCEPTUAL_MODEL_COLOR_RING[slotIdx % PERCEPTUAL_MODEL_COLOR_RING.length];
-  const clampedLight = Math.min(66, Math.max(34, light + shiftLight));
-  return `hsl(${hue} ${sat}% ${clampedLight}%)`;
-}
-
 /**
  * 基于模型标识通过 32 位雪崩哈希映射至 20 色感知均匀色环，确保跨电脑同模型同色且无需硬编码颜色表。
  *
@@ -5569,75 +5596,10 @@ function resolveDeterministicModelColor(seedOrModel) {
   const seed = getCanonicalModelColorSeed(seedOrModel);
   if (!seed) return 'var(--accent-primary)';
   const h = hashModelSeed32(seed);
-  return formatRingSlotHsl(h % PERCEPTUAL_MODEL_COLOR_RING.length);
+  const [hue, sat, light] = PERCEPTUAL_MODEL_COLOR_RING[h % PERCEPTUAL_MODEL_COLOR_RING.length];
+  return `hsl(${hue} ${sat}% ${light}%)`;
 }
-
-/**
- * 为一组模型构建确定性颜色映射表（双遍固有槽位保护）：
- * 1. 所有无槽位冲突的模型 100% 保持其纯哈希固有色，不受长尾模型增减影响；
- * 2. 仅当同屏两个模型恰好落入同一色环槽位时，按严格字典序以互质步长 `+7` 优先探查未被任何模型占用的空闲槽位。
- *
- * @param {Array<object|string>} [models=[]]
- * @returns {Map<string, string>} `canonicalSeed -> hsl(...)`
- */
-function buildDeterministicModelColorMap(models = []) {
-  const ringLen = PERCEPTUAL_MODEL_COLOR_RING.length;
-  const uniqueSeeds = Array.from(
-    new Set(
-      (Array.isArray(models) ? models : [])
-        .map((m) => getCanonicalModelColorSeed(m))
-        .filter(Boolean)
-    )
-  ).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-
-  const naturalSlotCounts = new Map();
-  for (const seed of uniqueSeeds) {
-    const nat = hashModelSeed32(seed) % ringLen;
-    naturalSlotCounts.set(nat, (naturalSlotCounts.get(nat) || 0) + 1);
-  }
-
-  const usedSlots = new Set();
-  const colorMap = new Map();
-
-  for (const seed of uniqueSeeds) {
-    const h = hashModelSeed32(seed);
-    const nat = h % ringLen;
-    if (!usedSlots.has(nat)) {
-      usedSlots.add(nat);
-      colorMap.set(seed, formatRingSlotHsl(nat));
-      continue;
-    }
-
-    let picked = -1;
-    for (let k = 1; k < ringLen; k++) {
-      const cand = (nat + k * 7) % ringLen;
-      if (!usedSlots.has(cand) && !naturalSlotCounts.has(cand)) {
-        picked = cand;
-        break;
-      }
-    }
-    if (picked < 0) {
-      for (let k = 1; k < ringLen; k++) {
-        const cand = (nat + k * 7) % ringLen;
-        if (!usedSlots.has(cand)) {
-          picked = cand;
-          break;
-        }
-      }
-    }
-
-    if (picked >= 0) {
-      usedSlots.add(picked);
-      colorMap.set(seed, formatRingSlotHsl(picked));
-    } else {
-      const shift = (h >>> 8) & 1 ? 9 : -8;
-      colorMap.set(seed, formatRingSlotHsl(nat, shift));
-    }
-  }
-
-  return colorMap;
-}
-return { formatMetric, formatSpeedMetric, formatCachePct, formatPctNumber, getSpeedToneClass, getCacheToneClass, getStepCostToneClass, getTtftToneClass, formatTokens, formatTokensPrecise, formatDateSpanBadge, formatTrendSlotFullLabel, formatUsd, speedReasonText, formatAnomalyKindLabel, buildStepAnomalyDiagnostic, buildStepCompactionDiagnostic, formatTimingDetailSec, hasStepTimingData, buildStepTimingDiagnostic, sampleSummary, formatCompactDateTime, formatElapsedSec, normalizeOrchestratorIdDisplayMode, resolveModelDisplayInfo, mergeModelsByDisplayName, getAgentBadgeClass, formatAgentBadgeText, formatAgentLabel, formatConversationMeta, formatLiveActivityLabel, formatLiveActivityDetail, getCanonicalModelColorSeed, resolveDeterministicModelColor, buildDeterministicModelColorMap };
+return { formatMetric, formatSpeedMetric, formatCachePct, formatPctNumber, getSpeedToneClass, getCacheToneClass, getStepCostToneClass, getTtftToneClass, formatTokens, formatTokensPrecise, formatDateSpanBadge, formatTrendSlotFullLabel, formatUsd, speedReasonText, formatAnomalyKindLabel, buildStepAnomalyDiagnostic, buildStepCompactionDiagnostic, formatTimingDetailSec, hasStepTimingData, buildStepTimingDiagnostic, sampleSummary, formatCompactDateTime, formatElapsedSec, normalizeOrchestratorIdDisplayMode, resolveModelDisplayInfo, isFullyUnpricedModel, mergeModelsByDisplayName, getAgentBadgeClass, formatAgentBadgeText, formatAgentLabel, formatConversationMeta, formatLiveActivityLabel, formatLiveActivityDetail, getCanonicalModelColorSeed, resolveDeterministicModelColor };
 })();
 
 // --- src/core/stepInspector.js ---
@@ -7289,7 +7251,7 @@ function buildConsumptionXlsx(
         totTok,
         computeCacheHitRatio(inTok, cacheTok, m.cacheHitPct),
         tps,
-        cost,
+        isFullyUnpricedModel(m) ? null : cost,
       ];
     });
     const directAccountTps =
@@ -7678,8 +7640,9 @@ function buildConsumptionMarkdownReport(
       '| --- | ---: | ---: | ---: | ---: | ---: |'
     );
     for (const m of models) {
+      const cost = isFullyUnpricedModel(m) ? '—' : formatUsd(m.costUsd || 0);
       lines.push(
-        `| ${escapeMdCell(m.displayText || m.label || m.shortName)} | ${Number(m.calls || 0)} | ${formatTokensPrecise(m.totalTokens || 0)} | ${formatPctNumber(m.cacheHitPct || 0, { withSymbol: true })} | ${m.avgTokPerSec != null ? formatSpeedMetric(m.avgTokPerSec, ' tok/s') : '—'} | ${formatUsd(m.costUsd || 0)} |`
+        `| ${escapeMdCell(m.displayText || m.label || m.shortName)} | ${Number(m.calls || 0)} | ${formatTokensPrecise(m.totalTokens || 0)} | ${formatPctNumber(m.cacheHitPct || 0, { withSymbol: true })} | ${m.avgTokPerSec != null ? formatSpeedMetric(m.avgTokPerSec, ' tok/s') : '—'} | ${cost} |`
       );
     }
   }
@@ -7878,7 +7841,7 @@ function isNonIdempotentPost(path, upperMethod, body) {
   const pathname = String(path || '').split('?')[0];
   if (NON_IDEMPOTENT_POST_PATHS.has(pathname)) return true;
   return Boolean(
-    pathname === '/api/settings' && body && typeof body === 'object' && body.__exportFileAction
+    pathname === '/api/settings' && (body?.__exportFileAction || body?.__bridgeAction === 'relaunch')
   );
 }
 
@@ -8227,26 +8190,21 @@ async function revealExportedFile(filePath) {
 
 async function requestLocalBackendExport(payload) {
   try {
-    const res = await callSidecarApi('/api/export-file', {
+    return await callSidecarApi('/api/export-file', {
       method: 'POST',
       body: payload,
       cdpTimeoutMs: 6000,
     });
-    return res;
   } catch (err) {
-    if (!isMissingExportRoute(err)) return null;
+    if (!isMissingExportRoute(err)) throw err;
   }
 
   // 兼容热更新后常驻父进程 main.mjs 尚未重注册 /api/export-file 的场景，回退经 POST /api/settings 穿透至最新 Worker
-  try {
-    return await callSidecarApi('/api/settings', {
-      method: 'POST',
-      body: { __exportFileAction: 'save', payload },
-      cdpTimeoutMs: 6000,
-    });
-  } catch {
-    return null;
-  }
+  return callSidecarApi('/api/settings', {
+    method: 'POST',
+    body: { __exportFileAction: 'save', payload },
+    cdpTimeoutMs: 6000,
+  });
 }
 
 function triggerBlobDownload(filename, content, mimeType) {
@@ -8271,16 +8229,30 @@ function triggerBlobDownload(filename, content, mimeType) {
 }
 
 /**
- * 共享多阶段导出与 Toast 反馈骨架（本机落盘 -> 宿主拦截保护 -> File System Access Picker -> Blob 下载）。
+ * 统一二进制文件导出入口（用于原生 `.xlsx` Excel 工作簿）。
+ *
+ * @param {string} filename
+ * @param {Uint8Array} bytes
+ * @param {string} [mimeType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']
+ * @returns {Promise<{ ok: boolean, mode: 'local' | 'picker' | 'browser' | 'cancelled' | 'failed', filePath?: string, fileName?: string }>}
  */
-async function runExportPipelineWithFeedback({
-  safeName,
-  mimeType,
-  backendPayload,
-  writablePayload,
-}) {
+async function exportBinaryFileWithFeedback(
+  filename,
+  bytes,
+  mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+) {
+  const safeName = String(filename || 'export.xlsx');
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
+    showUiToast({ message: t('export.failed'), tone: 'warn', durationMs: 3600 });
+    return { ok: false, mode: 'failed' };
+  }
   if (isHostEmbeddedWebview()) {
-    const localRes = await requestLocalBackendExport(backendPayload);
+    const localRes = await requestLocalBackendExport({
+      filename: safeName,
+      content: uint8ArrayToBase64(bytes),
+      encoding: 'base64',
+      mimeType,
+    }).catch((err) => ({ error: err?.message }));
     if (localRes && localRes.ok && localRes.filePath) {
       const savedPath = String(localRes.filePath);
       const savedName = String(localRes.fileName || safeName);
@@ -8300,7 +8272,7 @@ async function runExportPipelineWithFeedback({
     // 在 Antigravity Sidecar / 双栖 Electron 宿主内，<a download> 会被静默吞掉，绝不误报“已下载到浏览器”
     showUiToast({
       message: t('export.failed'),
-      detail: t('export.hostUnavailable'),
+      detail: localRes?.error || t('export.hostUnavailable'),
       tone: 'warn',
       durationMs: 5200,
     });
@@ -8314,7 +8286,7 @@ async function runExportPipelineWithFeedback({
         types: getPickerTypesForFilename(safeName, mimeType),
       });
       const writable = await handle.createWritable();
-      await writable.write(writablePayload);
+      await writable.write(bytes);
       await writable.close();
       const pickedName = handle.name || safeName;
       showUiToast({
@@ -8330,7 +8302,7 @@ async function runExportPipelineWithFeedback({
     }
   }
 
-  const ok = triggerBlobDownload(safeName, writablePayload, mimeType);
+  const ok = triggerBlobDownload(safeName, bytes, mimeType);
   if (ok) {
     showUiToast({
       message: t('export.savedBrowser', { file: safeName }),
@@ -8347,37 +8319,6 @@ async function runExportPipelineWithFeedback({
     durationMs: 3600,
   });
   return { ok: false, mode: 'failed' };
-}
-
-/**
- * 统一二进制文件导出入口（用于原生 `.xlsx` Excel 工作簿）。
- *
- * @param {string} filename
- * @param {Uint8Array} bytes
- * @param {string} [mimeType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']
- * @returns {Promise<{ ok: boolean, mode: 'local' | 'picker' | 'browser' | 'cancelled' | 'failed', filePath?: string, fileName?: string }>}
- */
-async function exportBinaryFileWithFeedback(
-  filename,
-  bytes,
-  mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-) {
-  const safeName = String(filename || 'export.xlsx');
-  if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
-    showUiToast({ message: t('export.failed'), tone: 'warn', durationMs: 3600 });
-    return { ok: false, mode: 'failed' };
-  }
-  return runExportPipelineWithFeedback({
-    safeName,
-    mimeType,
-    backendPayload: {
-      filename: safeName,
-      content: uint8ArrayToBase64(bytes),
-      encoding: 'base64',
-      mimeType,
-    },
-    writablePayload: bytes,
-  });
 }
 
 /**
@@ -8408,7 +8349,7 @@ return { revealExportedFile, exportBinaryFileWithFeedback, copyTextWithFeedback 
 })();
 
 // --- src/store/telemetryStore.js ---
-const { extractHostRouteCascadeId, telemetryStore, clearConsumptionRangeCache, clearConversationViewCache, DEFAULT_CLIENT_OVERVIEW_MODULES, DEFAULT_CLIENT_HOVER_MODULES, DEFAULT_CLIENT_STEP_TOKEN_COMBO_FORMAT, parseClientStepTokenComboSegments, normalizeClientStepTokenComboFormat, normalizeClientPopoverWidthMode, normalizeClientPopoverWidth, normalizeClientModelDisplayMode, normalizeClientTopbarSlots, normalizeClientContextAgentMode, normalizeClientCliStatusLineSlots, getDefaultCtxInspectorAgentId, resolveOverlayCtxInspectorAgentId, normalizeClientHoverModules, normalizeClientOverviewModules, normalizeClientOverviewMetrics, normalizeClientStepColumns, normalizeClientUpdateMode, normalizeClientOrchestratorIdMode, normalizeClientWindowMountMode, isEquivalentTelemetry, resetTelemetryForEndpointSwitch, fetchTelemetry, selectConversation, selectConsumptionTimeRange, prefetchConsumptionPresets, saveSettingsPatch, resetAllSettings, rebuildTrajectoryCache, triggerCloudSync, triggerBridgeHostRelaunch, triggerPluginUpdate, startAsyncTelemetryLoop, stopAsyncTelemetryLoop, resolveHostRouteMatch, resolveScopedConversation, isMacHostPlatform } = (() => {
+const { extractHostRouteCascadeId, telemetryStore, matchesConsumptionRange, clearConsumptionRangeCache, clearConversationViewCache, DEFAULT_CLIENT_OVERVIEW_MODULES, DEFAULT_CLIENT_HOVER_MODULES, DEFAULT_CLIENT_STEP_TOKEN_COMBO_FORMAT, parseClientStepTokenComboSegments, normalizeClientStepTokenComboFormat, normalizeClientPopoverWidthMode, normalizeClientPopoverWidth, normalizeClientModelDisplayMode, normalizeClientTopbarSlots, normalizeClientContextAgentMode, normalizeClientCliStatusLineSlots, getDefaultCtxInspectorAgentId, resolveOverlayCtxInspectorAgentId, normalizeClientHoverModules, normalizeClientOverviewModules, normalizeClientOverviewMetrics, normalizeClientStepColumns, normalizeClientUpdateMode, normalizeClientOrchestratorIdMode, normalizeClientWindowMountMode, isEquivalentTelemetry, resetTelemetryForEndpointSwitch, fetchTelemetry, selectConversation, selectConsumptionTimeRange, prefetchConsumptionPresets, saveSettingsPatch, resetAllSettings, rebuildTrajectoryCache, triggerCloudSync, triggerBridgeHostRelaunch, triggerPluginUpdate, startAsyncTelemetryLoop, stopAsyncTelemetryLoop, resolveHostRouteMatch, resolveScopedConversation, isMacHostPlatform } = (() => {
 /**
  * @fileoverview Reactive telemetry store with async non-overlapping poll scheduler
  * and granular slice updates.
@@ -8498,6 +8439,8 @@ const telemetryStore = createReactiveStore({
   customStartMs: Date.now() - 24 * 3600 * 1000,
   customEndMs: Date.now(),
   syncState: 'idle', // 'idle' | 'syncing' | 'synced' | 'error'
+  pollSuccessSeq: 0,
+  settingsResetSeq: 0,
   telemetry: null,
 });
 
@@ -8544,6 +8487,16 @@ function makeConsumptionRangeCacheKey(
     return `custom:${Number(customStartMs || 0)}:${Number(customEndMs || 0)}`;
   }
   return key;
+}
+
+function matchesConsumptionRange(selectedRange, range, customStartMs, customEndMs) {
+  if (selectedRange?.key !== range) return false;
+  if (range !== 'custom') return true;
+  const wantStart = Number(customStartMs || 0);
+  const wantEnd = Number(customEndMs || 0);
+  if (wantStart > 0 && Number(selectedRange.startMs || 0) !== wantStart) return false;
+  if (wantEnd > 0 && Number(selectedRange.endMs || 0) !== wantEnd) return false;
+  return true;
 }
 
 function clearConsumptionRangeCache() {
@@ -8832,6 +8785,22 @@ function sameSpeedRateBins(before, after) {
   return bins.length === Object.keys(after).length && bins.every((bin) => before[bin] === after[bin]);
 }
 
+function sameFloatingPanelState(a, b) {
+  const na = normalizeFloatingPanelState(a);
+  const nb = normalizeFloatingPanelState(b);
+  if (na === nb) return true;
+  if (!na || !nb) return false;
+  if (na.collapsed !== nb.collapsed || na.locked !== nb.locked) return false;
+  if (na.rect === nb.rect) return true;
+  if (!na.rect || !nb.rect) return false;
+  return (
+    na.rect.x === nb.rect.x &&
+    na.rect.y === nb.rect.y &&
+    na.rect.width === nb.rect.width &&
+    na.rect.height === nb.rect.height
+  );
+}
+
 function isEquivalentTelemetry(prev, next) {
   if (!prev || !next) return false;
   if (prev === next) return true;
@@ -8926,6 +8895,7 @@ function isEquivalentTelemetry(prev, next) {
   if (!sameArr(pSet?.overviewModules, nSet?.overviewModules)) return false;
   if (!sameArr(pSet?.overviewMetrics, nSet?.overviewMetrics)) return false;
   if (!sameArr(pSet?.stepTableColumns, nSet?.stepTableColumns)) return false;
+  if (!sameFloatingPanelState(pSet?.floatingPanelState, nSet?.floatingPanelState)) return false;
 
   // 2. 比对云端状态与桥接健康度
   const pWb = prev.windowBridge;
@@ -9560,6 +9530,12 @@ async function requestTelemetry(params, force) {
     }
     consecutivePollFailures = 0;
 
+    if (force) {
+      const remainingMs = 220 - (Date.now() - startMs);
+      if (remainingMs > 0) await new Promise((r) => setTimeout(r, remainingMs));
+      if (reqSeq !== latestRequestSeq) return payload;
+    }
+
     let resolvedPayload = reconcileIncomingTelemetrySettings(payload, reqSettingsRev);
     syncConsumptionCacheScope(resolvedPayload);
     recordConversationViewToCache(resolvedPayload);
@@ -9579,10 +9555,10 @@ async function requestTelemetry(params, force) {
           (reqStartMs === Number(latestSt.customStartMs || 0) &&
             reqEndMs === Number(latestSt.customEndMs || 0))));
 
-    // 常规 2 秒轮询在途期间若用户已通过前端缓存瞬切到其他时间段，保留用户当前选中的范围不回跳，
+    // 请求在途期间若用户已通过前端缓存瞬切到其他时间段，保留用户当前选中的范围不回跳，
     // 若后端 usageRevision 已推进则静默补发一次轻量范围校准。
     let needsSilentRangeRevalidate = false;
-    if (!force && !matchesCurrentRange && resolvedPayload?.consumption) {
+    if (!matchesCurrentRange && resolvedPayload?.consumption) {
       const activeKey = makeConsumptionRangeCacheKey(
         latestSt.selectedTimeRange,
         latestSt.customStartMs,
@@ -9595,7 +9571,8 @@ async function requestTelemetry(params, force) {
           needsSilentRangeRevalidate = true;
         }
       } else if (
-        latestSt.telemetry?.consumption?.selectedRange?.key === latestSt.selectedTimeRange
+        matchesConsumptionRange(latestSt.telemetry?.consumption?.selectedRange,
+          latestSt.selectedTimeRange, latestSt.customStartMs, latestSt.customEndMs)
       ) {
         resolvedPayload = {
           ...resolvedPayload,
@@ -9614,41 +9591,35 @@ async function requestTelemetry(params, force) {
       }
     }
 
+    const nextPollSuccessSeq = (latestSt.pollSuccessSeq || 0) + 1;
     if (force) {
-      const elapsed = Date.now() - startMs;
-      if (elapsed < 220) {
-        await new Promise((r) => setTimeout(r, 220 - elapsed));
-      }
-      if (reqSeq !== latestRequestSeq) {
-        return resolvedPayload;
-      }
-      const finalForcePayload = reconcileIncomingTelemetrySettings(payload, reqSettingsRev);
       if (feedbackTimer) clearTimeout(feedbackTimer);
       telemetryStore.setState({
-        telemetry: finalForcePayload,
+        telemetry: resolvedPayload,
         syncState: 'synced',
+        pollSuccessSeq: nextPollSuccessSeq,
       });
       feedbackTimer = setTimeout(() => {
         feedbackTimer = null;
         telemetryStore.setState({ syncState: 'idle' });
       }, 1100);
-      return finalForcePayload;
     } else {
       const isSame = isEquivalentTelemetry(latestSt.telemetry, resolvedPayload);
       const nextTelemetry = isSame ? latestSt.telemetry : resolvedPayload;
       telemetryStore.setState({
         telemetry: nextTelemetry,
         syncState: latestSt.syncState === 'synced' ? 'synced' : 'idle',
+        pollSuccessSeq: nextPollSuccessSeq,
       });
-      if (needsSilentRangeRevalidate) {
-        void fetchConsumptionRangeSlice({
-          range: latestSt.selectedTimeRange,
-          customStartMs: latestSt.customStartMs,
-          customEndMs: latestSt.customEndMs,
-        });
-      }
-      return resolvedPayload;
     }
+    if (needsSilentRangeRevalidate) {
+      void fetchConsumptionRangeSlice({
+        range: latestSt.selectedTimeRange,
+        customStartMs: latestSt.customStartMs,
+        customEndMs: latestSt.customEndMs,
+      });
+    }
+    return resolvedPayload;
   } catch (err) {
     if (err?.name === 'AbortError' || reqSeq !== latestRequestSeq) return null;
     consecutivePollFailures += 1;
@@ -10104,6 +10075,9 @@ async function saveSettingsPatch(patch) {
   if (Object.prototype.hasOwnProperty.call(safePatch, 'popoverWidth')) {
     safePatch.popoverWidth = normalizeClientPopoverWidth(safePatch.popoverWidth);
   }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'floatingPanelState')) {
+    safePatch.floatingPanelState = normalizeFloatingPanelState(safePatch.floatingPanelState);
+  }
   if (Object.prototype.hasOwnProperty.call(safePatch, 'orchestratorIdMode')) {
     safePatch.orchestratorIdMode = normalizeClientOrchestratorIdMode(safePatch.orchestratorIdMode);
   }
@@ -10234,7 +10208,9 @@ async function resetAllSettings() {
       }
     }
   }
-  const prevTelemetry = telemetryStore.getState().telemetry;
+  const prevState = telemetryStore.getState();
+  const prevTelemetry = prevState.telemetry;
+  const nextSettingsResetSeq = (prevState.settingsResetSeq || 0) + 1;
   if (serverSettings && prevTelemetry) {
     const mergedSettings = { ...serverSettings };
     for (const [k, entry] of pendingSettingsMutations.entries()) {
@@ -10245,7 +10221,10 @@ async function resetAllSettings() {
         ...prevTelemetry,
         settings: mergedSettings,
       },
+      settingsResetSeq: nextSettingsResetSeq,
     });
+  } else {
+    telemetryStore.setState({ settingsResetSeq: nextSettingsResetSeq });
   }
   inFlightTelemetryPoll = null;
   clearConsumptionRangeCache();
@@ -10273,7 +10252,11 @@ async function triggerCloudSync() {
 async function triggerBridgeHostRelaunch() {
   try {
     return await callSidecarApi('/api/bridge/relaunch', { method: 'POST', body: {} });
-  } catch {
+  } catch (err) {
+    const missingRoute = err?.httpStatus != null
+      ? err.httpStatus === 404
+      : /^(?:(?:HTTP )?404(?: Not Found)?|Not Found)$/i.test(err?.message);
+    if (!missingRoute) throw err;
     // 兼容热更新后常驻父进程 main.mjs 尚未重注册新路由的场景，平滑回退至既有 POST /api/settings 通道转发至最新 Worker
     return callSidecarApi('/api/settings', {
       method: 'POST',
@@ -10331,6 +10314,7 @@ function startAsyncTelemetryLoop(intervalMs = 2000) {
 function stopAsyncTelemetryLoop() {
   loopActive = false;
   loopTickFn = null;
+  latestRequestSeq += 1;
   if (pollTimer) {
     clearTimeout(pollTimer);
     pollTimer = null;
@@ -10539,7 +10523,7 @@ function isMacHostPlatform(telemetry) {
   }
   return false;
 }
-return { extractHostRouteCascadeId, telemetryStore, clearConsumptionRangeCache, clearConversationViewCache, DEFAULT_CLIENT_OVERVIEW_MODULES, DEFAULT_CLIENT_HOVER_MODULES, DEFAULT_CLIENT_STEP_TOKEN_COMBO_FORMAT, parseClientStepTokenComboSegments, normalizeClientStepTokenComboFormat, normalizeClientPopoverWidthMode, normalizeClientPopoverWidth, normalizeClientModelDisplayMode, normalizeClientTopbarSlots, normalizeClientContextAgentMode, normalizeClientCliStatusLineSlots, getDefaultCtxInspectorAgentId, resolveOverlayCtxInspectorAgentId, normalizeClientHoverModules, normalizeClientOverviewModules, normalizeClientOverviewMetrics, normalizeClientStepColumns, normalizeClientUpdateMode, normalizeClientOrchestratorIdMode, normalizeClientWindowMountMode, isEquivalentTelemetry, resetTelemetryForEndpointSwitch, fetchTelemetry, selectConversation, selectConsumptionTimeRange, prefetchConsumptionPresets, saveSettingsPatch, resetAllSettings, rebuildTrajectoryCache, triggerCloudSync, triggerBridgeHostRelaunch, triggerPluginUpdate, startAsyncTelemetryLoop, stopAsyncTelemetryLoop, resolveHostRouteMatch, resolveScopedConversation, isMacHostPlatform };
+return { extractHostRouteCascadeId, telemetryStore, matchesConsumptionRange, clearConsumptionRangeCache, clearConversationViewCache, DEFAULT_CLIENT_OVERVIEW_MODULES, DEFAULT_CLIENT_HOVER_MODULES, DEFAULT_CLIENT_STEP_TOKEN_COMBO_FORMAT, parseClientStepTokenComboSegments, normalizeClientStepTokenComboFormat, normalizeClientPopoverWidthMode, normalizeClientPopoverWidth, normalizeClientModelDisplayMode, normalizeClientTopbarSlots, normalizeClientContextAgentMode, normalizeClientCliStatusLineSlots, getDefaultCtxInspectorAgentId, resolveOverlayCtxInspectorAgentId, normalizeClientHoverModules, normalizeClientOverviewModules, normalizeClientOverviewMetrics, normalizeClientStepColumns, normalizeClientUpdateMode, normalizeClientOrchestratorIdMode, normalizeClientWindowMountMode, isEquivalentTelemetry, resetTelemetryForEndpointSwitch, fetchTelemetry, selectConversation, selectConsumptionTimeRange, prefetchConsumptionPresets, saveSettingsPatch, resetAllSettings, rebuildTrajectoryCache, triggerCloudSync, triggerBridgeHostRelaunch, triggerPluginUpdate, startAsyncTelemetryLoop, stopAsyncTelemetryLoop, resolveHostRouteMatch, resolveScopedConversation, isMacHostPlatform };
 })();
 
 // --- src/components/ui/TopLongPillNav.js ---
@@ -10560,7 +10544,6 @@ const TopLongPillNav = defineComponent({
       {
         className: 'long-pill-nav',
         role: 'tablist',
-        'aria-label': t('nav.mainAria'),
       },
       [glider]
     );
@@ -10576,7 +10559,7 @@ const TopLongPillNav = defineComponent({
 
     function syncTabs() {
       const { items = [], modelValue } = getProps();
-      patchAttr(navEl, 'aria-label', t('nav.mainAria'));
+      patchAttr(navEl, 'aria-label', t('nav.ariaLabel'));
       patchStyleVar(navEl, '--pill-count', Math.max(1, items.length));
 
       const validValues = new Set(items.map((it) => it.value));
@@ -13567,10 +13550,7 @@ function mergeSlotIntoHeatmapAcc(acc, slot) {
 function finalizeHeatmapBucket(acc, customTitle, shortLabel, buildSegmentsFn) {
   const hasStart = Number.isFinite(acc.minStartMs) && acc.minStartMs < Infinity && acc.minStartMs > 0;
   const startMs = hasStart ? acc.minStartMs : 0;
-  const endMs =
-    hasStart && acc.maxEndMs > startMs
-      ? Math.max(startMs + 60_000, acc.maxEndMs - 1)
-      : 0;
+  const endMs = hasStart && acc.maxEndMs > startMs ? acc.maxEndMs : 0;
   let modelSegments = [];
   if (typeof buildSegmentsFn === 'function' && acc.modelMap.size > 0) {
     const mergedList = Array.from(acc.modelMap.values(), (m) => ({ ...m })).sort(
@@ -16975,20 +16955,6 @@ const ContextWindowWidget = defineComponent({
       const curLocale = getEffectiveLocale();
       patchText(titleTextEl, t('module.context'));
 
-      if (!data) {
-        if (curLocale !== lastLocale) {
-          lastLocale = curLocale;
-          syncLegendVisibility();
-          for (const entry of ctxChannels) {
-            patchText(entry.labelEl, entry.ch.label);
-            if (interactiveInspector) {
-              patchAttr(entry.itemEl, 'title', entry.ch.title);
-            }
-          }
-        }
-        return;
-      }
-
       let availRowWidth = CTX_DEFAULT_BAR_WIDTH_PX;
       if (interactiveInspector) {
         const measuredWidth =
@@ -16998,13 +16964,15 @@ const ContextWindowWidget = defineComponent({
         }
         availRowWidth = cachedBarWidth > 160 ? cachedBarWidth : CTX_DEFAULT_BAR_WIDTH_PX;
 
-        const currentCascadeId = data.activeConversation?.cascadeId || '';
-        if (currentCascadeId && currentCascadeId !== lastCascadeId) {
+        const currentCascadeId = data?.activeConversation?.cascadeId || '';
+        if (currentCascadeId !== lastCascadeId) {
           if (lastCascadeId) {
             clearCtxExpandAnim();
             ctxPillsExpanded = false;
             ctxLegendExpanded = false;
             syncLegendVisibility();
+            ctxSegmentBar.refs.setHoveredKey('');
+            syncHoverReadout(null);
           }
           lastCascadeId = currentCascadeId;
         }
@@ -17019,7 +16987,7 @@ const ContextWindowWidget = defineComponent({
         ctxAgent,
       } = resolveScopedConversation(data, 'all', getCtxAgentId());
 
-      const active = scopedConv || data.activeConversation || {};
+      const active = scopedConv || data?.activeConversation || {};
       const ctx = ctxAgent?.context || active.context || {};
 
       patchAttr(ctxAgentBadge, 'hidden', !(hasSubagents && ctxAgent));
@@ -17035,6 +17003,7 @@ const ContextWindowWidget = defineComponent({
 
       if (interactiveInspector) {
         patchAttr(ctxInspectorBar, 'hidden', !hasSubagents);
+        if (!data) patchKeyedList(ctxPillGroup, []);
         if (!hasSubagents && isCollapsingCtxPills) {
           clearCtxExpandAnim();
         }
@@ -17268,8 +17237,8 @@ const ContextWindowWidget = defineComponent({
         'class',
         ctxToneCls ? `ctx-summary-pct text-mono ${ctxToneCls}` : 'ctx-summary-pct text-mono'
       );
-      patchText(ctxPctEl, `${usedPct}%`);
-      patchText(ctxRatioEl, `(${formatTokens(totalTokens)} / ${formatTokens(limitTokens)})`);
+      patchText(ctxPctEl, data ? `${usedPct}%` : '—');
+      patchText(ctxRatioEl, data ? `(${formatTokens(totalTokens)} / ${formatTokens(limitTokens)})` : '');
       const isRunning = Boolean(aggregated?.isRunning || active.isRunning);
       ctxSegmentBar.setProps({
         context: { ...ctx, limitTokens, usedPct },
@@ -17712,12 +17681,6 @@ const LiveActivityWidget = defineComponent({
 
     function update({ data = null, items = null, hostRouteConversationId = '' } = {}) {
       latestUpdateArgs = { data, items, hostRouteConversationId };
-      if (!data && !Array.isArray(items)) {
-        patchAttr(liveActivityBar, 'hidden', true);
-        stopLiveTicker();
-        return;
-      }
-
       let rawRunningList = Array.isArray(items) ? items : null;
       if (!rawRunningList) {
         const { agents, aggregated } = resolveScopedConversation(
@@ -18603,7 +18566,6 @@ const STEP_COLUMN_REGISTRY = Object.freeze({
   step: {
     key: 'step',
     thLabel: () => t('stepCol.step.th'),
-    optLabel: () => t('stepCol.step.opt'),
     sigPart: (st) => `${st.stepIndex}`,
     sortValue: (st) => finiteSortNum(st?.stepIndex),
     createCell: () => {
@@ -18619,7 +18581,6 @@ const STEP_COLUMN_REGISTRY = Object.freeze({
   time: {
     key: 'time',
     thLabel: () => t('stepCol.time.th'),
-    optLabel: () => t('stepCol.time.opt'),
     sigPart: (st) => `${resolveStepTimestampMs(st)}:${st?.stepIndex ?? ''}`,
     sortValue: (st) => finiteSortNum(resolveStepTimestampMs(st), { allowZero: false }),
     createCell: () => {
@@ -18639,7 +18600,6 @@ const STEP_COLUMN_REGISTRY = Object.freeze({
   model: {
     key: 'model',
     thLabel: () => t('stepCol.model.th'),
-    optLabel: () => t('stepCol.model.opt'),
     defaultSortDir: 'asc',
     sigPart: (st, ctx) => {
       const disp = resolveModelDisplayInfo(st, ctx.displaySettings, { fallback: '—' });
@@ -18665,7 +18625,6 @@ const STEP_COLUMN_REGISTRY = Object.freeze({
   tps: {
     key: 'tps',
     thLabel: () => t('stepCol.tps.th'),
-    optLabel: () => t('stepCol.tps.opt'),
     sigPart: (st, ctx) =>
       `${st.tokPerSec}:${st.selectedSpeedReason || ''}:${ctx?.showStepSpeedColor === true ? 1 : 0}`,
     sortValue: (st) => finiteSortNum(st?.tokPerSec, { allowZero: false }),
@@ -18696,7 +18655,6 @@ const STEP_COLUMN_REGISTRY = Object.freeze({
   ttft: {
     key: 'ttft',
     thLabel: () => t('stepCol.ttft.th'),
-    optLabel: () => t('stepCol.ttft.opt'),
     sigPart: (st) =>
       `${st.ttftSec ?? ''}:${st.totalDurationSec ?? ''}:${st.nativeStreamSec ?? ''}:${st.thinkingDurationSec ?? ''}:${st.hasToolCalls ? 1 : 0}`,
     sortValue: (st) => finiteSortNum(st?.ttftSec),
@@ -18715,7 +18673,6 @@ const STEP_COLUMN_REGISTRY = Object.freeze({
   duration: {
     key: 'duration',
     thLabel: () => t('stepCol.duration.th'),
-    optLabel: () => t('stepCol.duration.opt'),
     sigPart: (st) =>
       `${st.totalDurationSec ?? st.streamDurationSec ?? ''}:${st.ttftSec ?? ''}:${st.nativeStreamSec ?? ''}:${st.thinkingDurationSec ?? ''}:${st.hasToolCalls ? 1 : 0}`,
     sortValue: (st) => finiteSortNum(st?.totalDurationSec ?? st?.streamDurationSec),
@@ -18733,7 +18690,6 @@ const STEP_COLUMN_REGISTRY = Object.freeze({
   tokens_combo: {
     key: 'tokens_combo',
     thLabel: () => t('stepCol.tokens_combo.th'),
-    optLabel: () => t('stepCol.tokens_combo.opt'),
     sigPart: (st) =>
       `${st.contextTokens}:${st.outputTokens}:${st.thinkingTokens}:${st.responseTokens}`,
     sortValue: (st) => resolveStepTokenParts(st).ctxTok,
@@ -18763,7 +18719,6 @@ const STEP_COLUMN_REGISTRY = Object.freeze({
   tokens_io_cache: {
     key: 'tokens_io_cache',
     thLabel: () => t('stepCol.tokens_io_cache.th'),
-    optLabel: () => t('stepCol.tokens_io_cache.opt'),
     sigPart: (st) =>
       `${st.inputTokens || 0}:${st.outputTokens || 0}:${st.cacheReadTokens || 0}:${st.inCostUsd ?? ''}:${st.outCostUsd ?? ''}:${st.cacheCostUsd ?? ''}`,
     sortValue: (st) => resolveStepTokenParts(st).totalTok,
@@ -18793,10 +18748,6 @@ const STEP_COLUMN_REGISTRY = Object.freeze({
   tokens_custom: {
     key: 'tokens_custom',
     thLabel: (ctx) => formatCustomTokenComboHeader(ctx?.stepTokenComboFormat),
-    optLabel: (ctx) =>
-      t('stepCol.tokens_custom.opt', {
-        fmt: formatCustomTokenComboHeader(ctx?.stepTokenComboFormat),
-      }),
     sigPart: (st, ctx) =>
       `${normalizeClientStepTokenComboFormat(ctx?.stepTokenComboFormat)}:${st.contextTokens || 0}:${st.inputTokens || 0}:${st.cacheReadTokens || 0}:${st.outputTokens || 0}:${st.thinkingTokens || 0}:${st.responseTokens ?? ''}:${st.costUsd ?? ''}`,
     sortValue: (st, ctx) => {
@@ -18836,7 +18787,6 @@ const STEP_COLUMN_REGISTRY = Object.freeze({
   input_tokens: {
     key: 'input_tokens',
     thLabel: () => t('stepCol.input_tokens.th'),
-    optLabel: () => t('stepCol.input_tokens.opt'),
     sigPart: (st) => `${st.inputTokens || 0}`,
     sortValue: (st) => finiteSortNum(st?.inputTokens ?? 0),
     createCell: () => {
@@ -18852,7 +18802,6 @@ const STEP_COLUMN_REGISTRY = Object.freeze({
   cache_tokens: {
     key: 'cache_tokens',
     thLabel: () => t('stepCol.cache_tokens.th'),
-    optLabel: () => t('stepCol.cache_tokens.opt'),
     sigPart: (st) => `${st.cacheReadTokens || 0}`,
     sortValue: (st) => finiteSortNum(st?.cacheReadTokens ?? 0),
     createCell: () => {
@@ -18868,7 +18817,6 @@ const STEP_COLUMN_REGISTRY = Object.freeze({
   output_tokens: {
     key: 'output_tokens',
     thLabel: () => t('stepCol.output_tokens.th'),
-    optLabel: () => t('stepCol.output_tokens.opt'),
     sigPart: (st) => `${st.outputTokens || 0}`,
     sortValue: (st) => finiteSortNum(st?.outputTokens ?? 0),
     createCell: () => {
@@ -18884,7 +18832,6 @@ const STEP_COLUMN_REGISTRY = Object.freeze({
   cache: {
     key: 'cache',
     thLabel: () => t('stepCol.cache.th'),
-    optLabel: () => t('stepCol.cache.opt'),
     sigPart: (st) =>
       `${st.cacheHitPct ?? 0}:${(st.inputTokens || 0) + (st.cacheReadTokens || 0) > 0 ? 1 : 0}`,
     sortValue: (st) => {
@@ -18913,7 +18860,6 @@ const STEP_COLUMN_REGISTRY = Object.freeze({
   cost: {
     key: 'cost',
     thLabel: () => t('stepCol.cost.th'),
-    optLabel: () => t('stepCol.cost.opt'),
     sigPart: (st) => `${st.costUsd}`,
     sortValue: (st) => finiteSortNum(st?.costUsd),
     createCell: () => {
@@ -19193,15 +19139,17 @@ function buildCapsuleSlotContext(
   const conversationKey = convId ? `${convId}::${scopeId}` : '';
   const stepCount = Math.max(0, Number(capActive.stepCount ?? activeConv.stepCount ?? 0));
 
-  const rawTtft =
-    scopedConv?.latestTtftSec ?? aggregated?.latestTtftSec ?? activeConv.latestTtftSec ?? null;
+  // The all-agents scope resolves to the aggregate object. Individual agents own their readings.
+  let fallbackConv = null;
+  if (!scopedConv || scopedConv === aggregated) fallbackConv = activeConv;
+  else if (scopedConv === activeConv) fallbackConv = aggregated;
+  const rawTtft = capActive.latestTtftSec ?? fallbackConv?.latestTtftSec;
   const fallbackTtft = isValidTtftSec(rawTtft)
     ? Number(rawTtft)
-    : scopedConv?.lastKnownTtftSec ??
-      findFallbackRecentStepTtft(scopedConv?.recentSteps) ??
-      aggregated?.lastKnownTtftSec ??
-      activeConv.lastKnownTtftSec ??
-      findFallbackRecentStepTtft(activeConv.recentSteps);
+    : capActive.lastKnownTtftSec ??
+      findFallbackRecentStepTtft(capActive.recentSteps) ??
+      fallbackConv?.lastKnownTtftSec ??
+      findFallbackRecentStepTtft(fallbackConv?.recentSteps);
   const resolvedTtft = isValidTtftSec(fallbackTtft) ? Number(fallbackTtft) : null;
 
   const { latestTokPerSec, lastKnownTokPerSec } = capActive;
@@ -19227,15 +19175,10 @@ function buildCapsuleSlotContext(
     isRunning,
     tps: hasLatestTps ? latestTokPerSec : tpsIsCarried ? lastKnownTokPerSec : null,
     tpsIsCarried,
-    avgTps: scopedConv?.avgTokPerSec ?? aggregated?.avgTokPerSec ?? activeConv.avgTokPerSec ?? null,
+    avgTps: capActive.avgTokPerSec ?? fallbackConv?.avgTokPerSec ?? null,
     ttft: resolvedTtft,
-    stepCost:
-      scopedConv?.latestStepCostUsd ??
-      aggregated?.latestStepCostUsd ??
-      activeConv.latestStepCostUsd ??
-      null,
-    sessionCost:
-      scopedConv?.sessionCostUsd ?? aggregated?.sessionCostUsd ?? activeConv.sessionCostUsd ?? null,
+    stepCost: capActive.latestStepCostUsd ?? fallbackConv?.latestStepCostUsd ?? null,
+    sessionCost: capActive.sessionCostUsd ?? fallbackConv?.sessionCostUsd ?? null,
     cacheHitPct:
       Number(capActive.stepCount || 0) > 0
         ? capActive.latestCacheHitPct ?? capActive.sessionCacheHitPct ?? null
@@ -19361,7 +19304,13 @@ function createCapsuleSlotNode(slotIndex, initialMetric) {
 /**
  * Patch 5 pre-allocated capsule slots and 4 separators in-place via `metricRegistry`.
  */
-function syncCapsuleSlotNodes(capsuleSlots, capsuleSeps, slotKeys, slotCtx) {
+function syncCapsuleSlotNodes(
+  capsuleSlots,
+  capsuleSeps,
+  slotKeys,
+  slotCtx,
+  { odometer = undefined } = {}
+) {
   let visRank = 0;
   const visRanks = [0, 0, 0, 0, 0];
   for (let i = 0; i < capsuleSlots.length; i += 1) {
@@ -19413,7 +19362,10 @@ function syncCapsuleSlotNodes(capsuleSlots, capsuleSeps, slotKeys, slotCtx) {
     patchAttr(slot.el, 'class', fullSegClass);
     const fullTextClass = `${pres.textClass}${toneCls ? ` ${toneCls}` : ''}`;
     patchAttr(slot.textSpan, 'class', fullTextClass);
-    patchCapsuleOdometerText(slot.textSpan, pres.text, { resetKey: pres.metric });
+    patchCapsuleOdometerText(slot.textSpan, pres.text, {
+      resetKey: pres.metric,
+      modernUi: odometer === false ? false : undefined,
+    });
 
     if (pres.showRing) {
       slot.ringFill.setAttribute('stroke-dashoffset', String(pres.dashOffset));
@@ -19901,6 +19853,13 @@ const StepTableWidget = defineComponent({
             'is-right': RIGHT_ALIGNED_STEP_COLS.has(colKey),
           });
           patchAttr(refs.th, 'data-col', colKey);
+          patchAttr(refs.th, 'tabindex', sortable ? '0' : null);
+          refs.th.onkeydown = sortable ? (event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              refs.th.onclick();
+            }
+          } : null;
           patchAttr(
             refs.th,
             'aria-sort',
@@ -21972,9 +21931,14 @@ const BridgeStatusNotice = defineComponent({
         type: 'button',
         className: 'btn-ghost-sm settings-bridge-copy-btn',
         onClick: async () => {
-          await copyPlainTextToClipboard(LAUNCH_FLAG_TEXT);
+          const ok = await copyPlainTextToClipboard(LAUNCH_FLAG_TEXT);
           if (destroyed) return;
-          copyFeedback.trigger(true);
+          if (ok) {
+            copyFeedback.trigger(true);
+          } else {
+            copyFeedback.clear();
+            showUiToast({ message: t('export.copyFailed'), tone: 'warn' });
+          }
         },
       },
       [copyBtnIconEl, copyBtnTextEl]
@@ -22781,7 +22745,6 @@ const StepsDetailView = defineComponent({
     let lastSyncedUiScope = uiStore.getState().selectedAgentScope || 'all';
     let selectedTableModels = ['__all__'];
     let currentTableSteps = [];
-    let currentAllConvSteps = [];
     let currentDisplaySettings = {};
     let sortKey = '';
     let sortDir = '';
@@ -22940,11 +22903,11 @@ const StepsDetailView = defineComponent({
       stepsModelSelect.el,
     ]);
 
-    // --- 三态视图切换（列表 / 点阵 / 曲线）与步骤趋势图 ---
+    // --- 三态视图切换（列表 / 曲线 / 点阵）与步骤趋势图 ---
     const VIEW_MODE_DEFS = [
       { value: 'table', icon: 'list', i18nKey: 'steps.modeTable' },
-      { value: 'dots', icon: 'dot-matrix', i18nKey: 'steps.modeDots' },
       { value: 'curve', icon: 'trend-curve', i18nKey: 'steps.modeCurve' },
+      { value: 'dots', icon: 'dot-matrix', i18nKey: 'steps.modeDots' },
     ];
     let currentViewMode = uiStore.getState().stepsViewMode || 'table';
     const viewModeThumbEl = h('span', { className: 'steps-view-mode-thumb', 'aria-hidden': 'true' });
@@ -23243,9 +23206,8 @@ const StepsDetailView = defineComponent({
         selectedTableModels,
         availableModelKeys
       );
-      const showStepsModelFilter = hasMultipleModels;
-      patchAttr(stepsModelSelect.el, 'hidden', !showStepsModelFilter);
-      patchAttr(headerFiltersEl, 'hidden', !hasSubagents && !showStepsModelFilter);
+      patchAttr(stepsModelSelect.el, 'hidden', !hasMultipleModels);
+      patchAttr(headerFiltersEl, 'hidden', !hasSubagents && !hasMultipleModels);
       if (hasMultipleModels) {
         stepsModelSelect.setProps({
           modelValue: selectedTableModels,
@@ -23253,7 +23215,6 @@ const StepsDetailView = defineComponent({
           placeholder: t('steps.allModels'),
           multiUnit: t('steps.unitModel'),
         });
-        if (!showStepsModelFilter) stepsModelSelect.close();
       } else {
         stepsModelSelect.close();
       }
@@ -23292,7 +23253,6 @@ const StepsDetailView = defineComponent({
         ? aggregated?.recentSteps || []
         : slice.recentSteps || [];
       currentTableSteps = tableSteps;
-      currentAllConvSteps = allConversationSteps;
       currentDisplaySettings = displaySettings;
       const shouldAnimateNewRows = Boolean(allowNewRowFade && slice.experimentalModernUi);
       const colKeys = resolveStepDisplayColumns(slice.stepTableColumns, isEmbedded);
@@ -23512,8 +23472,7 @@ const LiveOverviewView = defineComponent({
     let isDirty = false;
 
     function renderData(data) {
-      if (!data) return;
-      const moduleKeys = resolveOverviewModules(data.settings?.overviewModules);
+      const moduleKeys = data ? resolveOverviewModules(data.settings?.overviewModules) : widgetHost.getActiveKeys();
       widgetHost.update({ moduleKeys, data });
       viewScrollbar.refresh();
     }
@@ -23522,7 +23481,7 @@ const LiveOverviewView = defineComponent({
       (st) => ({ telemetry: st.telemetry }),
       ({ telemetry: data }) => {
         latestData = data;
-        if (getVisibleMonitorView() !== 'overview') {
+        if (data && getVisibleMonitorView() !== 'overview') {
           const stillRunning =
             (Array.isArray(data?.runningConversations) && data.runningConversations.length > 0) ||
             Boolean(
@@ -23556,10 +23515,10 @@ const LiveOverviewView = defineComponent({
           if (scopeChanged) isDirty = true;
           return;
         }
-        if ((isDirty || scopeChanged) && latestData) {
+        if (isDirty || scopeChanged) {
           isDirty = false;
           renderData(latestData);
-        } else {
+        } else if (latestData) {
           widgetHost.resumeTickers();
         }
       }
@@ -23568,24 +23527,10 @@ const LiveOverviewView = defineComponent({
     const unsubI18n = i18nStore.subscribe(
       (st) => st.locale,
       () => {
-        if (getVisibleMonitorView() !== 'overview') {
+        if (latestData && getVisibleMonitorView() !== 'overview') {
           isDirty = true;
-          // Refresh initial skeleton labels even before telemetry arrives
-          if (!latestData) {
-            widgetHost.update({
-              moduleKeys: resolveOverviewModules(DEFAULT_CLIENT_OVERVIEW_MODULES),
-              data: null,
-            });
-          }
-          return;
-        }
-        if (latestData) {
-          renderData(latestData);
         } else {
-          widgetHost.update({
-            moduleKeys: resolveOverviewModules(DEFAULT_CLIENT_OVERVIEW_MODULES),
-            data: null,
-          });
+          renderData(latestData);
         }
       }
     );
@@ -23687,10 +23632,8 @@ function readConsumptionModelSortValue(m, sortKey, totalTokens) {
     case 'tokens':
       return Number.isFinite(Number(m.totalTokens)) ? Number(m.totalTokens) : 0;
     case 'cost': {
-      const calls = Number(m.calls || 0);
       const cVal = Number(m.costUsd || 0);
-      const isUnpriced = calls > 0 && Number(m.unpricedCalls || 0) >= calls && !(cVal > 0);
-      return isUnpriced || !Number.isFinite(cVal) ? null : cVal;
+      return isFullyUnpricedModel(m) || !Number.isFinite(cVal) ? null : cVal;
     }
     case 'cache':
       return m.cacheHitPct != null && Number.isFinite(Number(m.cacheHitPct))
@@ -23869,6 +23812,12 @@ const ConsumptionView = defineComponent({
     const heroAvgSpeedEl = h('strong', { className: 'cons-hero-speed text-mono', text: '--' });
 
     const overviewSegBar = createFourSegmentBar();
+    function getExportTelemetry() {
+      const { telemetry, selectedTimeRange, customStartMs, customEndMs } = telemetryStore.getState();
+      return matchesConsumptionRange(
+        telemetry?.consumption?.selectedRange, selectedTimeRange, customStartMs, customEndMs
+      ) ? telemetry : null;
+    }
     const consExportMenu = ActionMenu({
       ariaLabel: t('cons.exportMenuAria'),
       className: 'cons-export-menu',
@@ -23879,20 +23828,13 @@ const ConsumptionView = defineComponent({
           label: t('cons.exportXlsx'),
           title: t('cons.exportXlsxTip'),
           onSelect: () => {
-            const cons = latestSlice?.consumption;
-            if (!cons) return;
-            const displaySettings = {
-              modelDisplayMode: latestSlice?.modelDisplayMode,
-              showUpstreamModel: latestSlice?.showUpstreamModel,
-              orchestratorIdMode: latestSlice?.orchestratorIdMode,
-            };
-            const bytes = buildConsumptionXlsx(cons, latestSlice?.modelBreakdown || [], {
-              displaySettings,
+            const telemetry = getExportTelemetry();
+            if (!telemetry) return;
+            const { consumption, modelBreakdown, settings } = telemetry;
+            const bytes = buildConsumptionXlsx(consumption, modelBreakdown || [], {
+              displaySettings: settings,
             });
-            const baseName = buildConsumptionExportBaseName(
-              cons,
-              latestSlice?.range || 'all'
-            );
+            const baseName = buildConsumptionExportBaseName(consumption, consumption.selectedRange.key);
             void exportBinaryFileWithFeedback(
               sanitizeExportFilename(baseName, 'xlsx'),
               bytes
@@ -23905,15 +23847,11 @@ const ConsumptionView = defineComponent({
           label: t('cons.exportMd'),
           title: t('cons.exportMdTip'),
           onSelect: () => {
-            const cons = latestSlice?.consumption;
-            if (!cons) return;
-            const displaySettings = {
-              modelDisplayMode: latestSlice?.modelDisplayMode,
-              showUpstreamModel: latestSlice?.showUpstreamModel,
-              orchestratorIdMode: latestSlice?.orchestratorIdMode,
-            };
-            const md = buildConsumptionMarkdownReport(cons, latestSlice?.modelBreakdown || [], {
-              displaySettings,
+            const telemetry = getExportTelemetry();
+            if (!telemetry) return;
+            const { consumption, modelBreakdown, settings } = telemetry;
+            const md = buildConsumptionMarkdownReport(consumption, modelBreakdown || [], {
+              displaySettings: settings,
             });
             void copyTextWithFeedback(md, t('cons.exportMdDone'));
           },
@@ -23963,9 +23901,9 @@ const ConsumptionView = defineComponent({
       heroTokenSplitSub,
     ]);
 
-    function drillDownToTimeRange(startMs, endMs) {
+    function drillDownToTimeRange(startMs, endMsExclusive) {
       const minMs = floorToStartOfMinuteMs(startMs);
-      const maxMs = ceilToEndOfMinuteMs(endMs);
+      const maxMs = ceilToEndOfMinuteMs(endMsExclusive - 1);
       if (!(minMs > 0) || !(maxMs > minMs)) return;
       draftStartMs = minMs;
       draftEndMs = maxMs;
@@ -24231,7 +24169,11 @@ const ConsumptionView = defineComponent({
       }
 
       // 极少数缓存未命中时（如自定义新区间或进页瞬间抢点），跳过用旧趋势/模型跑无效半更新重绘，待几毫秒后单帧原子绘制
-      if (rangeInfo.key && slice.range && rangeInfo.key !== slice.range) {
+      const rangeMatches = matchesConsumptionRange(
+        rangeInfo, slice.range, slice.customStartMs, slice.customEndMs
+      );
+      if (rangeInfo.key && !rangeMatches) {
+        consExportMenu.refs.setHidden(true);
         return;
       }
 
@@ -24240,6 +24182,7 @@ const ConsumptionView = defineComponent({
           ? cons.presets[slice.range]
           : null;
       const acct = cons.account || preset?.account || {};
+      consExportMenu.refs.setHidden(!rangeMatches || !(acct.totalTokens > 0 || acct.calls > 0));
       const dateSpan = formatDateSpanBadge(rangeInfo.startMs, rangeInfo.endMs);
       const locale = i18nStore.getState().locale;
       const renderTuple = [
@@ -24311,7 +24254,6 @@ const ConsumptionView = defineComponent({
       patchText(heroCostUsd, formatUsd(costUsd));
       patchText(cacheHitPctEl, formatPctNumber(acct.cacheHitPct ?? 0, { withSymbol: true }));
       patchText(heroAvgSpeedEl, formatModelSpeedCell(avgSpeed));
-      consExportMenu.refs.setHidden(!(totalTokens > 0 || Number(acct.calls || 0) > 0));
 
       overviewSegBar.update({
         inputTokens,
@@ -24378,10 +24320,9 @@ const ConsumptionView = defineComponent({
           patchText(refs.tokEl, formatTokensPrecise(tokVal));
           const calls = Number(m.calls || 0);
           const cVal = Number(m.costUsd || 0);
-          const isUnpriced = calls > 0 && Number(m.unpricedCalls || 0) >= calls && !(cVal > 0);
           patchText(
             refs.costEl,
-            isUnpriced ? '—' : formatUsd(cVal, { precise: cVal > 0 && cVal < 0.01 })
+            isFullyUnpricedModel(m) ? '—' : formatUsd(cVal, { precise: cVal > 0 && cVal < 0.01 })
           );
           patchText(refs.cacheEl, formatPctNumber(m.cacheHitPct ?? 0, { withSymbol: true }));
           patchText(refs.speedEl, formatModelSpeedCell(m.avgTokPerSec));
@@ -24556,7 +24497,6 @@ function getStepModelDisplayOptions() {
   return [
     { value: 'short', label: t('settings.oth.modelShort') },
     { value: 'upstream', label: t('settings.oth.modelUpstream') },
-    { value: 'upstream_compact', label: t('settings.oth.modelUpstreamCompact') },
   ];
 }
 
@@ -28825,14 +28765,12 @@ const App = defineComponent({
     ]);
 
     function syncGlobalBridgeBanner() {
-      const activeView = uiStore.getState().activeView;
       const telemetry = telemetryStore.getState().telemetry;
       const settings = telemetry?.settings;
       const mountMode = settings
         ? normalizeClientWindowMountMode(settings.windowMountMode, settings.enableWindowOverlay)
         : 'sidebar';
-      const shouldOfferGlobal =
-        !isWindowOverlayMode() && activeView !== 'settings' && mountMode !== 'sidebar';
+      const shouldOfferGlobal = !isWindowOverlayMode() && mountMode !== 'sidebar';
       globalBridgeNotice.refs.update({
         visible: shouldOfferGlobal,
         windowBridge: telemetry?.windowBridge || null,
@@ -29078,7 +29016,6 @@ const App = defineComponent({
         } else if (targetView === 'settings') {
           settingsView.refs?.viewScrollbar?.refresh();
         }
-        syncGlobalBridgeBanner();
       }
     );
 
@@ -30142,8 +30079,8 @@ return { CAPSULE_HOST_ID, PORTAL_HOST_ID, computeCapsuleLayoutMode, isImmediatel
 const { FLOATING_PANEL_STORAGE_KEY, createFloatingPanelController } = (() => {
 const FLOATING_PANEL_STORAGE_KEY = 'agy-monitor.floating-panel.v1';
 
-const FLOATING_PANEL_WIDTH = 580;
-const FLOATING_PANEL_HEIGHT = 560;
+const FLOATING_PANEL_WIDTH = 420;
+const FLOATING_PANEL_HEIGHT = 620;
 const FLOATING_PANEL_MIN_WIDTH = 400;
 const FLOATING_PANEL_MIN_HEIGHT = 340;
 const FLOATING_PANEL_THRESHOLD = 4;
@@ -30174,10 +30111,11 @@ function getDefaultFloatingRect(bounds, scale, sidebarRight) {
   const sidebarClearance = sidebarRight + 12;
   const left = sidebarClearance < right ? Math.max(bounds.left, sidebarClearance) : bounds.left;
   const availW = Math.max(1, right - left);
-  const top = clampFloatingValue(
+  const topMin = clampFloatingValue(
     52, bounds.top, Math.max(bounds.top, bounds.bottom - FLOATING_PANEL_MIN_HEIGHT)
   );
-  const availH = Math.max(1, bounds.bottom - top);
+  const bottom = Math.max(topMin + 1, bounds.bottom - 8);
+  const availH = Math.max(1, bottom - topMin);
   const widthScale = Math.min(scale, availW / FLOATING_PANEL_WIDTH);
   const heightScale = Math.min(scale, availH / FLOATING_PANEL_HEIGHT);
   const fitScale = Math.min(widthScale, heightScale);
@@ -30189,23 +30127,14 @@ function getDefaultFloatingRect(bounds, scale, sidebarRight) {
   if (width < Math.min(FLOATING_PANEL_MIN_WIDTH, availW) && availW > width) {
     width = Math.max(width, Math.floor(FLOATING_PANEL_WIDTH * widthScale));
   }
-  return { x: right - width, y: top, width, height };
-}
-
-function normalizeSavedRect(candidate) {
-  if (!candidate || typeof candidate !== 'object') return null;
-  const { x, y, width, height } = candidate;
-  if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
-  return { x, y, width, height };
+  return { x: right - width, y: Math.max(bounds.top, bottom - height), width, height };
 }
 
 function loadFloatingPanelState(getStorage) {
   try {
-    const state = JSON.parse(getStorage()?.getItem(FLOATING_PANEL_STORAGE_KEY) ?? 'null');
-    if (!state || typeof state !== 'object') return null;
-    const rect = state.rect === null ? null : normalizeSavedRect(state.rect);
-    if (state.rect !== null && !rect) return null;
-    return { rect, collapsed: state.collapsed === true, locked: state.locked === true };
+    return normalizeFloatingPanelState(
+      JSON.parse(getStorage()?.getItem(FLOATING_PANEL_STORAGE_KEY) ?? 'null')
+    );
   } catch {
     return null;
   }
@@ -30224,26 +30153,54 @@ function createFloatingPanelController({
   getScale = () => 1,
   getPointerScale = () => 1,
   getStorage = () => window.localStorage,
+  initialState = undefined,
+  onPersist = null,
   onLayout,
 }) {
-  const saved = loadFloatingPanelState(getStorage);
+  const externalInitial = normalizeFloatingPanelState(initialState);
+  const saved = externalInitial ?? loadFloatingPanelState(getStorage);
   let preferredRect = saved?.rect ?? null;
   let collapsed = saved?.collapsed ?? false;
   let locked = saved?.locked ?? false;
   let lastLayout = null;
   let gesture = null;
+  let hasDeferredExternalState = false;
+  let deferredExternalState = undefined;
   let suppressPillClick = false;
+  let lastSavedKey = saved ? JSON.stringify(saved) : null;
+  let lastExternalKey =
+    initialState === undefined ? undefined : externalInitial ? JSON.stringify(externalInitial) : 'null';
+
+  if (externalInitial) {
+    try {
+      getStorage()?.setItem(FLOATING_PANEL_STORAGE_KEY, lastSavedKey);
+    } catch {
+      // Keep the window interactive when host storage is unavailable.
+    }
+  }
 
   function getDefaultRect(viewport, bounds) {
     return getDefaultFloatingRect(bounds, getScale(), getSidebarRight(viewport.width));
   }
 
   function persist(patch) {
+    const base = loadFloatingPanelState(getStorage) ?? { rect: preferredRect, collapsed, locked };
+    const next = normalizeFloatingPanelState({ ...base, ...patch }) ?? {
+      rect: null,
+      collapsed: false,
+      locked: false,
+    };
+    const serialized = JSON.stringify(next);
+    lastSavedKey = serialized;
     try {
-      const base = loadFloatingPanelState(getStorage) ?? { rect: preferredRect, collapsed, locked };
-      getStorage()?.setItem(FLOATING_PANEL_STORAGE_KEY, JSON.stringify({ ...base, ...patch }));
+      getStorage()?.setItem(FLOATING_PANEL_STORAGE_KEY, serialized);
     } catch {
       // Keep the window interactive when host storage is unavailable.
+    }
+    try {
+      onPersist?.(next);
+    } catch {
+      // Keep the window interactive if external settings persistence fails.
     }
   }
 
@@ -30283,22 +30240,54 @@ function createFloatingPanelController({
 
     const bounds = getFloatingBounds(getViewport());
     if (edges) {
+      const resizeLeft = edges.includes('left');
       const resizeRight = edges.includes('right');
+      const resizeTop = edges.includes('top');
       const resizeBottom = edges.includes('bottom');
-      const anchorX = resizeRight ? rect.x : initialRect.x;
-      const anchorY = resizeBottom ? rect.y : initialRect.y;
-      const availableWidth = Math.max(1, bounds.right - anchorX);
-      const availableHeight = Math.max(1, bounds.bottom - anchorY);
-      preferredRect = {
-        x: anchorX,
-        y: anchorY,
-        width: resizeRight
-          ? clampFloatingValue(rect.width + dx, Math.min(FLOATING_PANEL_MIN_WIDTH, availableWidth), availableWidth)
-          : initialRect.width,
-        height: resizeBottom
-          ? clampFloatingValue(rect.height + dy, Math.min(FLOATING_PANEL_MIN_HEIGHT, availableHeight), availableHeight)
-          : initialRect.height,
-      };
+
+      let nextX = initialRect.x;
+      let nextWidth = initialRect.width;
+      if (resizeRight) {
+        nextX = rect.x;
+        const availableWidth = Math.max(1, bounds.right - nextX);
+        nextWidth = clampFloatingValue(
+          rect.width + dx,
+          Math.min(FLOATING_PANEL_MIN_WIDTH, availableWidth),
+          availableWidth
+        );
+      } else if (resizeLeft) {
+        const rightEdge = rect.x + rect.width;
+        const availableWidth = Math.max(1, rightEdge - bounds.left);
+        nextWidth = clampFloatingValue(
+          rect.width - dx,
+          Math.min(FLOATING_PANEL_MIN_WIDTH, availableWidth),
+          availableWidth
+        );
+        nextX = rightEdge - nextWidth;
+      }
+
+      let nextY = initialRect.y;
+      let nextHeight = initialRect.height;
+      if (resizeBottom) {
+        nextY = rect.y;
+        const availableHeight = Math.max(1, bounds.bottom - nextY);
+        nextHeight = clampFloatingValue(
+          rect.height + dy,
+          Math.min(FLOATING_PANEL_MIN_HEIGHT, availableHeight),
+          availableHeight
+        );
+      } else if (resizeTop) {
+        const bottomEdge = rect.y + rect.height;
+        const availableHeight = Math.max(1, bottomEdge - bounds.top);
+        nextHeight = clampFloatingValue(
+          rect.height - dy,
+          Math.min(FLOATING_PANEL_MIN_HEIGHT, availableHeight),
+          availableHeight
+        );
+        nextY = bottomEdge - nextHeight;
+      }
+
+      preferredRect = { x: nextX, y: nextY, width: nextWidth, height: nextHeight };
     } else {
       const fitted = fitFloatingRect({ ...rect, x: rect.x + dx, y: rect.y + dy }, bounds);
       preferredRect = { ...initialRect, x: fitted.x, y: fitted.y };
@@ -30311,12 +30300,21 @@ function createFloatingPanelController({
     const { moved, target, pointerId, previousRect } = gesture;
     gesture = null;
     if (target.hasPointerCapture?.(pointerId)) target.releasePointerCapture(pointerId);
-    if (!moved) return;
-    if (commit) {
+    if (moved && commit) {
+      hasDeferredExternalState = false;
+      deferredExternalState = undefined;
       persist({ rect: preferredRect });
-    } else {
+      return;
+    }
+    if (moved) {
       preferredRect = previousRect;
       reflow();
+    }
+    if (hasDeferredExternalState) {
+      const queued = deferredExternalState;
+      hasDeferredExternalState = false;
+      deferredExternalState = undefined;
+      applyExternalState(queued);
     }
   }
 
@@ -30376,9 +30374,39 @@ function createFloatingPanelController({
   }
   pill.addEventListener('click', onPillClick);
 
+  function applyExternalState(rawState) {
+    if (gesture) {
+      hasDeferredExternalState = true;
+      deferredExternalState = rawState;
+      return;
+    }
+    const normalized = normalizeFloatingPanelState(rawState);
+    const nextKey = normalized ? JSON.stringify(normalized) : 'null';
+    const prevExternalKey = lastExternalKey;
+    if (nextKey === prevExternalKey) return;
+    lastExternalKey = nextKey;
+    if (!normalized && prevExternalKey === undefined) return;
+    if (nextKey === lastSavedKey) return;
+    preferredRect = normalized?.rect ?? null;
+    collapsed = normalized?.collapsed ?? false;
+    locked = normalized?.locked ?? false;
+    lastSavedKey = normalized ? nextKey : null;
+    try {
+      if (normalized) {
+        getStorage()?.setItem(FLOATING_PANEL_STORAGE_KEY, nextKey);
+      } else {
+        getStorage()?.removeItem?.(FLOATING_PANEL_STORAGE_KEY);
+      }
+    } catch {
+      // Keep the window interactive when host storage is unavailable.
+    }
+    reflow(true);
+  }
+
   return {
     reflow,
     setCollapsed,
+    applyExternalState,
     toggleLocked() {
       endGesture(false);
       locked = !locked;
@@ -30394,6 +30422,8 @@ function createFloatingPanelController({
     dispose() {
       for (const remove of unbind) remove();
       pill.removeEventListener('click', onPillClick);
+      hasDeferredExternalState = false;
+      deferredExternalState = undefined;
       endGesture(false);
     },
   };
@@ -30664,6 +30694,7 @@ function mountWindowOverlay() {
   let lastPointerY = hasPointerCoords ? carryOverPointer.y : -1;
   let layoutMode = 'wide';
   let observedTitlebar = null;
+  let appliedDockTarget = null;
   let dockRafId = 0;
   let lastObservedRouteId = extractHostRouteCascadeId();
 
@@ -31162,6 +31193,92 @@ function mountWindowOverlay() {
     };
   }
 
+  function serializeFloatingStateKey(rawState) {
+    const normalized = normalizeFloatingPanelState(rawState);
+    return normalized ? JSON.stringify(normalized) : 'null';
+  }
+
+  function clearStoredFloatingPanelState() {
+    try {
+      window.localStorage?.removeItem?.(FLOATING_PANEL_STORAGE_KEY);
+    } catch {
+      // Ignore storage access errors in restricted host contexts.
+    }
+  }
+
+  let pendingFloatingPersist = null;
+  let floatingPersistInFlight = false;
+  let lastFailedPollSeq = -1;
+  let lastFailedTelemetry = null;
+  let lastHandledSettingsResetSeq = telemetryStore.getState().settingsResetSeq || 0;
+  let lastObservedExternalFloatingKey =
+    initialSettings && Object.prototype.hasOwnProperty.call(initialSettings, 'floatingPanelState')
+      ? serializeFloatingStateKey(initialSettings.floatingPanelState)
+      : undefined;
+
+  function flushFloatingPersist() {
+    if (disposed || floatingPersistInFlight || !pendingFloatingPersist) {
+      return;
+    }
+    const payload = pendingFloatingPersist;
+    floatingPersistInFlight = true;
+    void saveSettingsPatch({ floatingPanelState: payload })
+      .then(() => {
+        if (disposed) return;
+        floatingPersistInFlight = false;
+        lastFailedPollSeq = -1;
+        lastFailedTelemetry = null;
+        if (pendingFloatingPersist === payload) {
+          pendingFloatingPersist = null;
+          const latestSettings = telemetryStore.getState().telemetry?.settings;
+          if (
+            latestSettings &&
+            Object.prototype.hasOwnProperty.call(latestSettings, 'floatingPanelState')
+          ) {
+            lastObservedExternalFloatingKey = serializeFloatingStateKey(
+              latestSettings.floatingPanelState
+            );
+            floating?.controller.applyExternalState(latestSettings.floatingPanelState);
+          }
+        } else if (pendingFloatingPersist) {
+          flushFloatingPersist();
+        }
+      })
+      .catch(() => {
+        if (disposed) return;
+        floatingPersistInFlight = false;
+        const st = telemetryStore.getState();
+        lastFailedPollSeq = st.pollSuccessSeq || 0;
+        lastFailedTelemetry = st.telemetry || null;
+      });
+  }
+
+  function syncAuthoritativeFloatingState(settings, settingsResetSeq = lastHandledSettingsResetSeq) {
+    if (settingsResetSeq !== lastHandledSettingsResetSeq) {
+      lastHandledSettingsResetSeq = settingsResetSeq;
+      pendingFloatingPersist = null;
+      lastFailedPollSeq = -1;
+      lastFailedTelemetry = null;
+      clearStoredFloatingPanelState();
+      lastObservedExternalFloatingKey = 'null';
+      floating?.controller.applyExternalState(null);
+      return;
+    }
+    if (pendingFloatingPersist !== null) return;
+    if (!settings || !Object.prototype.hasOwnProperty.call(settings, 'floatingPanelState')) {
+      return;
+    }
+    const normalized = normalizeFloatingPanelState(settings.floatingPanelState);
+    const nextKey = normalized ? JSON.stringify(normalized) : 'null';
+    const prevKey = lastObservedExternalFloatingKey;
+    if (nextKey === prevKey) return;
+    lastObservedExternalFloatingKey = nextKey;
+    if (!normalized && prevKey !== undefined && prevKey !== 'null') {
+      clearStoredFloatingPanelState();
+    }
+    floating?.controller.applyExternalState(settings.floatingPanelState);
+  }
+
   function syncFloatingMode(active) {
     if (active === Boolean(floating)) return;
     if (!active) {
@@ -31226,7 +31343,7 @@ function mountWindowOverlay() {
     const bar = h('div', { className: 'wm-floating-bar' }, [
       brand, createSummary(), h('div', { className: 'wm-floating-actions' }, [lock, reset, collapse]),
     ]);
-    const handles = ['right', 'bottom', 'bottom-right'].map((edge) => [
+    const handles = ['top', 'left', 'right', 'bottom', 'top-left', 'bottom-left', 'bottom-right'].map((edge) => [
       h('div', { className: 'wm-floating-resize', 'data-edge': edge, 'aria-hidden': 'true' }),
       edge,
     ]);
@@ -31234,6 +31351,16 @@ function mountWindowOverlay() {
     for (const [node] of handles) popoverEl.appendChild(node);
     portalShadow.appendChild(pill);
 
+    const currentSettings = telemetryStore.getState().telemetry?.settings;
+    const hasInitialFloatingState =
+      Boolean(currentSettings) &&
+      Object.prototype.hasOwnProperty.call(currentSettings, 'floatingPanelState');
+    const initialFloatingState =
+      pendingFloatingPersist !== null
+        ? pendingFloatingPersist
+        : hasInitialFloatingState
+          ? currentSettings.floatingPanelState
+          : undefined;
     const controller = createFloatingPanelController({
       bar,
       pill,
@@ -31248,6 +31375,14 @@ function mountWindowOverlay() {
       },
       getScale: getFloatingScale,
       getPointerScale: getPortalZoom,
+      initialState: initialFloatingState,
+      onPersist: (nextState) => {
+        if (!floating || floating.controller !== controller) return;
+        pendingFloatingPersist = nextState;
+        lastFailedPollSeq = -1;
+        lastFailedTelemetry = null;
+        flushFloatingPersist();
+      },
       onLayout({ x, y, width, height, collapsed, locked }, refreshContent) {
         const target = collapsed ? pill : popoverEl;
         target.style.left = `${x}px`;
@@ -31301,7 +31436,7 @@ function mountWindowOverlay() {
         'is-running': slotCtx.isRunning && !hasWaiting,
         'is-waiting': hasWaiting,
       });
-      syncCapsuleSlotNodes(slots, [], FLOATING_SUMMARY_SLOTS, slotCtx);
+      syncCapsuleSlotNodes(slots, [], FLOATING_SUMMARY_SLOTS, slotCtx, { odometer: false });
     }
   }
 
@@ -31568,7 +31703,8 @@ function mountWindowOverlay() {
       return curDockAttr === 'fixed';
     }
     if (capsuleHost.style.display === 'none') return false;
-    if (!dock.targetContainer?.contains?.(capsuleHost) || curDockAttr !== dock.kind) return false;
+    if (capsuleHost.parentNode !== dock.targetContainer || curDockAttr !== dock.kind) return false;
+    if (dock.kind === 'ide-titlebar' && dock.targetContainer.firstChild !== capsuleHost) return false;
     if (dock.kind === 'composer') {
       if (dock.anchorNode) {
         if (!isImmediatelyBeforeNode(capsuleHost, dock.anchorNode)) return false;
@@ -32161,6 +32297,7 @@ function mountWindowOverlay() {
       updateFixedFallbackPosition();
     }
 
+    appliedDockTarget = dockTarget;
     updateResponsiveLayout(dockTarget);
     return Boolean(capsuleHost.isConnected && portalHost.isConnected);
   }
@@ -32354,6 +32491,17 @@ function mountWindowOverlay() {
     setI18nLanguage(telemetry?.settings?.language);
     syncPortalAppearance(telemetry?.settings);
     syncCapsuleOsAttr();
+    if (pendingFloatingPersist) {
+      if (
+        !floatingPersistInFlight &&
+        ((telSt.pollSuccessSeq || 0) !== lastFailedPollSeq ||
+          (telemetry && telemetry !== lastFailedTelemetry))
+      ) {
+        flushFloatingPersist();
+      }
+    } else {
+      syncAuthoritativeFloatingState(telemetry?.settings, telSt.settingsResetSeq || 0);
+    }
 
     const showMulti = telemetry?.settings?.showTopbarMultiSession !== false;
     patchAttr(multiBtn, 'hidden', !showMulti);
@@ -32372,6 +32520,7 @@ function mountWindowOverlay() {
     }
 
     if (!telemetry) {
+      if (tooltipOpen) renderHoverWidgets();
       if (floating) {
         renderFloatingSummary({ hasTelemetry: false });
         return;
@@ -32379,7 +32528,7 @@ function mountWindowOverlay() {
       patchClasses(multiBtn, { 'is-running': false, 'is-waiting': false });
       patchCapsuleOdometerText(multiLabel, t('capsule.multiZero'), { resetKey: 'multi' });
       patchText(multiRunningMetaEl, t('multi.loading'));
-      multiRunningWidget.refs.stopLiveTicker();
+      multiRunningWidget.refs.update({ items: [] });
 
       applyCapsuleSlots(slotKeys, { hasTelemetry: false });
       return;
@@ -32499,8 +32648,10 @@ function mountWindowOverlay() {
       syncState: st.syncState,
       telemetry: st.telemetry,
       selectedConversationId: st.selectedConversationId,
+      settingsResetSeq: st.settingsResetSeq,
     }),
     (slice) => {
+      syncAuthoritativeFloatingState(slice.telemetry?.settings, slice.settingsResetSeq || 0);
       const nextMountMode = resolveOverlayMountMode(slice.telemetry?.settings, lastAppliedMountMode);
       if (nextMountMode !== lastAppliedMountMode) {
         lastAppliedMountMode = nextMountMode;
@@ -32509,6 +32660,20 @@ function mountWindowOverlay() {
       renderCapsuleTelemetry();
       if (popoverOpen) {
         positionFloatingElements();
+      }
+    }
+  );
+
+  const unsubPollSuccess = telemetryStore.subscribe(
+    (st) => st.pollSuccessSeq,
+    (pollSeq) => {
+      if (
+        !disposed &&
+        pendingFloatingPersist &&
+        !floatingPersistInFlight &&
+        (pollSeq || 0) !== lastFailedPollSeq
+      ) {
+        flushFloatingPersist();
       }
     }
   );
@@ -32538,7 +32703,9 @@ function mountWindowOverlay() {
 
   const unsubI18n = i18nStore.subscribe(
     (st) => st.locale,
-    () => {
+    (locale) => {
+      capsuleHost.lang = locale;
+      portalHost.lang = locale;
       patchAttr(multiBtn, 'aria-label', t('capsule.ariaMulti'));
       patchAttr(capsuleBtn, 'aria-label', t('capsule.ariaMonitor'));
       patchAttr(topbarUpdateBtn, 'aria-label', t('capsule.ariaUpdateTitle'));
@@ -32558,6 +32725,7 @@ function mountWindowOverlay() {
     const currentRouteId = extractHostRouteCascadeId();
     if (currentRouteId === lastObservedRouteId) return;
     lastObservedRouteId = currentRouteId;
+    appliedDockTarget = null;
     const st = telemetryStore.getState();
     const activeCascadeId = String(st.telemetry?.activeConversation?.cascadeId || '').trim();
     const isSameActiveRoot =
@@ -32650,11 +32818,22 @@ function mountWindowOverlay() {
     if (!observedWorkbench) {
       ensureWorkbenchThemeObserved();
     }
+    // Streaming chat mutations usually leave the composer and titlebar in place.
+    const anchor = appliedDockTarget?.anchorNode || appliedDockTarget?.actionToolbar ||
+      appliedDockTarget?.targetContainer;
+    if (
+      anchor?.isConnected && isDockPlacementSynced(appliedDockTarget) &&
+      (lastAppliedMountMode !== 'composer' || appliedDockTarget.kind === 'composer')
+    ) {
+      const rect = anchor.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return;
+    }
     const dock = resolveRuntimeDockTarget();
     if (!isDockPlacementSynced(dock)) {
       scheduleDockSync();
-    } else if (floating) {
-      floating.controller.reflow();
+    } else {
+      appliedDockTarget = dock;
+      floating?.controller.reflow();
     }
   }
   function scheduleHostDomMutationCheck() {
@@ -32939,8 +33118,11 @@ function mountWindowOverlay() {
       stopPolling();
       stopAsyncTelemetryLoop();
       unsubStore();
+      unsubPollSuccess();
       unsubUiScope();
       unsubI18n();
+      pendingFloatingPersist = null;
+      floatingPersistInFlight = false;
       syncFloatingMode(false);
       uiStore.setState({ monitorVisible: false }, { sync: true });
       try {

@@ -1,7 +1,9 @@
+import { normalizeFloatingPanelState } from '../../../shared/settings-normalization.mjs';
+
 export const FLOATING_PANEL_STORAGE_KEY = 'agy-monitor.floating-panel.v1';
 
-const FLOATING_PANEL_WIDTH = 580;
-const FLOATING_PANEL_HEIGHT = 560;
+const FLOATING_PANEL_WIDTH = 420;
+const FLOATING_PANEL_HEIGHT = 620;
 const FLOATING_PANEL_MIN_WIDTH = 400;
 const FLOATING_PANEL_MIN_HEIGHT = 340;
 const FLOATING_PANEL_THRESHOLD = 4;
@@ -32,10 +34,11 @@ function getDefaultFloatingRect(bounds, scale, sidebarRight) {
   const sidebarClearance = sidebarRight + 12;
   const left = sidebarClearance < right ? Math.max(bounds.left, sidebarClearance) : bounds.left;
   const availW = Math.max(1, right - left);
-  const top = clampFloatingValue(
+  const topMin = clampFloatingValue(
     52, bounds.top, Math.max(bounds.top, bounds.bottom - FLOATING_PANEL_MIN_HEIGHT)
   );
-  const availH = Math.max(1, bounds.bottom - top);
+  const bottom = Math.max(topMin + 1, bounds.bottom - 8);
+  const availH = Math.max(1, bottom - topMin);
   const widthScale = Math.min(scale, availW / FLOATING_PANEL_WIDTH);
   const heightScale = Math.min(scale, availH / FLOATING_PANEL_HEIGHT);
   const fitScale = Math.min(widthScale, heightScale);
@@ -47,23 +50,14 @@ function getDefaultFloatingRect(bounds, scale, sidebarRight) {
   if (width < Math.min(FLOATING_PANEL_MIN_WIDTH, availW) && availW > width) {
     width = Math.max(width, Math.floor(FLOATING_PANEL_WIDTH * widthScale));
   }
-  return { x: right - width, y: top, width, height };
-}
-
-function normalizeSavedRect(candidate) {
-  if (!candidate || typeof candidate !== 'object') return null;
-  const { x, y, width, height } = candidate;
-  if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
-  return { x, y, width, height };
+  return { x: right - width, y: Math.max(bounds.top, bottom - height), width, height };
 }
 
 function loadFloatingPanelState(getStorage) {
   try {
-    const state = JSON.parse(getStorage()?.getItem(FLOATING_PANEL_STORAGE_KEY) ?? 'null');
-    if (!state || typeof state !== 'object') return null;
-    const rect = state.rect === null ? null : normalizeSavedRect(state.rect);
-    if (state.rect !== null && !rect) return null;
-    return { rect, collapsed: state.collapsed === true, locked: state.locked === true };
+    return normalizeFloatingPanelState(
+      JSON.parse(getStorage()?.getItem(FLOATING_PANEL_STORAGE_KEY) ?? 'null')
+    );
   } catch {
     return null;
   }
@@ -82,26 +76,54 @@ export function createFloatingPanelController({
   getScale = () => 1,
   getPointerScale = () => 1,
   getStorage = () => window.localStorage,
+  initialState = undefined,
+  onPersist = null,
   onLayout,
 }) {
-  const saved = loadFloatingPanelState(getStorage);
+  const externalInitial = normalizeFloatingPanelState(initialState);
+  const saved = externalInitial ?? loadFloatingPanelState(getStorage);
   let preferredRect = saved?.rect ?? null;
   let collapsed = saved?.collapsed ?? false;
   let locked = saved?.locked ?? false;
   let lastLayout = null;
   let gesture = null;
+  let hasDeferredExternalState = false;
+  let deferredExternalState = undefined;
   let suppressPillClick = false;
+  let lastSavedKey = saved ? JSON.stringify(saved) : null;
+  let lastExternalKey =
+    initialState === undefined ? undefined : externalInitial ? JSON.stringify(externalInitial) : 'null';
+
+  if (externalInitial) {
+    try {
+      getStorage()?.setItem(FLOATING_PANEL_STORAGE_KEY, lastSavedKey);
+    } catch {
+      // Keep the window interactive when host storage is unavailable.
+    }
+  }
 
   function getDefaultRect(viewport, bounds) {
     return getDefaultFloatingRect(bounds, getScale(), getSidebarRight(viewport.width));
   }
 
   function persist(patch) {
+    const base = loadFloatingPanelState(getStorage) ?? { rect: preferredRect, collapsed, locked };
+    const next = normalizeFloatingPanelState({ ...base, ...patch }) ?? {
+      rect: null,
+      collapsed: false,
+      locked: false,
+    };
+    const serialized = JSON.stringify(next);
+    lastSavedKey = serialized;
     try {
-      const base = loadFloatingPanelState(getStorage) ?? { rect: preferredRect, collapsed, locked };
-      getStorage()?.setItem(FLOATING_PANEL_STORAGE_KEY, JSON.stringify({ ...base, ...patch }));
+      getStorage()?.setItem(FLOATING_PANEL_STORAGE_KEY, serialized);
     } catch {
       // Keep the window interactive when host storage is unavailable.
+    }
+    try {
+      onPersist?.(next);
+    } catch {
+      // Keep the window interactive if external settings persistence fails.
     }
   }
 
@@ -141,22 +163,54 @@ export function createFloatingPanelController({
 
     const bounds = getFloatingBounds(getViewport());
     if (edges) {
+      const resizeLeft = edges.includes('left');
       const resizeRight = edges.includes('right');
+      const resizeTop = edges.includes('top');
       const resizeBottom = edges.includes('bottom');
-      const anchorX = resizeRight ? rect.x : initialRect.x;
-      const anchorY = resizeBottom ? rect.y : initialRect.y;
-      const availableWidth = Math.max(1, bounds.right - anchorX);
-      const availableHeight = Math.max(1, bounds.bottom - anchorY);
-      preferredRect = {
-        x: anchorX,
-        y: anchorY,
-        width: resizeRight
-          ? clampFloatingValue(rect.width + dx, Math.min(FLOATING_PANEL_MIN_WIDTH, availableWidth), availableWidth)
-          : initialRect.width,
-        height: resizeBottom
-          ? clampFloatingValue(rect.height + dy, Math.min(FLOATING_PANEL_MIN_HEIGHT, availableHeight), availableHeight)
-          : initialRect.height,
-      };
+
+      let nextX = initialRect.x;
+      let nextWidth = initialRect.width;
+      if (resizeRight) {
+        nextX = rect.x;
+        const availableWidth = Math.max(1, bounds.right - nextX);
+        nextWidth = clampFloatingValue(
+          rect.width + dx,
+          Math.min(FLOATING_PANEL_MIN_WIDTH, availableWidth),
+          availableWidth
+        );
+      } else if (resizeLeft) {
+        const rightEdge = rect.x + rect.width;
+        const availableWidth = Math.max(1, rightEdge - bounds.left);
+        nextWidth = clampFloatingValue(
+          rect.width - dx,
+          Math.min(FLOATING_PANEL_MIN_WIDTH, availableWidth),
+          availableWidth
+        );
+        nextX = rightEdge - nextWidth;
+      }
+
+      let nextY = initialRect.y;
+      let nextHeight = initialRect.height;
+      if (resizeBottom) {
+        nextY = rect.y;
+        const availableHeight = Math.max(1, bounds.bottom - nextY);
+        nextHeight = clampFloatingValue(
+          rect.height + dy,
+          Math.min(FLOATING_PANEL_MIN_HEIGHT, availableHeight),
+          availableHeight
+        );
+      } else if (resizeTop) {
+        const bottomEdge = rect.y + rect.height;
+        const availableHeight = Math.max(1, bottomEdge - bounds.top);
+        nextHeight = clampFloatingValue(
+          rect.height - dy,
+          Math.min(FLOATING_PANEL_MIN_HEIGHT, availableHeight),
+          availableHeight
+        );
+        nextY = bottomEdge - nextHeight;
+      }
+
+      preferredRect = { x: nextX, y: nextY, width: nextWidth, height: nextHeight };
     } else {
       const fitted = fitFloatingRect({ ...rect, x: rect.x + dx, y: rect.y + dy }, bounds);
       preferredRect = { ...initialRect, x: fitted.x, y: fitted.y };
@@ -169,12 +223,21 @@ export function createFloatingPanelController({
     const { moved, target, pointerId, previousRect } = gesture;
     gesture = null;
     if (target.hasPointerCapture?.(pointerId)) target.releasePointerCapture(pointerId);
-    if (!moved) return;
-    if (commit) {
+    if (moved && commit) {
+      hasDeferredExternalState = false;
+      deferredExternalState = undefined;
       persist({ rect: preferredRect });
-    } else {
+      return;
+    }
+    if (moved) {
       preferredRect = previousRect;
       reflow();
+    }
+    if (hasDeferredExternalState) {
+      const queued = deferredExternalState;
+      hasDeferredExternalState = false;
+      deferredExternalState = undefined;
+      applyExternalState(queued);
     }
   }
 
@@ -234,9 +297,39 @@ export function createFloatingPanelController({
   }
   pill.addEventListener('click', onPillClick);
 
+  function applyExternalState(rawState) {
+    if (gesture) {
+      hasDeferredExternalState = true;
+      deferredExternalState = rawState;
+      return;
+    }
+    const normalized = normalizeFloatingPanelState(rawState);
+    const nextKey = normalized ? JSON.stringify(normalized) : 'null';
+    const prevExternalKey = lastExternalKey;
+    if (nextKey === prevExternalKey) return;
+    lastExternalKey = nextKey;
+    if (!normalized && prevExternalKey === undefined) return;
+    if (nextKey === lastSavedKey) return;
+    preferredRect = normalized?.rect ?? null;
+    collapsed = normalized?.collapsed ?? false;
+    locked = normalized?.locked ?? false;
+    lastSavedKey = normalized ? nextKey : null;
+    try {
+      if (normalized) {
+        getStorage()?.setItem(FLOATING_PANEL_STORAGE_KEY, nextKey);
+      } else {
+        getStorage()?.removeItem?.(FLOATING_PANEL_STORAGE_KEY);
+      }
+    } catch {
+      // Keep the window interactive when host storage is unavailable.
+    }
+    reflow(true);
+  }
+
   return {
     reflow,
     setCollapsed,
+    applyExternalState,
     toggleLocked() {
       endGesture(false);
       locked = !locked;
@@ -252,6 +345,8 @@ export function createFloatingPanelController({
     dispose() {
       for (const remove of unbind) remove();
       pill.removeEventListener('click', onPillClick);
+      hasDeferredExternalState = false;
+      deferredExternalState = undefined;
       endGesture(false);
     },
   };

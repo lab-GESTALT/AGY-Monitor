@@ -921,20 +921,6 @@
   font-weight: 600;
 }
 
-.segmented--binary {
-  --seg-pad: 0px;
-  display: inline-grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.segmented--binary.has-glider > .seg-glider {
-  top: var(--seg-pad, 0px);
-  left: var(--seg-pad, 0px);
-  width: calc((100% - 2 * var(--seg-pad, 0px) - 2px) / 2);
-  height: calc(100% - 2 * var(--seg-pad, 0px));
-  transform: translate3d(calc(var(--seg-active-idx, 0) * (100% + 2px)), 0, 0);
-}
-
 /* --- 6. 独立槽位自定义滚动条 (Bespoke Custom Scrollbar) --- */
 .custom-scroll-host {
   position: relative;

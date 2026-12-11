@@ -73,14 +73,12 @@ export const App = defineComponent({
     ]);
 
     function syncGlobalBridgeBanner() {
-      const activeView = uiStore.getState().activeView;
       const telemetry = telemetryStore.getState().telemetry;
       const settings = telemetry?.settings;
       const mountMode = settings
         ? normalizeClientWindowMountMode(settings.windowMountMode, settings.enableWindowOverlay)
         : 'sidebar';
-      const shouldOfferGlobal =
-        !isWindowOverlayMode() && activeView !== 'settings' && mountMode !== 'sidebar';
+      const shouldOfferGlobal = !isWindowOverlayMode() && mountMode !== 'sidebar';
       globalBridgeNotice.refs.update({
         visible: shouldOfferGlobal,
         windowBridge: telemetry?.windowBridge || null,
@@ -326,7 +324,6 @@ export const App = defineComponent({
         } else if (targetView === 'settings') {
           settingsView.refs?.viewScrollbar?.refresh();
         }
-        syncGlobalBridgeBanner();
       }
     );
 

@@ -1585,7 +1585,12 @@ export function createWindowBridgeController(options) {
   async function listMainWindowTargets(cdpPort) {
     const { http } = await loadNodeDeps();
     const rawBody = await new Promise((resolve, reject) => {
-      const req = http.get(`http://127.0.0.1:${cdpPort}/json/list`, (res) => {
+      const url = `http://127.0.0.1:${cdpPort}/json/list`;
+      const req = http.get(url, { signal: AbortSignal.timeout(1500) }, (res) => {
+        res.on('error', reject);
+        res.on('close', () => {
+          if (!res.complete) reject(new Error('Incomplete CDP target list'));
+        });
         if (res.statusCode !== 200) {
           res.resume();
           reject(new Error(`CDP HTTP ${res.statusCode}`));
@@ -1598,7 +1603,6 @@ export function createWindowBridgeController(options) {
         });
         res.on('end', () => resolve(text));
       });
-      req.setTimeout(1500, () => req.destroy(new Error('CDP list timeout')));
       req.on('error', reject);
     });
     const parsed = JSON.parse(rawBody);
@@ -2137,7 +2141,7 @@ export function createWindowBridgeController(options) {
         const rpcBatch = Array.isArray(br?.rpcQueue) && br.rpcQueue.length > 0
           ? br.rpcQueue.splice(0, 8)
           : [];
-        const routeCascadeId = !alive ? ${domRouteExpr} : '';
+        const routeCascadeId = !alive || br?.isIdeChatFrame ? ${domRouteExpr} : null;
         return {
           alive,
           dockKind,
@@ -2167,7 +2171,7 @@ export function createWindowBridgeController(options) {
         const routeCascadeId = ${domRouteExpr};
         return { routeCascadeId, visible, focused };
       } catch {
-        return { routeCascadeId: '', visible: false, focused: false };
+        return null;
       }
     })()`;
 
@@ -2182,19 +2186,7 @@ export function createWindowBridgeController(options) {
       const probeUrls = chatList
         .map((chatTarget) => String(chatTarget?.webSocketDebuggerUrl || '').trim())
         .filter(Boolean);
-      if (probeUrls.length === 0) {
-        return staticRouteId;
-      }
-
-      if (probeUrls.length === 1) {
-        try {
-          const res = await evaluateOnTarget(probeUrls[0], ideChatRouteProbeExpr, ideRouteProbeTimeoutMs);
-          const cid = sanitizeRouteCascadeId(res?.result?.result?.value?.routeCascadeId);
-          return cid || staticRouteId;
-        } catch {
-          return staticRouteId;
-        }
-      }
+      if (probeUrls.length === 0) return staticRouteId || (chatList.length ? null : '');
 
       const abortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
       const results = new Array(probeUrls.length).fill(null);
@@ -2213,7 +2205,9 @@ export function createWindowBridgeController(options) {
               if (bestRank === 3) break;
             }
           }
-          return bestRouteId || staticRouteId;
+          if (bestRouteId) return bestRouteId;
+          // An empty route is authoritative only after the views reported no open chat.
+          return results.every((item) => item?.cid === '') ? '' : staticRouteId || null;
         };
 
         const finishEarly = (routeId) => {
@@ -2237,10 +2231,10 @@ export function createWindowBridgeController(options) {
             .then((res) => {
               const val = res?.result?.result?.value;
               const cid = sanitizeRouteCascadeId(val?.routeCascadeId);
-              if (cid) {
+              if (cid || val?.routeCascadeId === '') {
                 const rank = val?.focused && val?.visible ? 3 : val?.visible ? 2 : 1;
                 results[idx] = { cid, rank };
-                if (rank === 3) {
+                if (cid && rank === 3) {
                   finishEarly(cid);
                 }
               }
@@ -2265,11 +2259,11 @@ export function createWindowBridgeController(options) {
     let relayedRpcCount = 0;
     let sawCdpTransport = false;
 
-    async function syncSingleTarget(targetObj, { ideRouteOverride = '', isIdeChatFrame = false } = {}) {
+    async function syncSingleTarget(targetObj, { ideRouteOverride = null, isIdeChatFrame = false } = {}) {
       const wsUrl = String(targetObj?.webSocketDebuggerUrl || '').trim();
       if (!wsUrl) return { alive: false, dockKind: '', visible: false };
       let probedRouteId = '';
-      const ideRouteId = sanitizeRouteCascadeId(ideRouteOverride || targetObj.ideRouteCascadeId);
+      let ideRouteId = ideRouteOverride == null ? null : sanitizeRouteCascadeId(ideRouteOverride);
       const targetEndpointId = String(targetObj.endpointId || LOCAL_ENDPOINT_ID);
       const targetIsRemote = Boolean(targetObj.isRemoteEndpoint && targetEndpointId !== LOCAL_ENDPOINT_ID);
       const targetEndpointLabel = targetIsRemote ? String(targetObj.endpointLabel || 'SSH') : '';
@@ -2279,6 +2273,7 @@ export function createWindowBridgeController(options) {
         const snap = probeRes?.result?.result?.value;
         probedRouteId = sanitizeRouteCascadeId(snap?.routeCascadeId);
         if (snap && snap.alive === true) {
+          if (isIdeChatFrame && typeof snap.routeCascadeId === 'string') ideRouteId = probedRouteId;
           const snapCmp = compareBundleVersions(snap.bundleVersion, bundleVersion);
           if (snapCmp > 0 && hasDiskVersionDrifted()) {
             onVersionDrift?.();
@@ -2321,7 +2316,7 @@ export function createWindowBridgeController(options) {
             }
             if (
               (targetObj.isIdeWorkbench || isIdeChatFrame) &&
-              ideRouteId &&
+              ideRouteId !== null &&
               String(snap.hostRouteCascadeId || '') !== ideRouteId
             ) {
               const routeSyncExpr = `(() => {
@@ -2340,7 +2335,7 @@ export function createWindowBridgeController(options) {
             if (snap.transportMode === 'cdp') {
               sawCdpTransport = true;
             }
-            if (Array.isArray(snap.rpcBatch) && snap.rpcBatch.length > 0) {
+            if (snapEndpointId === targetEndpointId && Array.isArray(snap.rpcBatch) && snap.rpcBatch.length > 0) {
               sawCdpTransport = true;
               const rpcResults = await executeRpcBatch(snap.rpcBatch, targetEndpointId);
               relayedRpcCount += rpcResults.length;
@@ -2395,7 +2390,7 @@ export function createWindowBridgeController(options) {
         [WINDOW_BRIDGE_ENDPOINT_KEY]: targetEndpointId,
         isRemoteEndpoint: targetIsRemote,
         endpointLabel: targetEndpointLabel,
-        [WINDOW_BRIDGE_ROUTE_KEY]: ideRouteId || '',
+        [WINDOW_BRIDGE_ROUTE_KEY]: ideRouteId || probedRouteId || '',
         isIdeChatFrame: Boolean(isIdeChatFrame),
         stylesCss: cachedAssets.stylesCss,
         initialTelemetry,

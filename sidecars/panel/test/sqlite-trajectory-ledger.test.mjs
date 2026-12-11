@@ -221,6 +221,37 @@ test('SQLite ledger automatically migrates legacy trajectory_usage_cache.json to
   assert.equal(hydratedMain.steps[0].reportedContextLimitTokens, 1_000_000);
 });
 
+test('malformed legacy JSON leaves migration pending and preserves a usable backup', (t) => {
+  const DatabaseSync = process.getBuiltinModule?.('node:sqlite')?.DatabaseSync;
+  if (!DatabaseSync) return t.skip('node:sqlite DatabaseSync unavailable');
+  const dir = mkdtempSync(join(tmpdir(), 'agy-legacy-retry-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const legacyJsonPath = join(dir, 'legacy.json');
+  const sqliteFilePath = join(dir, 'ledger.sqlite');
+  const load = () => createTrajectorySqliteLedger({
+    sqliteFilePath, legacyJsonPath, loadJsonFn: loadJsonHelper,
+  }).openAndHydrateInitial().cacheObj;
+  const backup = JSON.stringify({ saved: { steps: [makeRichStep(1)] } });
+  writeFileSync(legacyJsonPath, '{');
+  writeFileSync(`${legacyJsonPath}.bak`, backup);
+  assert.deepEqual(Object.keys(load()), []);
+  assert.equal(readFileSync(legacyJsonPath, 'utf8'), '{');
+  assert.equal(readFileSync(`${legacyJsonPath}.bak`, 'utf8'), backup);
+  const db = new DatabaseSync(sqliteFilePath, { readOnly: true });
+  try {
+    assert.equal(db.prepare("SELECT value FROM ledger_meta WHERE key='migrated_legacy_json'").get(), undefined);
+  } finally {
+    db.close();
+  }
+  writeFileSync(legacyJsonPath, backup);
+  assert.equal(load().saved.steps.length, 1);
+  assert.equal(existsSync(legacyJsonPath), false);
+
+  writeFileSync(legacyJsonPath, '{');
+  assert.equal(load().saved.steps.length, 1);
+  assert.equal(readFileSync(`${legacyJsonPath}.bak`, 'utf8'), backup);
+});
+
 test('Hot 24-session LRU evicts cold detail memory, never thrashes during full-list scans, and re-hydrates on demand', (t) => {
   const sqliteMod =
     typeof process.getBuiltinModule === 'function' ? process.getBuiltinModule('node:sqlite') : null;
@@ -440,6 +471,49 @@ test('A local metadata-only SQLite flush preserves unread peer step edits and ap
   assert.equal(hydrated.steps.length, 2);
   assert.equal(hydrated.steps[0].inputTokens, 200);
   assert.equal(hydrated.steps[1].inputTokens, 300);
+});
+
+test('syncing a dirty conversation preserves peer steps and still allows a local undo', (t) => {
+  if (!process.getBuiltinModule?.('node:sqlite')?.DatabaseSync) return t.skip('node:sqlite DatabaseSync unavailable');
+  const tmp = mkdtempSync(join(tmpdir(), 'agy-ledger-dirty-sync-'));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const sqliteFilePath = join(tmp, 'ledger.sqlite');
+  const open = () => createTrajectoryCacheStore({ sqliteFilePath, enableSqlite: true });
+  const a = open();
+  const b = open();
+  a.setCachedTrajectory('session', { title: 'original', steps: [makeRichStep(1), makeRichStep(2)] });
+  assert.ok(a.flushTrajectoryCacheNow());
+  const base = a.getHydratedTrajectory('session');
+  a.setCachedTrajectory('session', { ...base, title: 'renamed' });
+  const peer = b.getHydratedTrajectory('session');
+  b.setCachedTrajectory('session', {
+    ...peer, steps: [makeRichStep(1, { turnPrompt: 'peer edit' }), peer.steps[1], makeRichStep(3)],
+  });
+  assert.ok(b.flushTrajectoryCacheNow());
+  assert.equal(a.syncExternalChangesNow(), true);
+  assert.ok(a.flushTrajectoryCacheNow());
+  a.syncExternalChangesNow();
+  const merged = a.getHydratedTrajectory('session');
+  assert.equal(merged.title, 'renamed');
+  assert.equal(merged.steps.length, 3);
+  assert.equal(merged.steps[0].turnPrompt, 'peer edit');
+
+  a.setCachedTrajectory('session', { ...merged, steps: merged.steps.slice(0, 1) });
+  b.syncExternalChangesNow();
+  const beforeAppend = b.getHydratedTrajectory('session');
+  b.setCachedTrajectory('session', { ...beforeAppend, steps: [...beforeAppend.steps, makeRichStep(4)] });
+  assert.ok(b.flushTrajectoryCacheNow());
+  a.syncExternalChangesNow();
+  assert.ok(a.flushTrajectoryCacheNow());
+  assert.equal(open().getHydratedTrajectory('session').steps.length, 1);
+
+  // A metadata-only save from the peer's four-step copy also respects the committed undo.
+  b.setCachedTrajectory('session', { ...b.getCachedTrajectory('session'), title: 'after undo' });
+  b.syncExternalChangesNow();
+  assert.ok(b.flushTrajectoryCacheNow());
+  const afterUndo = open().getHydratedTrajectory('session');
+  assert.equal(afterUndo.title, 'after undo');
+  assert.equal(afterUndo.steps.length, 1);
 });
 
 test('A rolled-back SQLite batch can be retried with the same steps', (t) => {
@@ -797,4 +871,127 @@ test('SQLite hardening: cold metadata vs peer append safety, mixed-case re-keyin
   });
   assert.throws(() => retryStore.getCachedTrajectory(bakCid), /transient EBUSY/);
   assert.equal(retryStore.getCachedTrajectory(bakCid)?.steps?.length, 1, 'second read succeeds cleanly');
+});
+
+test('SQLite delayed legacy JSON migration preserves newer SQLite rows while importing missing historical conversations', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ag-um-sqlite-delayed-mig-'));
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const dbPath = join(dir, 'trajectory_store.sqlite');
+  const jsonPath = join(dir, 'trajectory_usage_cache.json');
+  const liveCid = '11111111-2222-4333-8444-555555555555';
+  const legacyOnlyCid = '66666666-7777-4888-8999-000000000000';
+
+  // 1. Legacy JSON exists on disk but is temporarily unreadable on first boot
+  writeFileSync(jsonPath, '{broken-json', 'utf8');
+  const firstStore = createTrajectoryCacheStore({
+    cacheFilePath: jsonPath,
+    sqliteFilePath: dbPath,
+    enableSqlite: true,
+    loadJsonFn: loadJsonHelper,
+  });
+
+  // SQLite records 3 newer steps for liveCid while migration is still pending
+  firstStore.setCachedTrajectory(liveCid, {
+    signature: 'v4:newer-3',
+    title: 'Newer SQLite Conversation',
+    steps: [
+      makeRichStep(1, { inputTokens: 2000, turnPrompt: 'Newer step 1' }),
+      makeRichStep(2, { inputTokens: 3000, turnPrompt: 'Newer step 2' }),
+      makeRichStep(3, { inputTokens: 4000, turnPrompt: 'Newer step 3' }),
+    ],
+  });
+  assert.equal(firstStore.flushTrajectoryCacheNow(), true);
+
+  // 2. Legacy JSON becomes readable later with a stale 1-step copy of liveCid + a missing historical conversation
+  writeFileSync(
+    jsonPath,
+    JSON.stringify({
+      [liveCid]: {
+        signature: 'v4:stale-1',
+        title: 'Stale Legacy Conversation',
+        steps: [makeRichStep(1, { inputTokens: 100, turnPrompt: 'Stale step 1' })],
+      },
+      [legacyOnlyCid]: {
+        signature: 'v4:legacy-only',
+        title: 'Historical Legacy Conversation',
+        steps: [makeRichStep(1, { inputTokens: 500, turnPrompt: 'Historical prompt' })],
+      },
+    }),
+    'utf8'
+  );
+
+  // 3. Next startup runs migration: newer SQLite liveCid must remain intact while legacyOnlyCid is imported
+  const migratedStore = createTrajectoryCacheStore({
+    cacheFilePath: jsonPath,
+    sqliteFilePath: dbPath,
+    enableSqlite: true,
+    loadJsonFn: loadJsonHelper,
+  });
+
+  const liveEntry = migratedStore.getHydratedTrajectory(liveCid);
+  assert.ok(liveEntry);
+  assert.equal(liveEntry.title, 'Newer SQLite Conversation');
+  assert.equal(liveEntry.steps.length, 3);
+  assert.equal(liveEntry.steps[0].inputTokens, 2000);
+  assert.equal(liveEntry.steps[2].turnPrompt, 'Newer step 3');
+
+  const historicalEntry = migratedStore.getHydratedTrajectory(legacyOnlyCid);
+  assert.ok(historicalEntry);
+  assert.equal(historicalEntry.title, 'Historical Legacy Conversation');
+  assert.equal(historicalEntry.steps.length, 1);
+  assert.equal(historicalEntry.steps[0].turnPrompt, 'Historical prompt');
+  assert.equal(existsSync(jsonPath), false, 'legacy JSON archived after completed migration');
+  assert.equal(existsSync(`${jsonPath}.bak`), true, 'legacy JSON backup written');
+});
+
+test('SQLite retries legacy JSON archival on next startup when initial rename fails transiently', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ag-um-sqlite-archive-retry-'));
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const dbPath = join(dir, 'trajectory_store.sqlite');
+  const jsonPath = join(dir, 'trajectory_usage_cache.json');
+  const bakPath = `${jsonPath}.bak`;
+  const cid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+
+  writeFileSync(
+    jsonPath,
+    JSON.stringify({
+      [cid]: {
+        signature: 'v4:arch',
+        title: 'Retry Archive Conversation',
+        steps: [makeRichStep(1, { inputTokens: 1234, turnPrompt: 'Archive me later' })],
+      },
+    }),
+    'utf8'
+  );
+  // Block renameSync(jsonPath, bakPath) cross-platform by placing a non-empty directory at bakPath
+  mkdirSync(bakPath, { recursive: true });
+  writeFileSync(join(bakPath, 'blocker.txt'), 'busy', 'utf8');
+
+  // 1. First startup migrates data into SQLite, rename fails, legacy JSON remains on disk
+  const firstStore = createTrajectoryCacheStore({
+    cacheFilePath: jsonPath,
+    sqliteFilePath: dbPath,
+    enableSqlite: true,
+    loadJsonFn: loadJsonHelper,
+  });
+  assert.equal(firstStore.getHydratedTrajectory(cid)?.title, 'Retry Archive Conversation');
+  assert.equal(existsSync(jsonPath), true, 'legacy JSON remained on disk after transient rename failure');
+
+  // 2. Clear blocker and reopen store -> pending archive flag triggers retry rename
+  rmSync(bakPath, { recursive: true, force: true });
+  const secondStore = createTrajectoryCacheStore({
+    cacheFilePath: jsonPath,
+    sqliteFilePath: dbPath,
+    enableSqlite: true,
+    loadJsonFn: loadJsonHelper,
+  });
+  assert.equal(secondStore.getHydratedTrajectory(cid)?.title, 'Retry Archive Conversation');
+  assert.equal(existsSync(jsonPath), false, 'pending archival retried and moved legacy JSON on next startup');
+  assert.equal(existsSync(bakPath), true, 'archived backup exists after retry');
 });

@@ -6,8 +6,8 @@
 
 import { defineComponent } from '../../core/component.js';
 import { h, patchAttr, patchClasses, patchStyleVar, patchText } from '../../core/domPatch.js';
-import { t } from '../../i18n/index.js';
 import { createSvgIcon } from '../../icons/SvgIcon.js';
+import { t } from '../../i18n/index.js';
 
 export const TopLongPillNav = defineComponent({
   name: 'TopLongPillNav',
@@ -18,7 +18,6 @@ export const TopLongPillNav = defineComponent({
       {
         className: 'long-pill-nav',
         role: 'tablist',
-        'aria-label': t('nav.mainAria'),
       },
       [glider]
     );
@@ -34,7 +33,7 @@ export const TopLongPillNav = defineComponent({
 
     function syncTabs() {
       const { items = [], modelValue } = getProps();
-      patchAttr(navEl, 'aria-label', t('nav.mainAria'));
+      patchAttr(navEl, 'aria-label', t('nav.ariaLabel'));
       patchStyleVar(navEl, '--pill-count', Math.max(1, items.length));
 
       const validValues = new Set(items.map((it) => it.value));

@@ -9,13 +9,14 @@
  * 4. 收到父进程 `SHUTDOWN_DISPOSE` 指令或终止信号时，主动清理窗口浮层与独立端口并平滑退出。
  */
 
+import { unwatchFile, watchFile } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export async function startBridgeDaemon() {
   const [
     { bootBundleVersion, bootWindowBridgeRuntime, setStandalonePortListener },
-    { computeRuntimeCodeVersion, loadSettings, normalizeStandalonePort, pluginUpdateState },
+    { SETTINGS_FILE, computeRuntimeCodeVersion, loadSettings, normalizeStandalonePort, pluginUpdateState },
     { createStandaloneWebServer, parseStandaloneCliArgs },
   ] = await Promise.all([
     import('./backend/api-actions.mjs'),
@@ -55,12 +56,8 @@ export async function startBridgeDaemon() {
   }, 3000);
   driftWatchTimer.unref?.();
 
-  function resolveDesiredStandalonePort(settingsOverride = null) {
-    if (envPinnedPort !== null) {
-      return envPinnedPort;
-    }
-    const settings = settingsOverride || loadSettings();
-    return normalizeStandalonePort(settings?.standalonePort);
+  function reconcilePersistedPort() {
+    scheduleStandaloneReconcile(loadSettings().standalonePort);
   }
 
   function scheduleStandaloneReconcile(targetPort) {
@@ -105,17 +102,19 @@ export async function startBridgeDaemon() {
       .catch(() => {});
   }
 
-  setStandalonePortListener((updatedPort) => {
-    if (envPinnedPort === null) {
-      scheduleStandaloneReconcile(updatedPort);
-    }
-  });
-  scheduleStandaloneReconcile(resolveDesiredStandalonePort());
+  if (envPinnedPort === null) {
+    setStandalonePortListener(scheduleStandaloneReconcile);
+    watchFile(SETTINGS_FILE, { interval: 1000, persistent: false }, reconcilePersistedPort);
+    reconcilePersistedPort();
+  } else {
+    scheduleStandaloneReconcile(envPinnedPort);
+  }
 
   async function shutdown({ disposeWindows = false, exitCode = 0 } = {}) {
     if (shuttingDown) return;
     shuttingDown = true;
     clearInterval(driftWatchTimer);
+    if (envPinnedPort === null) unwatchFile(SETTINGS_FILE, reconcilePersistedPort);
     setStandalonePortListener(null);
     const forceTimer = setTimeout(() => {
       process.exit(exitCode);
@@ -124,7 +123,7 @@ export async function startBridgeDaemon() {
     try {
       await Promise.allSettled([
         controller?.stop?.({ disposeWindows }),
-        standaloneController?.stop?.(),
+        reconcileChain.then(() => standaloneController?.stop()),
       ]);
     } catch {
       // 忽略退出清理异常

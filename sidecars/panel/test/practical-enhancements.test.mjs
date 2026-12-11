@@ -11,8 +11,81 @@ import { SettingsView } from '../src/views/SettingsView.js';
 import { createTrendAreaChart } from '../src/components/charts/TrendAreaChart.js';
 import { backendHarness } from './backend-harness.mjs';
 import { i18nStore, setI18nLanguage } from '../src/i18n/index.js';
-import { stopAsyncTelemetryLoop, telemetryStore } from '../src/store/telemetryStore.js';
+import { stopAsyncTelemetryLoop, telemetryStore, triggerBridgeHostRelaunch } from '../src/store/telemetryStore.js';
 import { uiStore } from '../src/store/uiStore.js';
+import { WINDOW_BRIDGE_KEY } from '../shared/window-bridge-protocol.mjs';
+
+test('Settings shows bridge recovery, reports clipboard failures and updates navigation language', async (t) => {
+  const previous = { document: globalThis.document, window: globalThis.window };
+  const previousLanguage = i18nStore.getState().language;
+  const previousTelemetry = telemetryStore.getState();
+  const previousUi = uiStore.getState();
+  globalThis.document = createMockDom().document;
+  globalThis.window = { addEventListener() {}, removeEventListener() {} };
+  setI18nLanguage('en-US');
+  const snapshot = { settings: { windowMountMode: 'sidebar' }, windowBridge: { state: 'no_devtools_port' } };
+  telemetryStore.setState({ telemetry: snapshot }, { sync: true });
+  uiStore.setState({ activeView: 'settings', monitorVisible: true }, { sync: true });
+  const app = App();
+  t.after(() => {
+    app.destroy();
+    telemetryStore.setState(previousTelemetry, { sync: true });
+    uiStore.setState(previousUi, { sync: true });
+    setI18nLanguage(previousLanguage);
+    Object.assign(globalThis, previous);
+  });
+  const banner = app.el.querySelector('.app-bridge-banner-slot');
+  assert.equal(banner.hasAttribute('hidden'), true);
+  telemetryStore.setState({ telemetry: { ...snapshot, settings: { windowMountMode: 'composer' } } }, { sync: true });
+  assert.equal(banner.hasAttribute('hidden'), false);
+  const copy = banner.querySelector('.settings-bridge-copy-btn');
+  const [onCopy] = copy._listeners.get('click');
+  document.execCommand = () => true;
+  await onCopy();
+  assert.match(copy.textContent, /Copied/);
+  document.execCommand = () => false;
+  await onCopy();
+  assert.doesNotMatch(copy.textContent, /Copied/);
+  assert.match(uiStore.getState().toast.message, /Copy failed/);
+
+  const nav = app.el.querySelector('.long-pill-nav');
+  assert.equal(nav.getAttribute('aria-label'), 'Monitor views');
+  assert.equal(document.documentElement.lang, 'en-US');
+  setI18nLanguage('zh-CN');
+  await Promise.resolve();
+  assert.equal(document.documentElement.lang, 'zh-CN');
+  assert.equal(nav.getAttribute('aria-label'), '监控视图导航');
+});
+
+test('bridge relaunch uses the settings route only for missing routes and never replays an ambiguous POST', async (t) => {
+  const previousWindow = globalThis.window;
+  t.after(() => { globalThis.window = previousWindow; });
+  const calls = [];
+  let status = 404;
+  let loseResponse = false;
+  const bridge = { port: 43111, token: 'test' };
+  globalThis.window = { [WINDOW_BRIDGE_KEY]: bridge, fetch: async (url, init) => {
+    const path = new URL(url).pathname;
+    calls.push(path);
+    if (path === '/api/settings') {
+      assert.deepEqual(JSON.parse(init.body), { __bridgeAction: 'relaunch' });
+      if (loseResponse) throw new Error('Response lost');
+      return { ok: true, json: async () => ({ ok: true }) };
+    }
+    return { ok: false, status, json: async () => ({}) };
+  } };
+  assert.deepEqual(await triggerBridgeHostRelaunch(), { ok: true });
+  assert.deepEqual(calls.splice(0), ['/api/bridge/relaunch', '/api/settings']);
+  for (status of [403, 500]) {
+    await assert.rejects(triggerBridgeHostRelaunch(), { httpStatus: status });
+    assert.deepEqual(calls.splice(0), ['/api/bridge/relaunch']);
+  }
+  status = 404;
+  loseResponse = true;
+  await assert.rejects(triggerBridgeHostRelaunch(), /Response lost/);
+  assert.deepEqual(calls, ['/api/bridge/relaunch', '/api/settings']);
+  assert.equal(bridge.transportMode, 'http');
+});
 
 test('SettingsView shows the reported version and handles an update check without a version', async (t) => {
   const previousDocument = globalThis.document;
@@ -199,6 +272,7 @@ test('Feature 1: App panel keyboard shortcuts switch tabs (1-3), trigger refresh
   let app = null;
   t.after(() => {
     app?.destroy?.();
+    stopAsyncTelemetryLoop();
     uiStore.setState(prevUi, { sync: true });
     telemetryStore.setState(prevTel, { sync: true });
     globalThis.document = prevDoc;
@@ -356,12 +430,15 @@ test('Feature 3: Step table supports multi-column sorting (with nulls last), ano
   // Click '费用' header (index 3) -> desc -> asc -> default
   const ths = view.el.querySelectorAll('thead th');
   assert.equal(ths.length, 4);
-  ths[3].onclick();
+  assert.equal(ths[3].getAttribute('tabindex'), '0');
+  ths[3].onkeydown({ key: 'ArrowDown' });
+  assert.equal(ths[3].getAttribute('aria-sort'), 'none');
+  ths[3].onkeydown({ key: 'Enter', preventDefault() {} });
   assert.equal(ths[3].getAttribute('aria-sort'), 'descending');
   let rowStepTexts = view.el.querySelectorAll('tbody tr').map((tr) => tr.children[0].textContent);
   assert.deepEqual(rowStepTexts, ['#3', '#2', '#1']);
 
-  ths[3].onclick();
+  ths[3].onkeydown({ key: ' ', preventDefault() {} });
   assert.equal(ths[3].getAttribute('aria-sort'), 'ascending');
   rowStepTexts = view.el.querySelectorAll('tbody tr').map((tr) => tr.children[0].textContent);
   assert.deepEqual(rowStepTexts, ['#1', '#2', '#3']);
@@ -478,7 +555,17 @@ test('Feature 5: TrendAreaChart drill-down click and unified Models/Sessions seg
     },
     cancelAnimationFrame: () => {},
   };
-  globalThis.fetch = async () => ({ ok: true, json: async () => ({}) });
+  let finishRange;
+  let exports = 0;
+  let copies = 0;
+  document.execCommand = () => { copies += 1; return true; };
+  globalThis.fetch = async (url) => {
+    if (url === '/api/export-file') exports += 1;
+    if (new URL(url, 'http://localhost').searchParams.get('scope') === 'consumption') {
+      return { ok: true, json: () => new Promise((resolve) => { finishRange = resolve; }) };
+    }
+    return { ok: true, json: async () => ({}) };
+  };
 
   let view = null;
   let chart = null;
@@ -499,11 +586,10 @@ test('Feature 5: TrendAreaChart drill-down click and unified Models/Sessions seg
   const selectedSlots = [];
   chart = createTrendAreaChart({ onSelectSlot: (slot) => selectedSlots.push(slot) });
   const day1Start = new Date(2026, 9, 10, 0, 0, 0, 0).getTime();
-  const day1End = new Date(2026, 9, 10, 23, 59, 59, 999).getTime();
   const day2Start = new Date(2026, 9, 11, 0, 0, 0, 0).getTime();
-  const day2End = new Date(2026, 9, 11, 23, 59, 59, 999).getTime();
+  const day2End = new Date(2026, 9, 12, 0, 0, 0, 0).getTime();
   chart.update([
-    { label: '10/10', fullLabel: '2026-10-10', startMs: day1Start, endMs: day1End, tokens: 100_000, calls: 2, costUsd: 0.2 },
+    { label: '10/10', fullLabel: '2026-10-10', startMs: day1Start, endMs: day2Start, tokens: 100_000, calls: 2, costUsd: 0.2 },
     { label: '10/11', fullLabel: '2026-10-11', startMs: day2Start, endMs: day2End, tokens: 300_000, calls: 4, costUsd: 0.6 },
   ]);
   const svgEl = chart.el.querySelector('svg');
@@ -514,17 +600,19 @@ test('Feature 5: TrendAreaChart drill-down click and unified Models/Sessions seg
   assert.equal(selectedSlots[0].label, '10/11');
 
   // 2. ConsumptionView renders delta pills, top sessions sorting & click-to-jump, and month bar drill-down
+  const hourStart = new Date(2026, 9, 10, 10).getTime();
+  const hourEnd = new Date(2026, 9, 10, 11).getTime();
   uiStore.setState({ activeView: 'consumption', monitorVisible: true }, { sync: true });
   telemetryStore.setState(
     {
-      selectedTimeRange: '7d',
-      customStartMs: 0,
-      customEndMs: 0,
+      selectedTimeRange: 'custom',
+      customStartMs: day1Start,
+      customEndMs: day2End - 1,
       telemetry: {
         settings: {},
         consumption: {
           revision: 7,
-          selectedRange: { key: '7d', label: '近7天', startMs: day1Start, endMs: day2End },
+          selectedRange: { key: 'custom', startMs: day1Start, endMs: day2End - 1 },
           account: {
             totalTokens: 1_500_000,
             inputTokens: 200_000,
@@ -574,7 +662,7 @@ test('Feature 5: TrendAreaChart drill-down click and unified Models/Sessions seg
               canJump: true,
             },
           ],
-          trendSeries: [],
+          trendSeries: [{ label: '10:00', startMs: hourStart, endMs: hourEnd, tokens: 500, calls: 1 }],
           sourcesBreakdown: [],
         },
         modelBreakdown: [],
@@ -599,6 +687,26 @@ test('Feature 5: TrendAreaChart drill-down click and unified Models/Sessions seg
     modelHeaders.map((th) => th.textContent),
     ['模型', '占比', 'Token', '费用', '缓存', '速度', '首字', '调用']
   );
+
+  const menu = view.refs.consExportMenu;
+  assert.equal(menu.el.hasAttribute('hidden'), false);
+  view.el.querySelector('.trend-plot-stage').dispatchEvent({ type: 'click', clientX: 0 });
+  assert.equal(telemetryStore.getState().customStartMs, hourStart);
+  assert.equal(telemetryStore.getState().customEndMs, hourEnd - 1);
+  for (const key of ['xlsx', 'md']) menu.refs.getItemBtn(key).dispatchEvent({ type: 'click' });
+  await new Promise(setImmediate);
+  assert.equal(menu.el.hasAttribute('hidden'), true);
+  assert.equal(exports, 0);
+  assert.equal(copies, 0);
+
+  finishRange({ scope: 'consumption', consumption: {
+    selectedRange: { key: 'custom', startMs: hourStart, endMs: hourEnd - 1 }, account: { calls: 1 },
+  } });
+  await new Promise(setImmediate);
+  assert.equal(menu.el.hasAttribute('hidden'), false);
+  menu.refs.getItemBtn('md').dispatchEvent({ type: 'click' });
+  await new Promise(setImmediate);
+  assert.equal(copies, 1);
 });
 
 test('Feature 6: model table default sorted by tokens desc', async (t) => {
@@ -1144,7 +1252,10 @@ test('Feature 10: streamlined StepsDetailView without filter toolbar', async (t)
   assert.equal(rows[0].classList.contains('is-selected'), false);
 });
 
-test('Feature 11: native multi-sheet localized XLSX and bilingual Markdown report export', async () => {
+test('Feature 11: native multi-sheet localized XLSX and bilingual Markdown report export', async (t) => {
+  const previousLanguage = i18nStore.getState().language;
+  setI18nLanguage('en-US');
+  t.after(() => setI18nLanguage(previousLanguage));
   const {
     sanitizeExportFilename,
     buildStepsXlsx,
@@ -1324,10 +1435,14 @@ test('Feature 11: native multi-sheet localized XLSX and bilingual Markdown repor
       avgTokPerSec: 50.9,
       costUsd: 28.9826,
     },
+    { label: 'Unpriced', calls: 2, unpricedCalls: 2, costUsd: 0 },
+    { label: 'Partly priced', calls: 2, unpricedCalls: 1, costUsd: 0 },
   ];
   const consMdEn = buildConsumptionMarkdownReport(cons, models, { locale: 'en-US' });
   assert.match(consMdEn, /# Usage Report · Last 7 Days/);
   assert.match(consMdEn, /## Models/);
+  assert.match(consMdEn, /^\| Unpriced \|.* \| — \|$/m);
+  assert.match(consMdEn, /^\| Partly priced \|.* \| \$0\.00 \|$/m);
   assert.match(consMdEn, /## Projects/);
   assert.match(consMdEn, /usage-monitor/);
   assert.match(consMdEn, /## Top Sessions/);
@@ -1353,7 +1468,9 @@ test('Feature 11: native multi-sheet localized XLSX and bilingual Markdown repor
   const modelsSheetZh = consXlsxZh.get('xl/worksheets/sheet2.xml');
   assert.match(modelsSheetZh, /<v>103029091<\/v>/, 'Large token count stored as raw integer without scientific notation');
   assert.match(modelsSheetZh, /customWidth="1"/, 'Auto column widths emitted');
-  assert.match(modelsSheetZh, /<autoFilter ref="A1:J2"\/>/, 'Models autoFilter excludes bottom total row');
+  assert.match(modelsSheetZh, /<autoFilter ref="A1:J4"\/>/, 'Models autoFilter excludes bottom total row');
+  assert.match(modelsSheetZh, /<c r="J3" s="\d+"\/>/, 'Fully unpriced model cost is blank');
+  assert.match(modelsSheetZh, /<c r="J4" s="\d+"><v>0<\/v><\/c>/, 'Known zero cost is numeric');
 
   const consXlsxEn = parseZipStoreEntries(buildConsumptionXlsx(cons, models, { locale: 'en-US' }));
   const wbEn = consXlsxEn.get('xl/workbook.xml');
@@ -1785,6 +1902,17 @@ test('Feature 14: compact vertical ActionMenu replaces export bars, backend expo
     fallbackCalls.some((c) => c.url === '/api/settings' && c.body.__exportFileAction === 'reveal')
   );
 
+  for (const legacy of [false, true]) {
+    globalThis.window.sidecar.fetch = async (url) => {
+      const missing = legacy && url === '/api/export-file';
+      return { ok: false, status: missing ? 404 : 413, json: async () => ({
+        error: missing ? 'Not Found' : 'Export exceeds the 8 MiB limit',
+      }) };
+    };
+    assert.equal((await exportBinaryFileWithFeedback('large.xlsx', reportBytes)).ok, false);
+    assert.equal(uiStore.getState().toast.detail, 'Export exceeds the 8 MiB limit');
+  }
+
   // 6. Ambiguous failures are surfaced without repeating either file action.
   for (const fail of [
     () => ({ ok: false, status: 500, json: async () => ({ error: 'Down' }) }),
@@ -1827,6 +1955,7 @@ test('Feature 14: compact vertical ActionMenu replaces export bars, backend expo
       }),
     };
   };
+  const bufferFrom = t.mock.method(Buffer, 'from');
   const standalonePickerRes = await exportBinaryFileWithFeedback(
     'standalone-report.xlsx',
     reportBytes
@@ -1836,6 +1965,15 @@ test('Feature 14: compact vertical ActionMenu replaces export bars, backend expo
   assert.equal(standalonePickerRes.mode, 'picker');
   assert.equal(pickedSuggestedName, 'standalone-report.xlsx');
   assert.deepEqual(pickedWrittenPayload, reportBytes);
+  delete globalThis.window.showSaveFilePicker;
+  const createElement = document.createElement;
+  document.createElement = (tag) => {
+    const el = createElement(tag);
+    if (tag === 'a') el.click = () => {};
+    return el;
+  };
+  assert.equal((await exportBinaryFileWithFeedback('browser.xlsx', reportBytes)).mode, 'browser');
+  assert.equal(bufferFrom.mock.calls.some((call) => call.arguments[0] === reportBytes.buffer), false);
   assert.equal(await revealExportedFile('/remote/Downloads/leak.json'), false);
 });
 
@@ -2278,6 +2416,16 @@ test('P1 regression: O(1) lowercase cache index, SQLite live-tail/parent helpers
   const prevTel = telemetryStore.getState();
 
   const { document } = createMockDom();
+  const composer = document.createElement('div');
+  composer.setRect({ left: 100, top: 500, right: 700, bottom: 650, width: 600, height: 150 });
+  const editor = document.createElement('textarea');
+  editor.setRect({ left: 100, top: 500, right: 700, bottom: 600, width: 600, height: 100 });
+  const modeButton = document.createElement('button');
+  modeButton.textContent = 'Auto';
+  modeButton.setRect({ left: 600, top: 610, right: 670, bottom: 640, width: 70, height: 30 });
+  composer.appendChild(editor);
+  composer.appendChild(modeButton);
+  document.body.appendChild(composer);
   const origAttachShadow = document.createElement('div').constructor.prototype.attachShadow;
   globalThis.document = document;
   globalThis.ResizeObserver = class {
@@ -2324,6 +2472,7 @@ test('P1 regression: O(1) lowercase cache index, SQLite live-tail/parent helpers
       port: 19888,
       token: 'p1-tok',
       bundleVersion: '1',
+      initialTelemetry: { settings: { windowMountMode: 'composer' } },
       stylesCss: '/* --- src/styles/tokens.css --- */\n:host { color: inherit; }',
     },
     addEventListener() {},
@@ -2349,6 +2498,7 @@ test('P1 regression: O(1) lowercase cache index, SQLite live-tail/parent helpers
   });
 
   ov = mountWindowOverlay();
+  assert.equal(ov.getDockKind(), 'composer');
   const capsuleHost = document.getElementById('ag-usage-monitor-capsule');
   const portalHost = document.getElementById('ag-usage-monitor-portal');
   const popoverEl = portalHost.shadowRoot.querySelector('.wm-popover-panel');
@@ -2368,6 +2518,7 @@ test('P1 regression: O(1) lowercase cache index, SQLite live-tail/parent helpers
 
   // 20 streaming DOM mutations coalesce into 0 synchronous scans and 1 rAF flush
   let qsCalls = 0;
+  const queries = t.mock.method(document, 'querySelectorAll');
   const origQs = document.querySelector.bind(document);
   document.querySelector = (s) => {
     qsCalls += 1;
@@ -2379,6 +2530,13 @@ test('P1 regression: O(1) lowercase cache index, SQLite live-tail/parent helpers
   assert.equal(qsCalls, 0, 'Zero synchronous DOM queries during streaming burst');
   while (rafQueue.length > 0) rafQueue.shift()();
   assert.ok(qsCalls > 0 && qsCalls <= 10, `Coalesced into single frame check (calls=${qsCalls})`);
+  const editorScans = () => queries.mock.calls.filter((call) => call.arguments[0] === 'textarea').length;
+  assert.equal(editorScans(), 0, 'Stable composer uses its current anchor');
+  modeButton.setRect({ width: 0, height: 0 });
+  bodyObserverCb([{ target: composer, type: 'childList' }]);
+  while (rafQueue.length > 0) rafQueue.shift()();
+  assert.ok(editorScans() > 0, 'Hidden anchor requires rediscovery');
+  assert.equal(ov.getDockKind(), 'fixed');
   document.querySelector = origQs;
 
   // 3. Chart mousemove DOMRect caching & preSig fast path

@@ -33,6 +33,7 @@ import { StepTableWidget } from '../src/components/widgets/StepTableWidget.js';
 import {
   fetchTelemetry,
   isEquivalentTelemetry,
+  resetTelemetryForEndpointSwitch,
   saveSettingsPatch,
   stopAsyncTelemetryLoop,
   telemetryStore,
@@ -42,6 +43,73 @@ import { i18nStore, setI18nLanguage } from '../src/i18n/index.js';
 import { ConsumptionView } from '../src/views/ConsumptionView.js';
 import { LiveOverviewView } from '../src/views/LiveOverviewView.js';
 import { StepsDetailView } from '../src/views/StepsDetailView.js';
+
+test('capsule metrics stay within the selected agent, including TTFT history and zero costs', () => {
+  const activeConversation = { latestTtftSec: 8, avgTokPerSec: 50, latestStepCostUsd: 1, sessionCostUsd: 2 };
+  const aggregated = { latestTtftSec: 9, avgTokPerSec: 75, latestStepCostUsd: 3, sessionCostUsd: 4 };
+  const readings = (scopedConv) => {
+    const ctx = buildCapsuleSlotContext({ activeConversation }, { scopedConv, aggregated });
+    return [ctx.ttft, ctx.avgTps, ctx.stepCost, ctx.sessionCost];
+  };
+  assert.deepEqual(readings({ agentId: 'child' }), [null, null, null, null]);
+  const child = { agentId: 'child', recentSteps: [{ ttftSec: 5 }], avgTokPerSec: 12, latestStepCostUsd: 0, sessionCostUsd: 1 };
+  assert.deepEqual(readings(child), [5, 12, 0, 1]);
+  assert.deepEqual(readings({ ...child, lastKnownTtftSec: 0 }), [0, 12, 0, 1]);
+  assert.deepEqual(readings(aggregated), [9, 75, 3, 4]);
+  delete aggregated.avgTokPerSec;
+  assert.deepEqual(readings(aggregated), [9, 50, 3, 4]);
+});
+
+test('overview clears endpoint metrics, context and live timers until the next snapshot', async (t) => {
+  const previousDocument = globalThis.document;
+  const previousTelemetry = telemetryStore.getState();
+  const previousUi = uiStore.getState();
+  const previousLanguage = i18nStore.getState().language;
+  globalThis.document = createMockDom().document;
+  setI18nLanguage('en-US');
+  uiStore.setState({ activeView: 'overview', monitorVisible: true }, { sync: true });
+  const intervals = t.mock.method(globalThis, 'setInterval');
+  const clears = t.mock.method(globalThis, 'clearInterval');
+  const activeConversation = {
+    cascadeId: 'first', title: 'First endpoint', isRunning: true, stepCount: 2, sessionCostUsd: 12,
+    context: { totalTokens: 90, limitTokens: 100, assistantTokens: 90 },
+  };
+  telemetryStore.setState({ telemetry: { activeConversation } }, { sync: true });
+  const view = LiveOverviewView();
+  t.after(() => {
+    view.destroy();
+    telemetryStore.setState(previousTelemetry, { sync: true });
+    uiStore.setState(previousUi, { sync: true });
+    setI18nLanguage(previousLanguage);
+    globalThis.document = previousDocument;
+  });
+  const pct = view.el.querySelector('.ctx-summary-pct');
+  const meter = view.el.querySelector('.ctx-segment-meter');
+  const matrix = view.el.querySelector('.telemetry-matrix');
+  assert.equal(pct.textContent, '90%');
+  assert.match(matrix.textContent, /\$12\.00/);
+  assert.ok(view.el.querySelector('.live-task-title'));
+  const ticker = intervals.mock.calls.find((call) => call.arguments[1] === 1000).result;
+
+  resetTelemetryForEndpointSwitch();
+  await Promise.resolve();
+  assert.equal(pct.textContent, '—');
+  assert.equal(meter.getAttribute('aria-valuenow'), '0');
+  assert.equal(meter.classList.contains('is-shimmer'), false);
+  assert.doesNotMatch(matrix.textContent, /12\.00/);
+  assert.equal(view.el.querySelector('.live-task-title'), null);
+  assert.ok(clears.mock.calls.some((call) => call.arguments[0] === ticker));
+
+  telemetryStore.setState({ telemetry: { activeConversation: {
+    cascadeId: 'second', context: { totalTokens: 25, limitTokens: 100 },
+  } } }, { sync: true });
+  assert.equal(pct.textContent, '25%');
+  uiStore.setState({ activeView: 'settings' }, { sync: true });
+  resetTelemetryForEndpointSwitch();
+  await Promise.resolve();
+  uiStore.setState({ activeView: 'overview' }, { sync: true });
+  assert.equal(pct.textContent, '—');
+});
 
 test('modernUi schema normalization defaults to true, upgrades 1.5.2 settings without modernUi key to true, and respects explicit false', () => {
   assert.equal(DEFAULT_SETTINGS_SCHEMA.language, 'zh-CN');
@@ -2070,10 +2138,10 @@ test('StepTrendChart computes robust 4-metric scales and StepsDetailView switche
   const modeBtns = view.refs.viewModeSwitchEl.querySelectorAll('.steps-view-mode-btn');
   assert.deepEqual(
     modeBtns.map((b) => b.getAttribute('data-mode')),
-    ['table', 'dots', 'curve'],
-    'View mode switch places table leftmost followed by dots and curve'
+    ['table', 'curve', 'dots'],
+    'View mode switch places table leftmost followed by curve and dots'
   );
-  const [tableBtn, dotsBtn, curveBtn] = modeBtns;
+  const [tableBtn, curveBtn, dotsBtn] = modeBtns;
 
   assert.equal(view.refs.stepTrendChart.el.hasAttribute('hidden'), true, 'Chart hidden by default in table mode');
   assert.equal(view.refs.stepsScroll.el.hasAttribute('hidden'), false, 'Table visible by default in table mode');
@@ -2434,52 +2502,98 @@ test('Modern UI table draws row dividers and scopes the cell shadow to the defau
   assert.match(stylesCss, /\[data-modern-ui="true"\] \.data-table tbody tr:last-child td\s*\{\s*border-bottom:\s*none;/);
 });
 
-test('Liquid Glass floating overlay tokens improve contrast in light and dark', () => {
+test('Liquid Glass floating overlay tokens balance optical translucency, readability, and restrained dark rims', () => {
   const stylesCss = fs.readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   const cardGradient = /^linear-gradient\(\s*160deg,\s*rgba\(255, 255, 255, ([\d.]+)\) 0%,\s*rgba\(255, 255, 255, ([\d.]+)\) 52%,\s*rgba\(255, 255, 255, ([\d.]+)\) 100%\s*\)$/;
   const schemes = [
     {
       name: 'light',
       block: /^:root,\s*:host\s*\{([^}]+)\}/m,
-      ink: 'rgba(17, 17, 19, 0.62)',
-      wash: 'rgba(246, 248, 252, 0.38)',
-      cardOpacity: [0.60, 0.44, 0.52],
+      ink1: 'rgba(12, 14, 18, 0.94)',
+      ink2: 'rgba(15, 18, 24, 0.74)',
+      ink3: 'rgba(17, 17, 19, 0.62)',
+      wash: 'rgba(250, 252, 255, 0.16)',
+      backdrop: 'blur(14px) saturate(195%) brightness(1.03)',
+      fresnelOpacity: '1',
+      shellBorder: 'rgba(255, 255, 255, 0.56)',
+      cardBorder: 'rgba(255, 255, 255, 0.62)',
+      tileBorder: 'rgba(17, 17, 19, 0.065)',
+      cardOpacity: [0.34, 0.22, 0.28],
+      tableCardOpacity: [0.39, 0.27, 0.33],
       sheen: 'rgba(255, 255, 255, 0.18)',
       sheenRim: 'rgba(255, 255, 255, 0.98)',
     },
     {
       name: 'dark',
       block: /^:root\[data-color-scheme="dark"\],\s*:host\(\[data-color-scheme="dark"\]\),\s*\[data-color-scheme="dark"\]\s*\{([^}]+)\}/m,
-      ink: 'rgba(255, 255, 255, 0.62)',
-      wash: 'rgba(20, 22, 28, 0.44)',
-      cardOpacity: [0.11, 0.06, 0.08],
+      ink1: 'rgba(255, 255, 255, 0.96)',
+      ink2: 'rgba(255, 255, 255, 0.76)',
+      ink3: 'rgba(255, 255, 255, 0.62)',
+      wash: 'rgba(18, 20, 28, 0.24)',
+      backdrop: 'blur(16px) saturate(190%) brightness(0.95) contrast(1.05)',
+      fresnelOpacity: '0',
+      shellBorder: 'rgba(255, 255, 255, 0.11)',
+      cardBorder: 'rgba(255, 255, 255, 0.085)',
+      tileBorder: 'rgba(255, 255, 255, 0.06)',
+      cardOpacity: [0.09, 0.04, 0.06],
+      tableCardOpacity: [0.115, 0.06, 0.08],
       sheen: 'rgba(255, 255, 255, 0.10)',
       sheenRim: 'rgba(255, 255, 255, 0.72)',
     },
   ];
-  for (const { name, block, ink, wash, cardOpacity, sheen, sheenRim } of schemes) {
+  for (const {
+    name,
+    block,
+    ink1,
+    ink2,
+    ink3,
+    wash,
+    backdrop,
+    fresnelOpacity,
+    shellBorder,
+    cardBorder,
+    tileBorder,
+    cardOpacity,
+    tableCardOpacity,
+    sheen,
+    sheenRim,
+  } of schemes) {
     const match = stylesCss.match(block);
     assert.ok(match, `${name} token block ships in the bundle`);
     const tokens = Object.fromEntries(
       [...match[1].matchAll(/(--lg-[\w-]+):\s*([^;]+);/g)].map(([, key, value]) => [key, value])
     );
-    assert.equal(tokens['--lg-ink-3'], ink, `${name} tertiary ink`);
+    assert.equal(tokens['--lg-ink-1'], ink1, `${name} primary ink`);
+    assert.equal(tokens['--lg-ink-2'], ink2, `${name} secondary ink`);
+    assert.equal(tokens['--lg-ink-3'], ink3, `${name} tertiary ink`);
     assert.equal(tokens['--lg-wash-overlay'], wash, `${name} overlay wash`);
+    assert.equal(tokens['--lg-overlay-backdrop'], backdrop, `${name} overlay optical backdrop`);
+    assert.equal(tokens['--lg-overlay-fresnel-opacity'], fresnelOpacity, `${name} overlay fresnel rim opacity`);
+    assert.equal(tokens['--lg-overlay-shell-border'], shellBorder, `${name} overlay shell border`);
+    assert.equal(tokens['--lg-overlay-card-border'], cardBorder, `${name} overlay card border`);
+    assert.equal(tokens['--lg-overlay-tile-border'], tileBorder, `${name} overlay KPI tile border`);
+    assert.ok(tokens['--lg-overlay-text-halo'], `${name} overlay legibility halo`);
     assert.equal(tokens['--lg-sheen'], sheen, `${name} whisper-thin top sheen`);
     assert.equal(tokens['--lg-sheen-rim'], sheenRim, `${name} specular rim core`);
     assert.match(tokens['--lg-sheen-rim-tint'] || '', /^color-mix\(in srgb, var\(--lg-accent\) \d+%, transparent\)$/, `${name} rim tint`);
     const resting = tokens['--lg-overlay-card-bg']?.match(cardGradient);
     const hovered = tokens['--lg-overlay-card-hover']?.match(cardGradient);
-    assert.ok(resting && hovered, `${name} card gradients share the same angle and stops`);
-    assert.deepEqual(resting.slice(1).map(Number), cardOpacity, `${name} resting opacity`);
+    const tableResting = tokens['--lg-overlay-table-card-bg']?.match(cardGradient);
+    const tableHovered = tokens['--lg-overlay-table-card-hover']?.match(cardGradient);
+    assert.ok(resting && hovered && tableResting && tableHovered, `${name} overlay card gradients share angle and stops`);
+    assert.deepEqual(resting.slice(1).map(Number), cardOpacity, `${name} resting card opacity`);
+    assert.deepEqual(tableResting.slice(1).map(Number), tableCardOpacity, `${name} resting table card opacity`);
     for (const [index, alpha] of hovered.slice(1).map(Number).entries()) {
-      assert.ok(alpha > cardOpacity[index] && alpha < 1, `${name} hover raises opacity at stop ${index + 1}`);
+      assert.ok(alpha > cardOpacity[index] && alpha < 1, `${name} hover raises card opacity at stop ${index + 1}`);
+    }
+    for (const [index, alpha] of tableHovered.slice(1).map(Number).entries()) {
+      assert.ok(alpha > tableCardOpacity[index] && alpha < 1, `${name} hover raises table card opacity at stop ${index + 1}`);
     }
   }
   const aliasRule = stylesCss.match(
-    /(\[data-ui-theme="liquid-glass"\]\.wm-popover-panel,[^{}]+)\{\s*--lg-card-bg:\s*var\(--lg-overlay-card-bg\);\s*--lg-card-hover:\s*var\(--lg-overlay-card-hover\);\s*\}/
+    /(\[data-ui-theme="liquid-glass"\]\.wm-popover-panel,[^{}]+)\{\s*--lg-card-bg:\s*var\(--lg-overlay-card-bg\);\s*--lg-card-hover:\s*var\(--lg-overlay-card-hover\);\s*--lg-rim-edge:\s*var\(--lg-overlay-card-border\);\s*--lg-rim-top:\s*var\(--lg-overlay-rim-top\);\s*--lg-rim-side:\s*var\(--lg-overlay-rim-side\);\s*--lg-rim-bottom:\s*var\(--lg-overlay-rim-bottom\);\s*--lg-rim-outer:\s*var\(--lg-overlay-tile-border\);\s*--lg-tile-rim-top:\s*var\(--lg-overlay-tile-rim-top\);\s*\}/
   );
-  assert.ok(aliasRule, 'floating overlay shells alias --lg-card-bg and --lg-card-hover to overlay card tokens');
+  assert.ok(aliasRule, 'floating overlay shells alias card fills and restrained overlay rim tokens');
   const aliasSelectors = aliasRule[1].trim().split(/,\s*/);
   for (const selector of [
     '[data-ui-theme="liquid-glass"].wm-popover-panel',
@@ -2487,11 +2601,15 @@ test('Liquid Glass floating overlay tokens improve contrast in light and dark', 
     ':host([data-ui-theme="liquid-glass"]) .wm-popover-panel',
     ':host([data-ui-theme="liquid-glass"]) .wm-hover-tip',
   ]) {
-    assert.ok(aliasSelectors.includes(selector), `${selector} binds overlay card fill tokens`);
+    assert.ok(aliasSelectors.includes(selector), `${selector} binds overlay card fill & rim tokens`);
   }
+  assert.match(
+    stylesCss,
+    /\[data-ui-theme="liquid-glass"\]\.wm-popover-panel \.steps-embedded-panel,\s*:host\(\[data-ui-theme="liquid-glass"\]\) \.wm-popover-panel \.steps-embedded-panel\s*\{\s*--lg-card-bg:\s*var\(--lg-overlay-table-card-bg\);\s*--lg-card-hover:\s*var\(--lg-overlay-table-card-hover\);\s*\}/
+  );
 });
 
-test('Liquid Glass floating overlays share a stronger blur and avoid double-blurring nested cards', () => {
+test('Liquid Glass floating overlays use tokenized optical backdrop, light-only Fresnel rim, and avoid double-blurring nested cards', () => {
   const stylesCss = fs.readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   const theme = '[data-ui-theme="liquid-glass"]';
   const sharedSurface = stylesCss.match(
@@ -2508,11 +2626,19 @@ test('Liquid Glass floating overlays share a stronger blur and avoid double-blur
   ]) {
     assert.ok(selectors.includes(selector), `${selector} uses the shared floating overlay material`);
   }
-  assert.match(sharedSurface[2], /^\s*backdrop-filter: blur\(28px\) saturate\(155%\);/m);
-  assert.match(sharedSurface[2], /^\s*-webkit-backdrop-filter: blur\(28px\) saturate\(155%\);/m);
+  assert.match(sharedSurface[2], /^\s*backdrop-filter: var\(--lg-overlay-backdrop\);/m);
+  assert.match(sharedSurface[2], /^\s*-webkit-backdrop-filter: var\(--lg-overlay-backdrop\);/m);
   assert.doesNotMatch(
     stylesCss,
     /(?:data-color-scheme="dark"[^}]*data-ui-theme="liquid-glass"|data-ui-theme="liquid-glass"[^}]*data-color-scheme="dark")[^{]*\.wm-(?:popover-panel|hover-tip|floating-pill)[^{]*\{[^}]*backdrop-filter:/
+  );
+  assert.match(
+    stylesCss,
+    /\[data-ui-theme="liquid-glass"\]\.wm-popover-panel::before,[\s\S]*?background:\s*var\(--lg-overlay-fresnel-rim\);\s*opacity:\s*var\(--lg-overlay-fresnel-opacity\);[\s\S]*?mask-composite:\s*exclude;/
+  );
+  assert.match(
+    stylesCss,
+    /\[data-ui-theme="liquid-glass"\]\.wm-popover-panel \.data-table td,[\s\S]*?text-shadow:\s*var\(--lg-overlay-text-halo\);/
   );
   const nestedReset = stylesCss.match(
     /(\[data-ui-theme="liquid-glass"\]\.wm-popover-panel \.panel,[^{}]+)\{\s*backdrop-filter:\s*none;\s*-webkit-backdrop-filter:\s*none;\s*\}/
@@ -3008,8 +3134,8 @@ test('StepTrendChart parseColorWithAlpha converts hsl/rgb/hex colors cleanly and
     'rgba(255, 149, 0, 0.24)'
   );
 
-  assert.match(stylesCss, /--lg-ink-2:\s*rgba\(17,\s*17,\s*19,\s*0\.70\);/);
-  assert.match(stylesCss, /--lg-ink-2:\s*rgba\(255,\s*255,\s*255,\s*0\.72\);/);
+  assert.match(stylesCss, /--lg-ink-2:\s*rgba\(15,\s*18,\s*24,\s*0\.74\);/);
+  assert.match(stylesCss, /--lg-ink-2:\s*rgba\(255,\s*255,\s*255,\s*0\.76\);/);
 });
 
 test('StepTrendChart pointer hit-testing aligns with padded curve/dot positions and out-of-range timestamps fall back safely', async (t) => {
@@ -3096,5 +3222,12 @@ test('Inline steps filter dropdowns use concentric radii, sans tabular meta nume
   assert.match(
     stylesCss,
     /\[data-ui-theme="liquid-glass"\] \.select-checkbox\.is-checked\s*\{[^}]*background:\s*var\(--lg-accent\);\s*border-color:\s*var\(--lg-accent\);/
+  );
+  // Dedicated Liquid Glass heatmap month-edge token remains visible in dark overlays even when --lg-overlay-rim-side is transparent
+  assert.match(stylesCss, /--lg-hm-month-edge:\s*rgba\(255,\s*255,\s*255,\s*0\.56\);/);
+  assert.match(stylesCss, /--lg-hm-month-edge:\s*rgba\(255,\s*255,\s*255,\s*0\.14\);/);
+  assert.match(
+    stylesCss,
+    /\[data-ui-theme="liquid-glass"\] \.trend-heatmap-stage\s*\{[^}]*--hm-month-edge:\s*var\(--lg-hm-month-edge\);/
   );
 });

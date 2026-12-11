@@ -2,6 +2,40 @@
 
 All notable changes to **AGY Monitor** are documented in this file.
 
+## [1.3.2] - 2026-12
+
+### 更新内容
+
+- **液态玻璃光学质感与悬浮窗交互升级**：
+  - 升级悬浮窗与浮层的液态玻璃光学材质：浅色模式采用高通透半透明玻璃背板、斜向 Fresnel 亮边与轻柔文字对比护晕；暗色模式优化克制单层细边框、移除左侧接缝伪影，并拆分独立热力图月界线令牌（`--lg-hm-month-edge`）确保暗色浮层下月界线清晰可见。
+  - 悬浮窗挂载模式默认改为右下角紧凑尺寸（`420×620`），新增 `top` / `left` / `top-left` / `bottom-left` 向内缩放手柄，支持跨重启持久化保存位置、尺寸、折叠与锁定状态至后端 `settings.json`（含离线本地兜底、恢复后空闲轮询自动补写、切模式保活队列、重置全部设置同步清理本地缓存）。
+  - 悬浮窗顶栏与折叠胶囊改用清晰静态数字渲染，消除滚动数字轮在紧凑标题栏中的发虚与字距偏宽问题。
+- **明细视图与偏好设置精简统一**：
+  - 「按步明细」切换顺序调整为 **列表 / 曲线 / 点阵**，与默认使用习惯保持一致。
+  - 「模型名称格式」收口为二选一：**简洁（如 `4-neon-high`）** 与 **完整（如 `gemini-4-neon-high`）**；完整模式自动保留思考强度后缀（`-xhigh` / `-high` / `-medium` / `-low` 等）同时在悬停提示中保留原始上游响应 ID，历史 `upstream_compact` 配置自动平滑迁移至完整模式。
+  - 精炼中英文「偏好设置」文案并同步更新双语 README 术语。
+- **全仓审计修复与底层稳定性加固**：
+  - **后端与数据持久化**：修复延迟恢复旧版 JSON 迁移时覆盖 SQLite 新数据的风险并支持归档重命名失败后启动重试；为旧版 JSON 缓存复用校验增加 SHA-256 摘要，消除 Windows NTFS 粗粒度时间戳同 tick 覆盖误复用；加固端点切换与远程 SSH/LS 路由、原子写入与跨平台快捷方式/启动器配置。
+  - **前端与桥接一致性**：修复端点切换期间排队的 CDP 动作误发往新端点、重复触发宿主重启、用量范围切换与导出/强制刷新错位、图表/热力图下钻时间边界多含下一分钟、切端点后实时总览残留旧会话读数、关闭最后一个 IDE 聊天窗后跟随当前窗口卡死等审计问题。
+- 将 `agy-monitor.zip` 解压至 `~/.gemini/config/plugins/` 以得到 `agy-monitor/` 目录，或在应用内点击「更新」一键升级，然后重启宿主。构建、自动化测试（321 项）和发布包打包均已通过。
+
+### What's Changed
+
+- **Liquid Glass Optics & Floating Window Upgrades**:
+  - Refined Liquid Glass overlay optics across light and dark polarities: crisp translucent frosted glass with diagonal Fresnel specular rims and subtle text legibility halos in light mode, restrained single-stroke borders without left-edge seams in dark mode, and a dedicated `--lg-hm-month-edge` token so Consumption heatmap month boundaries remain clearly visible in dark overlays.
+  - Updated Floating mount mode to anchor compactly at the bottom-right (`420×620`), added inward `top` / `left` / `top-left` / `bottom-left` resize handles, and persisted floating geometry, collapsed, and lock state across host restarts via `settings.json` (with offline `localStorage` fallback, idle-poll retry on recovery, mode-switch write queue preservation, gesture-safe external sync, and `localStorage` cleanup on Reset All Settings).
+  - Switched floating titlebar and collapsed pill summary slots to crisp static numerals, eliminating odometer reel blur and uneven spacing in compact headers.
+- **Step Details Order, Model Display & Preferences Polish**:
+  - Reordered the embedded Step Details view switcher to **Table / Curve / Dots**.
+  - Consolidated **Model Name Format** to two clear options — **Short (e.g. `4-neon-high`)** and **Full (e.g. `gemini-4-neon-high`)** — preserving thinking-effort suffixes in Full mode while keeping raw upstream response IDs in hover tooltips and seamlessly normalizing legacy `upstream_compact` configs to `upstream`.
+  - Refined bilingual Preferences copy and synced `README.md` / `README.zh-CN.md` terminology.
+- **Full-Repo Audit Fixes & Storage Hardening**:
+  - **Backend & Storage**: Prevented delayed legacy JSON migrations from overwriting newer SQLite rows and added retryable legacy archival (`legacy_json_archive_pending`); added SHA-256 verification to `trajectory-cache-file.mjs` to eliminate coarse-tick NTFS same-length overwrite collisions; hardened endpoint routing, atomic writes, and Windows/desktop launcher provisioning.
+  - **Frontend & Bridge Consistency**: Fixed cross-endpoint CDP action bleed on endpoint switch, duplicate host relaunch fallback triggers, Consumption range/export races, exclusive-end drill-down off-by-one boundaries, stale Live Overview widgets during endpoint resets, and pinned closed-chat routes in IDE follow mode.
+- Extract `agy-monitor.zip` into `~/.gemini/config/plugins/` to create the `agy-monitor/` directory, or click **Update** in the app, then restart the host. The build, automated tests (321 passing), and release packaging passed.
+
+[Full Changelog](https://github.com/infinitex233/AGY-Monitor/compare/v1.3.1...v1.3.2)
+
 ## [1.3.1] - 2026-12
 
 ### 更新内容

@@ -23,6 +23,7 @@ import {
   formatPctNumber,
   formatTokensPrecise,
   formatUsd,
+  isFullyUnpricedModel,
   mergeModelsByDisplayName,
   normalizeModelDisplayMode,
   normalizeOrchestratorIdDisplayMode,
@@ -41,6 +42,7 @@ import { i18nStore, t } from '../i18n/index.js';
 import { createSvgIcon, patchSvgIcon } from '../icons/SvgIcon.js';
 import { ActionMenu } from '../components/ui/ActionMenu.js';
 import {
+  matchesConsumptionRange,
   prefetchConsumptionPresets,
   selectConsumptionTimeRange,
   telemetryStore,
@@ -122,10 +124,8 @@ function readConsumptionModelSortValue(m, sortKey, totalTokens) {
     case 'tokens':
       return Number.isFinite(Number(m.totalTokens)) ? Number(m.totalTokens) : 0;
     case 'cost': {
-      const calls = Number(m.calls || 0);
       const cVal = Number(m.costUsd || 0);
-      const isUnpriced = calls > 0 && Number(m.unpricedCalls || 0) >= calls && !(cVal > 0);
-      return isUnpriced || !Number.isFinite(cVal) ? null : cVal;
+      return isFullyUnpricedModel(m) || !Number.isFinite(cVal) ? null : cVal;
     }
     case 'cache':
       return m.cacheHitPct != null && Number.isFinite(Number(m.cacheHitPct))
@@ -304,6 +304,12 @@ export const ConsumptionView = defineComponent({
     const heroAvgSpeedEl = h('strong', { className: 'cons-hero-speed text-mono', text: '--' });
 
     const overviewSegBar = createFourSegmentBar();
+    function getExportTelemetry() {
+      const { telemetry, selectedTimeRange, customStartMs, customEndMs } = telemetryStore.getState();
+      return matchesConsumptionRange(
+        telemetry?.consumption?.selectedRange, selectedTimeRange, customStartMs, customEndMs
+      ) ? telemetry : null;
+    }
     const consExportMenu = ActionMenu({
       ariaLabel: t('cons.exportMenuAria'),
       className: 'cons-export-menu',
@@ -314,20 +320,13 @@ export const ConsumptionView = defineComponent({
           label: t('cons.exportXlsx'),
           title: t('cons.exportXlsxTip'),
           onSelect: () => {
-            const cons = latestSlice?.consumption;
-            if (!cons) return;
-            const displaySettings = {
-              modelDisplayMode: latestSlice?.modelDisplayMode,
-              showUpstreamModel: latestSlice?.showUpstreamModel,
-              orchestratorIdMode: latestSlice?.orchestratorIdMode,
-            };
-            const bytes = buildConsumptionXlsx(cons, latestSlice?.modelBreakdown || [], {
-              displaySettings,
+            const telemetry = getExportTelemetry();
+            if (!telemetry) return;
+            const { consumption, modelBreakdown, settings } = telemetry;
+            const bytes = buildConsumptionXlsx(consumption, modelBreakdown || [], {
+              displaySettings: settings,
             });
-            const baseName = buildConsumptionExportBaseName(
-              cons,
-              latestSlice?.range || 'all'
-            );
+            const baseName = buildConsumptionExportBaseName(consumption, consumption.selectedRange.key);
             void exportBinaryFileWithFeedback(
               sanitizeExportFilename(baseName, 'xlsx'),
               bytes
@@ -340,15 +339,11 @@ export const ConsumptionView = defineComponent({
           label: t('cons.exportMd'),
           title: t('cons.exportMdTip'),
           onSelect: () => {
-            const cons = latestSlice?.consumption;
-            if (!cons) return;
-            const displaySettings = {
-              modelDisplayMode: latestSlice?.modelDisplayMode,
-              showUpstreamModel: latestSlice?.showUpstreamModel,
-              orchestratorIdMode: latestSlice?.orchestratorIdMode,
-            };
-            const md = buildConsumptionMarkdownReport(cons, latestSlice?.modelBreakdown || [], {
-              displaySettings,
+            const telemetry = getExportTelemetry();
+            if (!telemetry) return;
+            const { consumption, modelBreakdown, settings } = telemetry;
+            const md = buildConsumptionMarkdownReport(consumption, modelBreakdown || [], {
+              displaySettings: settings,
             });
             void copyTextWithFeedback(md, t('cons.exportMdDone'));
           },
@@ -398,9 +393,9 @@ export const ConsumptionView = defineComponent({
       heroTokenSplitSub,
     ]);
 
-    function drillDownToTimeRange(startMs, endMs) {
+    function drillDownToTimeRange(startMs, endMsExclusive) {
       const minMs = floorToStartOfMinuteMs(startMs);
-      const maxMs = ceilToEndOfMinuteMs(endMs);
+      const maxMs = ceilToEndOfMinuteMs(endMsExclusive - 1);
       if (!(minMs > 0) || !(maxMs > minMs)) return;
       draftStartMs = minMs;
       draftEndMs = maxMs;
@@ -666,7 +661,11 @@ export const ConsumptionView = defineComponent({
       }
 
       // 极少数缓存未命中时（如自定义新区间或进页瞬间抢点），跳过用旧趋势/模型跑无效半更新重绘，待几毫秒后单帧原子绘制
-      if (rangeInfo.key && slice.range && rangeInfo.key !== slice.range) {
+      const rangeMatches = matchesConsumptionRange(
+        rangeInfo, slice.range, slice.customStartMs, slice.customEndMs
+      );
+      if (rangeInfo.key && !rangeMatches) {
+        consExportMenu.refs.setHidden(true);
         return;
       }
 
@@ -675,6 +674,7 @@ export const ConsumptionView = defineComponent({
           ? cons.presets[slice.range]
           : null;
       const acct = cons.account || preset?.account || {};
+      consExportMenu.refs.setHidden(!rangeMatches || !(acct.totalTokens > 0 || acct.calls > 0));
       const dateSpan = formatDateSpanBadge(rangeInfo.startMs, rangeInfo.endMs);
       const locale = i18nStore.getState().locale;
       const renderTuple = [
@@ -746,7 +746,6 @@ export const ConsumptionView = defineComponent({
       patchText(heroCostUsd, formatUsd(costUsd));
       patchText(cacheHitPctEl, formatPctNumber(acct.cacheHitPct ?? 0, { withSymbol: true }));
       patchText(heroAvgSpeedEl, formatModelSpeedCell(avgSpeed));
-      consExportMenu.refs.setHidden(!(totalTokens > 0 || Number(acct.calls || 0) > 0));
 
       overviewSegBar.update({
         inputTokens,
@@ -813,10 +812,9 @@ export const ConsumptionView = defineComponent({
           patchText(refs.tokEl, formatTokensPrecise(tokVal));
           const calls = Number(m.calls || 0);
           const cVal = Number(m.costUsd || 0);
-          const isUnpriced = calls > 0 && Number(m.unpricedCalls || 0) >= calls && !(cVal > 0);
           patchText(
             refs.costEl,
-            isUnpriced ? '—' : formatUsd(cVal, { precise: cVal > 0 && cVal < 0.01 })
+            isFullyUnpricedModel(m) ? '—' : formatUsd(cVal, { precise: cVal > 0 && cVal < 0.01 })
           );
           patchText(refs.cacheEl, formatPctNumber(m.cacheHitPct ?? 0, { withSymbol: true }));
           patchText(refs.speedEl, formatModelSpeedCell(m.avgTokPerSec));

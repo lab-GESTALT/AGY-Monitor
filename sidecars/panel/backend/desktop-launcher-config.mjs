@@ -114,89 +114,6 @@ export function ensureRemoteDebugFlagInArgs(rawArgs, { enabled = true } = {}) {
   };
 }
 
-/**
- * 解析并无损修补 Windows `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 自启命令行字符串。
- * 严格仅匹配目标可执行文件名为 `Antigravity.exe` 的项（排除 `Antigravity IDE.exe` 及无关程序）。
- *
- * @param {unknown} rawValue
- * @param {{ enabled?: boolean }} [options]
- * @returns {{ matched: boolean, changed: boolean, configured: boolean, value: string }}
- */
-export function patchWindowsRunRegistryCommand(rawValue, { enabled = true } = {}) {
-  const raw = String(rawValue ?? '').trim();
-  if (!raw) {
-    return { matched: false, changed: false, configured: false, value: raw };
-  }
-  const m = raw.match(/^\s*(?:"([^"]+)"|([^\s"]+))([\s\S]*)$/);
-  if (!m) {
-    return { matched: false, changed: false, configured: false, value: raw };
-  }
-  const exePath = String(m[1] || m[2] || '').trim();
-  const exeLeaf = exePath.split(/[\\/]/).pop() || '';
-  if (exeLeaf.toLowerCase() !== 'antigravity.exe') {
-    return { matched: false, changed: false, configured: false, value: raw };
-  }
-  const quotedExe = m[1] ? `"${exePath}"` : /\s/.test(exePath) ? `"${exePath}"` : exePath;
-  const patchedArgs = ensureRemoteDebugFlagInArgs(m[3] || '', { enabled });
-  const nextValue = patchedArgs.args ? `${quotedExe} ${patchedArgs.args}` : quotedExe;
-  return {
-    matched: true,
-    changed: nextValue !== raw,
-    configured: patchedArgs.configured,
-    value: nextValue,
-  };
-}
-
-/**
- * 解析并无损修补 Windows `HKCU\Software\Classes\...\shell\open\command` 协议与文件关联命令行。
- * 将 `--remote-debugging-port=0` 置于主程序路径之后、原有 `--` 或 `"%1"` 占位符之前，确保 Chromium 将其识别为开关而非文件路径。
- *
- * @param {unknown} rawValue
- * @param {{ enabled?: boolean }} [options]
- * @returns {{ matched: boolean, changed: boolean, configured: boolean, value: string }}
- */
-export function patchWindowsShellOpenCommand(rawValue, { enabled = true } = {}) {
-  const raw = String(rawValue ?? '').trim();
-  if (!raw) {
-    return { matched: false, changed: false, configured: false, value: raw };
-  }
-  const m = raw.match(/^\s*(?:"([^"]+)"|([^\s"]+))([\s\S]*)$/);
-  if (!m) {
-    return { matched: false, changed: false, configured: false, value: raw };
-  }
-  const exePath = String(m[1] || m[2] || '').trim();
-  const exeLeaf = exePath.split(/[\\/]/).pop() || '';
-  if (exeLeaf.toLowerCase() !== 'antigravity.exe') {
-    return { matched: false, changed: false, configured: false, value: raw };
-  }
-  const quotedExe = m[1] ? `"${exePath}"` : /\s/.test(exePath) ? `"${exePath}"` : exePath;
-  const rest = String(m[3] || '').trim();
-
-  if (enabled) {
-    if (REMOTE_DEBUG_ANY_RE.test(rest)) {
-      return { matched: true, changed: false, configured: true, value: raw };
-    }
-    const nextValue = rest
-      ? `${quotedExe} ${REMOTE_DEBUG_LAUNCH_FLAG} ${rest}`
-      : `${quotedExe} ${REMOTE_DEBUG_LAUNCH_FLAG}`;
-    return {
-      matched: true,
-      changed: nextValue !== raw,
-      configured: true,
-      value: nextValue,
-    };
-  }
-
-  const stripped = ensureRemoteDebugFlagInArgs(rest, { enabled: false });
-  const nextValue = stripped.args ? `${quotedExe} ${stripped.args}` : quotedExe;
-  return {
-    matched: true,
-    changed: nextValue !== raw,
-    configured: stripped.configured,
-    value: nextValue,
-  };
-}
-
 function isLinuxAntigravityDesktopLeaf(leaf) {
   const lower = String(leaf || '').trim().toLowerCase();
   if (!lower || lower.includes('ide')) return false;
@@ -1326,7 +1243,7 @@ function buildReadonlyShortcutPatchPsBlock() {
     '              $qExe = if ($Matches[1] -or $exeCand -match \'\\s\') { \'"\' + $exeCand + \'"\' } else { $exeCand }',
     "              $nextVal = ($qExe + ' ' + ($restPart.Trim() + ' --remote-debugging-port=0').Trim()).Trim()",
     '              $wk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($subPath, $true)',
-    '              if ($wk) { $wk.SetValue($valName, $nextVal, [Microsoft.Win32.RegistryValueKind]::String); $wk.Close() }',
+    '              if ($wk) { $wk.SetValue($valName, $nextVal, $wk.GetValueKind($valName)); $wk.Close() }',
     '            }',
     '          }',
     '        }',
@@ -1348,7 +1265,7 @@ function buildReadonlyShortcutPatchPsBlock() {
     '            $qExe = if ($Matches[1] -or $exeCand -match \'\\s\') { \'"\' + $exeCand + \'"\' } else { $exeCand }',
     "            $nextOpen = if ($restOpen) { $qExe + ' --remote-debugging-port=0 ' + $restOpen } else { $qExe + ' --remote-debugging-port=0' }",
     '            $wk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($relKey, $true)',
-    "            if ($wk) { $wk.SetValue('', $nextOpen, [Microsoft.Win32.RegistryValueKind]::String); $wk.Close() }",
+    "            if ($wk) { $wk.SetValue('', $nextOpen, $wk.GetValueKind('')); $wk.Close() }",
     '          }',
     '        }',
     '      }',

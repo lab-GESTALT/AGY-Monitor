@@ -404,18 +404,6 @@ export function formatElapsedSec(seconds) {
 
 export { normalizeModelDisplayMode };
 
-/**
- * 隐藏原始模型 ID 开头的 `gemini-`、`claude-`、`gpt-` 厂商前缀以节省单行表格空间（确保剥离后非空）。
- *
- * @param {string} rawText
- * @returns {string}
- */
-function stripVendorModelPrefix(rawText) {
-  return String(rawText || '')
-    .trim()
-    .replace(/^(?:gemini|claude|gpt)-(?=.+)/i, '');
-}
-
 function stripCompactionMarker(rawText) {
   return String(rawText || '')
     .replace(/(?:·(?:压缩|compact)|\[自动压缩\]|\[auto[- ]?compact\])\s*$/iu, '')
@@ -516,6 +504,33 @@ function extractDynamicOrchVariant(fields = []) {
 
 const GEMINI_SHORT_ALIAS_RE =
   /^(argon|carbon|neon|hydrogen|helix|flash|pro)-(\d+(?:\.\d+)?)(-[a-z0-9.-]+)?$/i;
+
+const THINKING_EFFORT_HAS_RE =
+  /(?:^|[-_\s(])(xhigh|extra[-_]?high|high|medium|low|xlow|extra[-_]?low|max|thinking)(?:$|[-_\s)])/i;
+
+const THINKING_EFFORT_SUFFIX_RE =
+  /(?:^|[-_\s(])(xhigh|extra[-_]?high|high|medium|low|xlow|extra[-_]?low|max|thinking)(?:\s*\))?$/i;
+
+function extractThinkingEffortSuffix(candidates) {
+  for (const raw of candidates) {
+    const clean = stripCompactionMarker(String(raw ?? '')).trim();
+    if (!clean) continue;
+    const match = clean.match(THINKING_EFFORT_SUFFIX_RE);
+    if (!match) continue;
+    const token = match[1].toLowerCase().replace(/_/g, '-');
+    if (token === 'extra-high') return 'xhigh';
+    if (token === 'extra-low') return 'xlow';
+    return token;
+  }
+  return '';
+}
+
+function appendThinkingEffortIfMissing(baseName, hintCandidates) {
+  const base = String(baseName ?? '').trim();
+  if (!base || THINKING_EFFORT_HAS_RE.test(base)) return base;
+  const effort = extractThinkingEffortSuffix(hintCandidates);
+  return effort ? `${base}-${effort}` : base;
+}
 
 /**
  * 将 Gemini 系列精简代号格式化为版本号前置（如 `neon-4-high` -> `4-neon-high`），符合 Gemini 命名习惯。
@@ -724,12 +739,13 @@ export function resolveModelDisplayInfo(target, settings = {}, options = {}) {
         ? labelText || shortText
         : shortText || labelText) || fallback;
   const cleanRawBase = stripCompactionMarker(rawSelected) || fallback;
-  const baseText =
-    modelDisplayMode === 'upstream_compact'
-      ? stripVendorModelPrefix(cleanRawBase) || cleanRawBase
-      : modelDisplayMode === 'short' && !preferLabelInShort
-        ? formatGeminiShortAlias(cleanRawBase)
-        : cleanRawBase;
+  const rawDisplayBase =
+    modelDisplayMode === 'short' && !preferLabelInShort
+      ? formatGeminiShortAlias(cleanRawBase)
+      : cleanRawBase;
+  const baseText = showUpstream
+    ? appendThinkingEffortIfMissing(rawDisplayBase, [shortText, labelText, modelKeyText])
+    : rawDisplayBase;
   const text = `${baseText}${compactionSuffix}`;
   const fullUpstreamWithSuffix = `${cleanRawBase}${compactionSuffix}`;
   const standardTitle =
@@ -746,6 +762,11 @@ export function resolveModelDisplayInfo(target, settings = {}, options = {}) {
     title: standardTitle,
     isOrchestratorSeries: false,
   };
+}
+
+export function isFullyUnpricedModel(model) {
+  const calls = Number(model.calls || 0);
+  return calls > 0 && Number(model.unpricedCalls || 0) >= calls && !(model.costUsd > 0);
 }
 
 /**
@@ -1264,12 +1285,6 @@ function hashModelSeed32(str) {
   return h >>> 0;
 }
 
-function formatRingSlotHsl(slotIdx, shiftLight = 0) {
-  const [hue, sat, light] = PERCEPTUAL_MODEL_COLOR_RING[slotIdx % PERCEPTUAL_MODEL_COLOR_RING.length];
-  const clampedLight = Math.min(66, Math.max(34, light + shiftLight));
-  return `hsl(${hue} ${sat}% ${clampedLight}%)`;
-}
-
 /**
  * 基于模型标识通过 32 位雪崩哈希映射至 20 色感知均匀色环，确保跨电脑同模型同色且无需硬编码颜色表。
  *
@@ -1280,71 +1295,6 @@ export function resolveDeterministicModelColor(seedOrModel) {
   const seed = getCanonicalModelColorSeed(seedOrModel);
   if (!seed) return 'var(--accent-primary)';
   const h = hashModelSeed32(seed);
-  return formatRingSlotHsl(h % PERCEPTUAL_MODEL_COLOR_RING.length);
-}
-
-/**
- * 为一组模型构建确定性颜色映射表（双遍固有槽位保护）：
- * 1. 所有无槽位冲突的模型 100% 保持其纯哈希固有色，不受长尾模型增减影响；
- * 2. 仅当同屏两个模型恰好落入同一色环槽位时，按严格字典序以互质步长 `+7` 优先探查未被任何模型占用的空闲槽位。
- *
- * @param {Array<object|string>} [models=[]]
- * @returns {Map<string, string>} `canonicalSeed -> hsl(...)`
- */
-export function buildDeterministicModelColorMap(models = []) {
-  const ringLen = PERCEPTUAL_MODEL_COLOR_RING.length;
-  const uniqueSeeds = Array.from(
-    new Set(
-      (Array.isArray(models) ? models : [])
-        .map((m) => getCanonicalModelColorSeed(m))
-        .filter(Boolean)
-    )
-  ).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-
-  const naturalSlotCounts = new Map();
-  for (const seed of uniqueSeeds) {
-    const nat = hashModelSeed32(seed) % ringLen;
-    naturalSlotCounts.set(nat, (naturalSlotCounts.get(nat) || 0) + 1);
-  }
-
-  const usedSlots = new Set();
-  const colorMap = new Map();
-
-  for (const seed of uniqueSeeds) {
-    const h = hashModelSeed32(seed);
-    const nat = h % ringLen;
-    if (!usedSlots.has(nat)) {
-      usedSlots.add(nat);
-      colorMap.set(seed, formatRingSlotHsl(nat));
-      continue;
-    }
-
-    let picked = -1;
-    for (let k = 1; k < ringLen; k++) {
-      const cand = (nat + k * 7) % ringLen;
-      if (!usedSlots.has(cand) && !naturalSlotCounts.has(cand)) {
-        picked = cand;
-        break;
-      }
-    }
-    if (picked < 0) {
-      for (let k = 1; k < ringLen; k++) {
-        const cand = (nat + k * 7) % ringLen;
-        if (!usedSlots.has(cand)) {
-          picked = cand;
-          break;
-        }
-      }
-    }
-
-    if (picked >= 0) {
-      usedSlots.add(picked);
-      colorMap.set(seed, formatRingSlotHsl(picked));
-    } else {
-      const shift = (h >>> 8) & 1 ? 9 : -8;
-      colorMap.set(seed, formatRingSlotHsl(nat, shift));
-    }
-  }
-
-  return colorMap;
+  const [hue, sat, light] = PERCEPTUAL_MODEL_COLOR_RING[h % PERCEPTUAL_MODEL_COLOR_RING.length];
+  return `hsl(${hue} ${sat}% ${light}%)`;
 }

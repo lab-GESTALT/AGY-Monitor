@@ -28,8 +28,6 @@ import {
   ensureRemoteDebugFlagInArgs,
   inspectWindowsLnkBuffer,
   patchLinuxDesktopEntryText,
-  patchWindowsRunRegistryCommand,
-  patchWindowsShellOpenCommand,
   probeWindowsShortcutsFast,
   resolveDesktopHostExecutable,
   resolveWindowsPowerShellExecutable,
@@ -1606,18 +1604,15 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
       ['实时监控', '用量统计', '宿主机性能', '偏好设置']
     );
 
-    // Toggle stepModelSelect: short -> upstream -> upstream_compact -> short
-    assert.ok(modelFormatSelectEl.querySelector('.select-label').textContent.includes('精简代号'));
+    // Toggle stepModelSelect: short -> upstream -> short (2-way concise/full selector)
+    assert.ok(modelFormatSelectEl.querySelector('.select-label').textContent.includes('简洁 (如 4-neon-high)'));
     modelFormatSelectEl.querySelector('.select-trigger').dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.equal(modelFormatSelectEl.querySelectorAll('.select-option').length, 2);
     modelFormatSelectEl.querySelectorAll('.select-option')[1].dispatchEvent({ type: 'click', stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(mockSettings.modelDisplayMode, 'upstream');
     assert.equal(mockSettings.showUpstreamModel, true);
-    modelFormatSelectEl.querySelector('.select-trigger').dispatchEvent({ type: 'click', stopPropagation() {} });
-    modelFormatSelectEl.querySelectorAll('.select-option')[2].dispatchEvent({ type: 'click', stopPropagation() {} });
-    await new Promise((r) => setTimeout(r, 30));
-    assert.equal(mockSettings.modelDisplayMode, 'upstream_compact');
-    assert.equal(mockSettings.showUpstreamModel, true);
+    assert.ok(modelFormatSelectEl.querySelector('.select-label').textContent.includes('完整 (如 gemini-4-neon-high)'));
     modelFormatSelectEl.querySelector('.select-trigger').dispatchEvent({ type: 'click', stopPropagation() {} });
     modelFormatSelectEl.querySelectorAll('.select-option')[0].dispatchEvent({ type: 'click', stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 30));
@@ -1625,7 +1620,7 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     assert.equal(mockSettings.showUpstreamModel, false);
 
     // Exercise each mount mode through the settings control in the compiled bundle.
-    assert.ok(mountSelectEl.querySelector('.select-label').textContent.includes('顶部栏 + 侧边栏'));
+    assert.ok(mountSelectEl.querySelector('.select-label').textContent.includes('顶部栏胶囊'));
     mountSelectEl.querySelector('.select-trigger').dispatchEvent({ type: 'click', stopPropagation() {} });
     assert.deepEqual(
       mountSelectEl.querySelectorAll('.select-option').map((option) => option.getAttribute('data-value')),
@@ -1635,13 +1630,13 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(mockSettings.windowMountMode, 'composer', 'windowMountMode persisted as composer');
     assert.equal(mockSettings.enableWindowOverlay, true);
-    assert.ok(mountSelectEl.querySelector('.select-label').textContent.includes('输入框挂载'));
+    assert.ok(mountSelectEl.querySelector('.select-label').textContent.includes('输入框胶囊'));
     mountSelectEl.querySelector('.select-trigger').dispatchEvent({ type: 'click', stopPropagation() {} });
     mountSelectEl.querySelector('[data-value="floating"]').dispatchEvent({ type: 'click', stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(mockSettings.windowMountMode, 'floating');
     assert.equal(mockSettings.enableWindowOverlay, true);
-    assert.ok(mountSelectEl.querySelector('.select-label').textContent.includes('悬浮窗挂载'));
+    assert.ok(mountSelectEl.querySelector('.select-label').textContent.includes('页内悬浮窗'));
     assert.equal(popoverEl.classList.contains('is-floating'), true);
     assert.equal(ov.isOpen(), true);
     mountSelectEl.querySelector('.select-trigger').dispatchEvent({ type: 'click', stopPropagation() {} });
@@ -1666,8 +1661,8 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
 
     // Maintenance row in General tab: rebuild trajectory cache & 2-step reset confirm
     const maintBtns = generalPane.querySelectorAll('.btn-secondary');
-    const rebuildBtn = maintBtns.find((b) => /重建本地轨迹缓存/.test(b.textContent));
-    const resetAllBtn = maintBtns.find((b) => /恢复全部默认设置/.test(b.textContent));
+    const rebuildBtn = maintBtns.find((b) => /重建缓存/.test(b.textContent));
+    const resetAllBtn = maintBtns.find((b) => /恢复默认/.test(b.textContent));
     rebuildBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(cacheRebuildCalls, 1, 'POST /api/cache/rebuild invoked cleanly');
@@ -2202,6 +2197,33 @@ test('Antigravity IDE argv.json JSONC auto-provisioning preserves comments, upgr
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
+});
+
+test('CDP discovery recovers after an incomplete response and bounds a slowly streaming response', { timeout: 8000 }, async (t) => {
+  let mode = 'incomplete';
+  const server = http.createServer((_req, res) => {
+    if (mode === 'ready') return res.end('[]');
+    res.write('[');
+    if (mode === 'incomplete') return setImmediate(() => res.destroy());
+    const timer = setInterval(() => res.write(' '), 150);
+    const finish = setTimeout(() => res.end(']'), 3500);
+    res.once('close', () => { clearInterval(timer); clearTimeout(finish); });
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  const controller = createWindowBridgeController({
+    env: { ANTIGRAVITY_DEVTOOLS_PORT: String(server.address().port), ANTIGRAVITY_DEVTOOLS_PORT_FILE: 'unused' },
+    getSettingsFn: () => ({ enableWindowOverlay: false }),
+  });
+  t.after(async () => {
+    await controller.stop();
+    server.closeAllConnections();
+    await new Promise((done) => server.close(done));
+  });
+  assert.equal((await controller.syncAllWindows()).reason, 'cdp_unreachable');
+  mode = 'streaming';
+  assert.equal((await controller.syncAllWindows()).reason, 'cdp_unreachable');
+  mode = 'ready';
+  assert.equal((await controller.syncAllWindows()).reason, 'no_targets');
 });
 
 test('Multi-port CDP discovery tolerates stale 2.0 DevToolsActivePort while injecting Antigravity IDE workbench and allowing vscode-file://vscode-app origin', async () => {
@@ -3702,6 +3724,7 @@ test('Headless CLI LS discovery reads daemon/hub_*.json without subprocesses and
 
     let subprocessCalled = false;
     const probedUrls = [];
+    let cancelledBodies = 0;
     const foundViaDaemon = await discoverAntigravityLsEndpoint({
       platform: 'linux',
       daemonDirs: [tmpDir],
@@ -3711,13 +3734,18 @@ test('Headless CLI LS discovery reads daemon/hub_*.json without subprocesses and
         return '';
       },
       fetchFn: async (url, init) => {
-        probedUrls.push({ url, token: init?.headers?.['x-codeium-csrf-token'] });
-        return { ok: url.startsWith('http://127.0.0.1:13019/') };
+        probedUrls.push({ url, redirect: init.redirect });
+        return {
+          ok: url.startsWith('http://127.0.0.1:13019/'),
+          body: { async cancel() { cancelledBodies++; } },
+        };
       },
     });
 
     assert.equal(subprocessCalled, false, 'daemon/hub_*.json hits without spawning ps/ss/lsof');
     assert.equal(probedUrls.length, 1, 'Dead PID hub_dead.json skipped; httpPort probed first');
+    assert.equal(probedUrls[0].redirect, 'error');
+    assert.equal(cancelledBodies, 1);
     assert.equal(foundViaDaemon?.addr, '127.0.0.1:13019');
     assert.equal(foundViaDaemon?.baseUrl, 'http://127.0.0.1:13019');
     assert.equal(foundViaDaemon?.csrfToken, 'live-hub-token');
@@ -4244,8 +4272,8 @@ test('v1.5 feedback E2E: sticky bridge port/token across hot-reloads, CDP->HTTP 
     const modeBtns = popEl.querySelectorAll('.steps-view-mode-btn');
     assert.deepEqual(
       modeBtns.map((b) => b.getAttribute('data-mode')),
-      ['table', 'dots', 'curve'],
-      'StepsDetailView places table leftmost followed by dots and curve'
+      ['table', 'curve', 'dots'],
+      'StepsDetailView places table leftmost followed by curve and dots'
     );
     const tableModeBtn = modeBtns.find((b) => b.getAttribute('data-mode') === 'table');
     const dotsModeBtn = modeBtns.find((b) => b.getAttribute('data-mode') === 'dots');
@@ -4277,19 +4305,19 @@ test('v1.5 feedback E2E: sticky bridge port/token across hot-reloads, CDP->HTTP 
     tableModeBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 15));
 
-    // Verify trimmed raw IDs (hiding gemini-, claude-, gpt-) AND whole-row compaction tint (no inline ·压缩)
+    // Verify legacy upstream_compact normalizes to full upstream IDs AND whole-row compaction tint (no inline ·压缩)
     const bodyRows = stepTable.querySelector('tbody').querySelectorAll('tr');
     assert.equal(bodyRows.length, 3);
 
     const row0ModelName = bodyRows[0].querySelector('.step-model-name').textContent;
-    assert.equal(row0ModelName, '4-hydrogen', 'Strips gemini- prefix from gemini-4-hydrogen');
+    assert.equal(row0ModelName, 'gemini-4-hydrogen', 'Legacy upstream_compact displays full upstream ID consistent with Settings');
     assert.equal(bodyRows[0].querySelector('.step-model-compact'), null, 'No inline ·压缩 span inside model cell');
     assert.equal(bodyRows[0].classList.contains('is-compaction'), true, 'Compaction step receives whole-row is-compaction class');
     assert.equal(bodyRows[0].children[1].getAttribute('title'), 'gemini-4-hydrogen·压缩', 'Hover title keeps full upstream ID');
 
-    assert.equal(bodyRows[1].querySelector('.step-model-name').textContent, 'sonnet-4-6', 'Strips claude- prefix');
+    assert.equal(bodyRows[1].querySelector('.step-model-name').textContent, 'claude-sonnet-4-6', 'Keeps full claude upstream ID');
     assert.equal(bodyRows[1].classList.contains('is-compaction'), false);
-    assert.equal(bodyRows[2].querySelector('.step-model-name').textContent, '5.4-mini', 'Strips gpt- prefix');
+    assert.equal(bodyRows[2].querySelector('.step-model-name').textContent, 'gpt-5.4-mini', 'Keeps full gpt upstream ID');
     assert.equal(bodyRows[2].classList.contains('is-compaction'), false);
 
     // Verify In / Out / Cache column & Custom Combo column ('context:in:cache')
@@ -4466,7 +4494,7 @@ test('Issue #26: Antigravity Desktop 2.33.0+ automatic shortcut/launcher provisi
   const fresh = ensureRemoteDebuggingInArgvText('');
   assert.deepEqual(JSON.parse(fresh.text), { 'remote-debugging-port': '0' });
 
-  // 2. Pure argument / HKCU Run / Linux .desktop patchers & non-destructive rollback
+  // 2. Argument and Linux .desktop patchers & non-destructive rollback
   const addedEmpty = ensureRemoteDebugFlagInArgs('', { enabled: true });
   assert.equal(addedEmpty.changed, true);
   assert.equal(addedEmpty.args, '--remote-debugging-port=0');
@@ -4491,29 +4519,6 @@ test('Issue #26: Antigravity Desktop 2.33.0+ automatic shortcut/launcher provisi
   assert.equal(strippedManaged.removed, true);
   assert.equal(strippedManaged.args, '--hidden --bar');
 
-  const winRunDesktop = patchWindowsRunRegistryCommand(
-    '"C:\\Users\\Dev\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe" --hidden',
-    { enabled: true }
-  );
-  assert.equal(winRunDesktop.matched, true);
-  assert.equal(winRunDesktop.changed, true);
-  assert.equal(
-    winRunDesktop.value,
-    '"C:\\Users\\Dev\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe" --hidden --remote-debugging-port=0'
-  );
-  const winRunRollback = patchWindowsRunRegistryCommand(winRunDesktop.value, { enabled: false });
-  assert.equal(winRunRollback.changed, true);
-  assert.equal(
-    winRunRollback.value,
-    '"C:\\Users\\Dev\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe" --hidden'
-  );
-  const winRunIdeIgnored = patchWindowsRunRegistryCommand(
-    '"C:\\Program Files\\Antigravity IDE\\Antigravity IDE.exe"',
-    { enabled: true }
-  );
-  assert.equal(winRunIdeIgnored.matched, false);
-
-  // System32 PowerShell resolution & HKCU\Software\Classes shell\open\command patching
   assert.equal(
     resolveWindowsPowerShellExecutable(
       { SystemRoot: 'D:\\WinSys' },
@@ -4526,30 +4531,13 @@ test('Issue #26: Antigravity Desktop 2.33.0+ automatic shortcut/launcher provisi
     'powershell.exe'
   );
 
-  const shellOpenPatched = patchWindowsShellOpenCommand(
-    '"C:\\Users\\Dev\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe" -- "%1"',
-    { enabled: true }
-  );
-  assert.equal(shellOpenPatched.matched, true);
-  assert.equal(shellOpenPatched.changed, true);
-  assert.equal(
-    shellOpenPatched.value,
-    '"C:\\Users\\Dev\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe" --remote-debugging-port=0 -- "%1"',
-    'Inserts flag before -- "%1" so Chromium parses it as a switch'
-  );
-  const shellOpenRollback = patchWindowsShellOpenCommand(shellOpenPatched.value, { enabled: false });
-  assert.equal(shellOpenRollback.changed, true);
-  assert.equal(
-    shellOpenRollback.value,
-    '"C:\\Users\\Dev\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe" -- "%1"'
-  );
-  assert.equal(
-    patchWindowsShellOpenCommand(
-      '"C:\\Users\\Dev\\AppData\\Local\\Programs\\Antigravity IDE\\Antigravity IDE.exe" "--open-url" "--" "%1"',
-      { enabled: true }
-    ).matched,
-    false
-  );
+  const provisionScript = fs.readFileSync(new URL('../backend/windows-shortcut-provision.ps1', import.meta.url), 'utf8');
+  const elevatedScript = buildWindowsRelaunchInnerScript('C:\\App\\Antigravity.exe');
+  for (const script of [provisionScript, elevatedScript]) {
+    assert.match(script, /SetValue\(\$valName, \$nextVal, \$wk\.GetValueKind\(\$valName\)\)/);
+    assert.match(script, /SetValue\('', \$nextOpen, \$\w+\.GetValueKind\(''\)\)/);
+    assert.doesNotMatch(script, /SetValue\([^\n]*RegistryValueKind\]::String/);
+  }
 
   // Zero-subprocess binary .lnk inspection & non-recursive folder boundary verification
   const makeFakeLnkBuf = (targetPath, argsStr = '') =>
@@ -5756,6 +5744,30 @@ test('Antigravity IDE dual mode (双栖挂载) probes live chat iframe DOM casca
     await bridgeCtrl.syncAllWindows();
     assert.equal(wbCtx.window.__AGUsageMonitorBridge.hostRouteCascadeId, convC);
     assert.deepEqual(Array.from(wbCtx.window.__syncHostRouteHistory), [convB, convC]);
+
+    // 3b. A focused empty chat iframe must not abort early and clear an active sibling chat route
+    chat1.state.cascadeId = '';
+    chat1.state.focused = true;
+    chat2.state.cascadeId = convC;
+    chat2.state.hidden = false;
+    chat2.state.focused = false;
+    await bridgeCtrl.syncAllWindows();
+    assert.equal(
+      wbCtx.window.__AGUsageMonitorBridge.hostRouteCascadeId,
+      convC,
+      'focused empty iframe does not preempt active sibling chat route'
+    );
+
+    includeSecondChat = false;
+    const chatUrl = '/devtools/page/CHAT-1';
+    delete ctxByPath[chatUrl];
+    await bridgeCtrl.syncAllWindows();
+    assert.equal(wbCtx.window.__AGUsageMonitorBridge.hostRouteCascadeId, convC, 'failed probe preserves the last route');
+    ctxByPath[chatUrl] = chat1.ctx;
+    chat1.state.cascadeId = '';
+    await bridgeCtrl.syncAllWindows();
+    assert.equal(wbCtx.window.__AGUsageMonitorBridge.hostRouteCascadeId, '');
+    assert.deepEqual(Array.from(wbCtx.window.__syncHostRouteHistory), [convB, convC, '']);
   } finally {
     await bridgeCtrl.stop();
     await new Promise((resolve) => cdpSrv.close(resolve));

@@ -227,7 +227,6 @@ export const STEP_COLUMN_REGISTRY = Object.freeze({
   step: {
     key: 'step',
     thLabel: () => t('stepCol.step.th'),
-    optLabel: () => t('stepCol.step.opt'),
     sigPart: (st) => `${st.stepIndex}`,
     sortValue: (st) => finiteSortNum(st?.stepIndex),
     createCell: () => {
@@ -243,7 +242,6 @@ export const STEP_COLUMN_REGISTRY = Object.freeze({
   time: {
     key: 'time',
     thLabel: () => t('stepCol.time.th'),
-    optLabel: () => t('stepCol.time.opt'),
     sigPart: (st) => `${resolveStepTimestampMs(st)}:${st?.stepIndex ?? ''}`,
     sortValue: (st) => finiteSortNum(resolveStepTimestampMs(st), { allowZero: false }),
     createCell: () => {
@@ -263,7 +261,6 @@ export const STEP_COLUMN_REGISTRY = Object.freeze({
   model: {
     key: 'model',
     thLabel: () => t('stepCol.model.th'),
-    optLabel: () => t('stepCol.model.opt'),
     defaultSortDir: 'asc',
     sigPart: (st, ctx) => {
       const disp = resolveModelDisplayInfo(st, ctx.displaySettings, { fallback: '—' });
@@ -289,7 +286,6 @@ export const STEP_COLUMN_REGISTRY = Object.freeze({
   tps: {
     key: 'tps',
     thLabel: () => t('stepCol.tps.th'),
-    optLabel: () => t('stepCol.tps.opt'),
     sigPart: (st, ctx) =>
       `${st.tokPerSec}:${st.selectedSpeedReason || ''}:${ctx?.showStepSpeedColor === true ? 1 : 0}`,
     sortValue: (st) => finiteSortNum(st?.tokPerSec, { allowZero: false }),
@@ -320,7 +316,6 @@ export const STEP_COLUMN_REGISTRY = Object.freeze({
   ttft: {
     key: 'ttft',
     thLabel: () => t('stepCol.ttft.th'),
-    optLabel: () => t('stepCol.ttft.opt'),
     sigPart: (st) =>
       `${st.ttftSec ?? ''}:${st.totalDurationSec ?? ''}:${st.nativeStreamSec ?? ''}:${st.thinkingDurationSec ?? ''}:${st.hasToolCalls ? 1 : 0}`,
     sortValue: (st) => finiteSortNum(st?.ttftSec),
@@ -339,7 +334,6 @@ export const STEP_COLUMN_REGISTRY = Object.freeze({
   duration: {
     key: 'duration',
     thLabel: () => t('stepCol.duration.th'),
-    optLabel: () => t('stepCol.duration.opt'),
     sigPart: (st) =>
       `${st.totalDurationSec ?? st.streamDurationSec ?? ''}:${st.ttftSec ?? ''}:${st.nativeStreamSec ?? ''}:${st.thinkingDurationSec ?? ''}:${st.hasToolCalls ? 1 : 0}`,
     sortValue: (st) => finiteSortNum(st?.totalDurationSec ?? st?.streamDurationSec),
@@ -357,7 +351,6 @@ export const STEP_COLUMN_REGISTRY = Object.freeze({
   tokens_combo: {
     key: 'tokens_combo',
     thLabel: () => t('stepCol.tokens_combo.th'),
-    optLabel: () => t('stepCol.tokens_combo.opt'),
     sigPart: (st) =>
       `${st.contextTokens}:${st.outputTokens}:${st.thinkingTokens}:${st.responseTokens}`,
     sortValue: (st) => resolveStepTokenParts(st).ctxTok,
@@ -387,7 +380,6 @@ export const STEP_COLUMN_REGISTRY = Object.freeze({
   tokens_io_cache: {
     key: 'tokens_io_cache',
     thLabel: () => t('stepCol.tokens_io_cache.th'),
-    optLabel: () => t('stepCol.tokens_io_cache.opt'),
     sigPart: (st) =>
       `${st.inputTokens || 0}:${st.outputTokens || 0}:${st.cacheReadTokens || 0}:${st.inCostUsd ?? ''}:${st.outCostUsd ?? ''}:${st.cacheCostUsd ?? ''}`,
     sortValue: (st) => resolveStepTokenParts(st).totalTok,
@@ -417,10 +409,6 @@ export const STEP_COLUMN_REGISTRY = Object.freeze({
   tokens_custom: {
     key: 'tokens_custom',
     thLabel: (ctx) => formatCustomTokenComboHeader(ctx?.stepTokenComboFormat),
-    optLabel: (ctx) =>
-      t('stepCol.tokens_custom.opt', {
-        fmt: formatCustomTokenComboHeader(ctx?.stepTokenComboFormat),
-      }),
     sigPart: (st, ctx) =>
       `${normalizeClientStepTokenComboFormat(ctx?.stepTokenComboFormat)}:${st.contextTokens || 0}:${st.inputTokens || 0}:${st.cacheReadTokens || 0}:${st.outputTokens || 0}:${st.thinkingTokens || 0}:${st.responseTokens ?? ''}:${st.costUsd ?? ''}`,
     sortValue: (st, ctx) => {
@@ -460,7 +448,6 @@ export const STEP_COLUMN_REGISTRY = Object.freeze({
   input_tokens: {
     key: 'input_tokens',
     thLabel: () => t('stepCol.input_tokens.th'),
-    optLabel: () => t('stepCol.input_tokens.opt'),
     sigPart: (st) => `${st.inputTokens || 0}`,
     sortValue: (st) => finiteSortNum(st?.inputTokens ?? 0),
     createCell: () => {
@@ -476,7 +463,6 @@ export const STEP_COLUMN_REGISTRY = Object.freeze({
   cache_tokens: {
     key: 'cache_tokens',
     thLabel: () => t('stepCol.cache_tokens.th'),
-    optLabel: () => t('stepCol.cache_tokens.opt'),
     sigPart: (st) => `${st.cacheReadTokens || 0}`,
     sortValue: (st) => finiteSortNum(st?.cacheReadTokens ?? 0),
     createCell: () => {
@@ -492,7 +478,6 @@ export const STEP_COLUMN_REGISTRY = Object.freeze({
   output_tokens: {
     key: 'output_tokens',
     thLabel: () => t('stepCol.output_tokens.th'),
-    optLabel: () => t('stepCol.output_tokens.opt'),
     sigPart: (st) => `${st.outputTokens || 0}`,
     sortValue: (st) => finiteSortNum(st?.outputTokens ?? 0),
     createCell: () => {
@@ -508,7 +493,6 @@ export const STEP_COLUMN_REGISTRY = Object.freeze({
   cache: {
     key: 'cache',
     thLabel: () => t('stepCol.cache.th'),
-    optLabel: () => t('stepCol.cache.opt'),
     sigPart: (st) =>
       `${st.cacheHitPct ?? 0}:${(st.inputTokens || 0) + (st.cacheReadTokens || 0) > 0 ? 1 : 0}`,
     sortValue: (st) => {
@@ -537,7 +521,6 @@ export const STEP_COLUMN_REGISTRY = Object.freeze({
   cost: {
     key: 'cost',
     thLabel: () => t('stepCol.cost.th'),
-    optLabel: () => t('stepCol.cost.opt'),
     sigPart: (st) => `${st.costUsd}`,
     sortValue: (st) => finiteSortNum(st?.costUsd),
     createCell: () => {

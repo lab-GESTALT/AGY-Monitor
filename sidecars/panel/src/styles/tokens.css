@@ -111,8 +111,8 @@
   --ctx-output: #34c759;
 
   /* Apple Liquid Glass Material & Ink Tokens (Light Polarity Default) */
-  --lg-ink-1: rgba(17, 17, 19, 0.90);
-  --lg-ink-2: rgba(17, 17, 19, 0.70);
+  --lg-ink-1: rgba(12, 14, 18, 0.94);
+  --lg-ink-2: rgba(15, 18, 24, 0.74);
   --lg-ink-3: rgba(17, 17, 19, 0.62);
   --lg-accent: var(--user-accent-primary, #007aff);
   --lg-accent-soft: color-mix(in srgb, var(--lg-accent) 12%, transparent);
@@ -129,14 +129,33 @@
   --lg-danger-soft: rgba(255, 59, 48, 0.12);
 
   --lg-wash-bg: linear-gradient(160deg, #f5f6f8 0%, #ebedf1 55%, #f1f2f5 100%);
-  --lg-wash-overlay: rgba(246, 248, 252, 0.38);
+  --lg-wash-overlay: rgba(250, 252, 255, 0.16);
+  --lg-overlay-backdrop: blur(14px) saturate(195%) brightness(1.03);
   --lg-overlay-sheen: linear-gradient(
-    145deg,
-    rgba(255, 255, 255, 0.16) 0%,
-    rgba(255, 255, 255, 0) 32%,
-    rgba(255, 255, 255, 0) 72%,
-    rgba(255, 255, 255, 0.08) 100%
+    142deg,
+    rgba(255, 255, 255, 0.24) 0%,
+    rgba(255, 255, 255, 0.02) 34%,
+    rgba(255, 255, 255, 0) 68%,
+    rgba(255, 255, 255, 0.12) 100%
   );
+  --lg-overlay-fresnel-rim: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(255, 255, 255, 0.40) 26%,
+    rgba(255, 255, 255, 0.12) 52%,
+    rgba(255, 255, 255, 0.34) 78%,
+    rgba(255, 255, 255, 0.88) 100%
+  );
+  --lg-overlay-fresnel-opacity: 1;
+  --lg-overlay-shell-border: rgba(255, 255, 255, 0.56);
+  --lg-overlay-card-border: rgba(255, 255, 255, 0.62);
+  --lg-overlay-tile-border: rgba(17, 17, 19, 0.065);
+  --lg-overlay-rim-top: rgba(255, 255, 255, 0.90);
+  --lg-overlay-rim-side: rgba(255, 255, 255, 0.44);
+  --lg-overlay-rim-bottom: rgba(255, 255, 255, 0.38);
+  --lg-overlay-tile-rim-top: rgba(255, 255, 255, 0.92);
+  --lg-overlay-rim-outer: rgba(17, 17, 19, 0.085);
+  --lg-overlay-text-halo: 0 0 8px rgba(255, 255, 255, 0.58);
   --lg-card-bg: linear-gradient(
     160deg,
     rgba(255, 255, 255, 0.56) 0%,
@@ -151,15 +170,27 @@
   );
   --lg-overlay-card-bg: linear-gradient(
     160deg,
-    rgba(255, 255, 255, 0.60) 0%,
-    rgba(255, 255, 255, 0.44) 52%,
-    rgba(255, 255, 255, 0.52) 100%
+    rgba(255, 255, 255, 0.34) 0%,
+    rgba(255, 255, 255, 0.22) 52%,
+    rgba(255, 255, 255, 0.28) 100%
   );
   --lg-overlay-card-hover: linear-gradient(
     160deg,
-    rgba(255, 255, 255, 0.74) 0%,
-    rgba(255, 255, 255, 0.56) 52%,
-    rgba(255, 255, 255, 0.64) 100%
+    rgba(255, 255, 255, 0.48) 0%,
+    rgba(255, 255, 255, 0.34) 52%,
+    rgba(255, 255, 255, 0.40) 100%
+  );
+  --lg-overlay-table-card-bg: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.39) 0%,
+    rgba(255, 255, 255, 0.27) 52%,
+    rgba(255, 255, 255, 0.33) 100%
+  );
+  --lg-overlay-table-card-hover: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.52) 0%,
+    rgba(255, 255, 255, 0.38) 52%,
+    rgba(255, 255, 255, 0.44) 100%
   );
   --lg-capsule-hover: rgba(255, 255, 255, 0.36);
   --lg-card-active: linear-gradient(
@@ -171,6 +202,7 @@
   --lg-overlay-popover-bg: rgba(252, 253, 255, 0.992);
   --lg-rim-top: rgba(255, 255, 255, 0.96);
   --lg-rim-side: rgba(255, 255, 255, 0.56);
+  --lg-hm-month-edge: rgba(255, 255, 255, 0.56);
   --lg-rim-bottom: rgba(255, 255, 255, 0.38);
   --lg-rim-edge: rgba(255, 255, 255, 0.78);
   --lg-rim-outer: rgba(17, 17, 19, 0.075);
@@ -214,11 +246,11 @@
     0 18px 46px rgba(0, 0, 0, 0.14),
     0 4px 14px rgba(0, 0, 0, 0.06);
   --lg-shadow-overlay:
-    inset 0 1px 0 rgba(255, 255, 255, 0.92),
-    inset 1px 0 0 rgba(255, 255, 255, 0.45),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.35),
-    0 24px 64px rgba(0, 0, 0, 0.16),
-    0 6px 20px rgba(0, 0, 0, 0.07);
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.92),
+    inset 1.5px 0 2px rgba(255, 255, 255, 0.44),
+    inset 0 -1.5px 3px rgba(255, 255, 255, 0.52),
+    0 24px 60px rgba(15, 23, 42, 0.16),
+    0 6px 18px rgba(15, 23, 42, 0.08);
   --lg-spring: cubic-bezier(0.22, 1, 0.36, 1);
   --lg-spring-bounce: cubic-bezier(0.22, 1.16, 0.36, 1);
 
@@ -265,8 +297,8 @@
   --ctx-output: #30d158;
 
   /* Apple Liquid Glass Material & Ink Tokens (Dark Polarity) */
-  --lg-ink-1: rgba(255, 255, 255, 0.93);
-  --lg-ink-2: rgba(255, 255, 255, 0.72);
+  --lg-ink-1: rgba(255, 255, 255, 0.96);
+  --lg-ink-2: rgba(255, 255, 255, 0.76);
   --lg-ink-3: rgba(255, 255, 255, 0.62);
   --lg-accent: var(--user-accent-primary, #0a84ff);
   --lg-accent-soft: color-mix(in srgb, var(--lg-accent) 22%, transparent);
@@ -283,14 +315,26 @@
   --lg-danger-soft: rgba(255, 69, 58, 0.20);
 
   --lg-wash-bg: linear-gradient(160deg, #17181c 0%, #121316 55%, #16171b 100%);
-  --lg-wash-overlay: rgba(20, 22, 28, 0.44);
+  --lg-wash-overlay: rgba(18, 20, 28, 0.24);
+  --lg-overlay-backdrop: blur(16px) saturate(190%) brightness(0.95) contrast(1.05);
   --lg-overlay-sheen: linear-gradient(
-    145deg,
-    rgba(255, 255, 255, 0.09) 0%,
+    142deg,
+    rgba(255, 255, 255, 0.08) 0%,
     rgba(255, 255, 255, 0) 32%,
     rgba(255, 255, 255, 0) 72%,
-    rgba(255, 255, 255, 0.04) 100%
+    rgba(255, 255, 255, 0.035) 100%
   );
+  --lg-overlay-fresnel-rim: none;
+  --lg-overlay-fresnel-opacity: 0;
+  --lg-overlay-shell-border: rgba(255, 255, 255, 0.11);
+  --lg-overlay-card-border: rgba(255, 255, 255, 0.085);
+  --lg-overlay-tile-border: rgba(255, 255, 255, 0.06);
+  --lg-overlay-rim-top: rgba(255, 255, 255, 0.16);
+  --lg-overlay-rim-side: transparent;
+  --lg-overlay-rim-bottom: rgba(255, 255, 255, 0.04);
+  --lg-overlay-tile-rim-top: rgba(255, 255, 255, 0.11);
+  --lg-overlay-rim-outer: rgba(255, 255, 255, 0.06);
+  --lg-overlay-text-halo: 0 1px 4px rgba(0, 0, 0, 0.52);
   --lg-card-bg: linear-gradient(
     160deg,
     rgba(255, 255, 255, 0.105) 0%,
@@ -305,15 +349,27 @@
   );
   --lg-overlay-card-bg: linear-gradient(
     160deg,
-    rgba(255, 255, 255, 0.11) 0%,
-    rgba(255, 255, 255, 0.06) 52%,
-    rgba(255, 255, 255, 0.08) 100%
+    rgba(255, 255, 255, 0.09) 0%,
+    rgba(255, 255, 255, 0.04) 52%,
+    rgba(255, 255, 255, 0.06) 100%
   );
   --lg-overlay-card-hover: linear-gradient(
     160deg,
+    rgba(255, 255, 255, 0.14) 0%,
+    rgba(255, 255, 255, 0.08) 52%,
+    rgba(255, 255, 255, 0.105) 100%
+  );
+  --lg-overlay-table-card-bg: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.115) 0%,
+    rgba(255, 255, 255, 0.06) 52%,
+    rgba(255, 255, 255, 0.08) 100%
+  );
+  --lg-overlay-table-card-hover: linear-gradient(
+    160deg,
     rgba(255, 255, 255, 0.16) 0%,
-    rgba(255, 255, 255, 0.10) 52%,
-    rgba(255, 255, 255, 0.125) 100%
+    rgba(255, 255, 255, 0.095) 52%,
+    rgba(255, 255, 255, 0.12) 100%
   );
   --lg-capsule-hover: rgba(255, 255, 255, 0.11);
   --lg-card-active: linear-gradient(
@@ -325,6 +381,7 @@
   --lg-overlay-popover-bg: rgba(28, 30, 36, 0.988);
   --lg-rim-top: rgba(255, 255, 255, 0.26);
   --lg-rim-side: rgba(255, 255, 255, 0.12);
+  --lg-hm-month-edge: rgba(255, 255, 255, 0.14);
   --lg-rim-bottom: rgba(255, 255, 255, 0.06);
   --lg-rim-edge: rgba(255, 255, 255, 0.14);
   --lg-rim-outer: rgba(255, 255, 255, 0.10);
@@ -367,11 +424,10 @@
     0 22px 54px rgba(0, 0, 0, 0.56),
     0 4px 16px rgba(0, 0, 0, 0.32);
   --lg-shadow-overlay:
-    inset 0 1px 0 rgba(255, 255, 255, 0.28),
-    inset 1px 0 0 rgba(255, 255, 255, 0.12),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.08),
-    0 28px 72px rgba(0, 0, 0, 0.62),
-    0 6px 22px rgba(0, 0, 0, 0.36);
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    0 28px 70px rgba(0, 0, 0, 0.60),
+    0 6px 20px rgba(0, 0, 0, 0.34);
 }
 
 :root[data-font-scale="sm"],

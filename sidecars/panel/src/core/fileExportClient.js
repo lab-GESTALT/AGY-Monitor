@@ -74,26 +74,21 @@ export async function revealExportedFile(filePath) {
 
 async function requestLocalBackendExport(payload) {
   try {
-    const res = await callSidecarApi('/api/export-file', {
+    return await callSidecarApi('/api/export-file', {
       method: 'POST',
       body: payload,
       cdpTimeoutMs: 6000,
     });
-    return res;
   } catch (err) {
-    if (!isMissingExportRoute(err)) return null;
+    if (!isMissingExportRoute(err)) throw err;
   }
 
   // 兼容热更新后常驻父进程 main.mjs 尚未重注册 /api/export-file 的场景，回退经 POST /api/settings 穿透至最新 Worker
-  try {
-    return await callSidecarApi('/api/settings', {
-      method: 'POST',
-      body: { __exportFileAction: 'save', payload },
-      cdpTimeoutMs: 6000,
-    });
-  } catch {
-    return null;
-  }
+  return callSidecarApi('/api/settings', {
+    method: 'POST',
+    body: { __exportFileAction: 'save', payload },
+    cdpTimeoutMs: 6000,
+  });
 }
 
 function triggerBlobDownload(filename, content, mimeType) {
@@ -118,16 +113,30 @@ function triggerBlobDownload(filename, content, mimeType) {
 }
 
 /**
- * 共享多阶段导出与 Toast 反馈骨架（本机落盘 -> 宿主拦截保护 -> File System Access Picker -> Blob 下载）。
+ * 统一二进制文件导出入口（用于原生 `.xlsx` Excel 工作簿）。
+ *
+ * @param {string} filename
+ * @param {Uint8Array} bytes
+ * @param {string} [mimeType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']
+ * @returns {Promise<{ ok: boolean, mode: 'local' | 'picker' | 'browser' | 'cancelled' | 'failed', filePath?: string, fileName?: string }>}
  */
-async function runExportPipelineWithFeedback({
-  safeName,
-  mimeType,
-  backendPayload,
-  writablePayload,
-}) {
+export async function exportBinaryFileWithFeedback(
+  filename,
+  bytes,
+  mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+) {
+  const safeName = String(filename || 'export.xlsx');
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
+    showUiToast({ message: t('export.failed'), tone: 'warn', durationMs: 3600 });
+    return { ok: false, mode: 'failed' };
+  }
   if (isHostEmbeddedWebview()) {
-    const localRes = await requestLocalBackendExport(backendPayload);
+    const localRes = await requestLocalBackendExport({
+      filename: safeName,
+      content: uint8ArrayToBase64(bytes),
+      encoding: 'base64',
+      mimeType,
+    }).catch((err) => ({ error: err?.message }));
     if (localRes && localRes.ok && localRes.filePath) {
       const savedPath = String(localRes.filePath);
       const savedName = String(localRes.fileName || safeName);
@@ -147,7 +156,7 @@ async function runExportPipelineWithFeedback({
     // 在 Antigravity Sidecar / 双栖 Electron 宿主内，<a download> 会被静默吞掉，绝不误报“已下载到浏览器”
     showUiToast({
       message: t('export.failed'),
-      detail: t('export.hostUnavailable'),
+      detail: localRes?.error || t('export.hostUnavailable'),
       tone: 'warn',
       durationMs: 5200,
     });
@@ -161,7 +170,7 @@ async function runExportPipelineWithFeedback({
         types: getPickerTypesForFilename(safeName, mimeType),
       });
       const writable = await handle.createWritable();
-      await writable.write(writablePayload);
+      await writable.write(bytes);
       await writable.close();
       const pickedName = handle.name || safeName;
       showUiToast({
@@ -177,7 +186,7 @@ async function runExportPipelineWithFeedback({
     }
   }
 
-  const ok = triggerBlobDownload(safeName, writablePayload, mimeType);
+  const ok = triggerBlobDownload(safeName, bytes, mimeType);
   if (ok) {
     showUiToast({
       message: t('export.savedBrowser', { file: safeName }),
@@ -194,37 +203,6 @@ async function runExportPipelineWithFeedback({
     durationMs: 3600,
   });
   return { ok: false, mode: 'failed' };
-}
-
-/**
- * 统一二进制文件导出入口（用于原生 `.xlsx` Excel 工作簿）。
- *
- * @param {string} filename
- * @param {Uint8Array} bytes
- * @param {string} [mimeType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']
- * @returns {Promise<{ ok: boolean, mode: 'local' | 'picker' | 'browser' | 'cancelled' | 'failed', filePath?: string, fileName?: string }>}
- */
-export async function exportBinaryFileWithFeedback(
-  filename,
-  bytes,
-  mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-) {
-  const safeName = String(filename || 'export.xlsx');
-  if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
-    showUiToast({ message: t('export.failed'), tone: 'warn', durationMs: 3600 });
-    return { ok: false, mode: 'failed' };
-  }
-  return runExportPipelineWithFeedback({
-    safeName,
-    mimeType,
-    backendPayload: {
-      filename: safeName,
-      content: uint8ArrayToBase64(bytes),
-      encoding: 'base64',
-      mimeType,
-    },
-    writablePayload: bytes,
-  });
 }
 
 /**

@@ -78,8 +78,7 @@ export const LiveOverviewView = defineComponent({
     let isDirty = false;
 
     function renderData(data) {
-      if (!data) return;
-      const moduleKeys = resolveOverviewModules(data.settings?.overviewModules);
+      const moduleKeys = data ? resolveOverviewModules(data.settings?.overviewModules) : widgetHost.getActiveKeys();
       widgetHost.update({ moduleKeys, data });
       viewScrollbar.refresh();
     }
@@ -88,7 +87,7 @@ export const LiveOverviewView = defineComponent({
       (st) => ({ telemetry: st.telemetry }),
       ({ telemetry: data }) => {
         latestData = data;
-        if (getVisibleMonitorView() !== 'overview') {
+        if (data && getVisibleMonitorView() !== 'overview') {
           const stillRunning =
             (Array.isArray(data?.runningConversations) && data.runningConversations.length > 0) ||
             Boolean(
@@ -122,10 +121,10 @@ export const LiveOverviewView = defineComponent({
           if (scopeChanged) isDirty = true;
           return;
         }
-        if ((isDirty || scopeChanged) && latestData) {
+        if (isDirty || scopeChanged) {
           isDirty = false;
           renderData(latestData);
-        } else {
+        } else if (latestData) {
           widgetHost.resumeTickers();
         }
       }
@@ -134,24 +133,10 @@ export const LiveOverviewView = defineComponent({
     const unsubI18n = i18nStore.subscribe(
       (st) => st.locale,
       () => {
-        if (getVisibleMonitorView() !== 'overview') {
+        if (latestData && getVisibleMonitorView() !== 'overview') {
           isDirty = true;
-          // Refresh initial skeleton labels even before telemetry arrives
-          if (!latestData) {
-            widgetHost.update({
-              moduleKeys: resolveOverviewModules(DEFAULT_CLIENT_OVERVIEW_MODULES),
-              data: null,
-            });
-          }
-          return;
-        }
-        if (latestData) {
-          renderData(latestData);
         } else {
-          widgetHost.update({
-            moduleKeys: resolveOverviewModules(DEFAULT_CLIENT_OVERVIEW_MODULES),
-            data: null,
-          });
+          renderData(latestData);
         }
       }
     );

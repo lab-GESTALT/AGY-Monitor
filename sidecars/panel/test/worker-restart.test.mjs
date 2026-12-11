@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { stripModuleSyntax } from '../scripts/build-bundle.mjs';
@@ -46,6 +52,65 @@ function startSidecar(t) {
     post: () => routes.get('POST /api/settings')({}),
   };
 }
+
+test('bridge daemons reconcile persisted standalone ports and respect a pinned environment port', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-daemon-ports-'));
+  const children = [];
+  t.after(async () => {
+    for (const { child } of children) child.stdin.end();
+    await Promise.all(children.map(({ exited }) => exited));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const reservations = await Promise.all(Array.from({ length: 3 }, async () => {
+    const server = createServer();
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    return server;
+  }));
+  const [first, second, pinned] = reservations.map((s) => s.address().port);
+  await Promise.all(reservations.map((s) => new Promise((done) => s.close(done))));
+
+  const save = (port) => writeFileSync(join(dir, 'settings.json'), JSON.stringify({ standalonePort: port }));
+  const running = async (port) => {
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/`, { headers: { Connection: 'close' }, signal: AbortSignal.timeout(1000) });
+      return res.ok && (await res.text()).includes('/app.js');
+    } catch {
+      return false;
+    }
+  };
+  async function waitForPort(port, expected) {
+    const until = Date.now() + 8000;
+    while (Date.now() < until) {
+      if (await running(port) === expected) return;
+      await delay(50);
+    }
+    assert.fail(`Port ${port} did not become ${expected ? 'active' : 'inactive'}`);
+  }
+
+  save(first);
+  for (const envPort of ['', String(pinned)]) {
+    const child = spawn(process.execPath, [fileURLToPath(new URL('../bridge-daemon.mjs', import.meta.url))], {
+      stdio: ['pipe', 'ignore', 'inherit'], windowsHide: true,
+      env: {
+        ...process.env, USAGE_MONITOR_DATA_DIR: dir, ANTIGRAVITY_LS_ADDRESS: 'test.invalid',
+        USAGE_MONITOR_STANDALONE_HOST: '127.0.0.1', USAGE_MONITOR_STANDALONE_TOKEN: '',
+        USAGE_MONITOR_STANDALONE_PORT: envPort,
+      },
+    });
+    children.push({ child, exited: once(child, 'exit') });
+  }
+  await Promise.all([waitForPort(first, true), waitForPort(pinned, true)]);
+  save(second);
+  await waitForPort(second, true);
+  assert.equal(await running(first), false);
+  save(0);
+  await waitForPort(second, false);
+  save(first);
+  await waitForPort(first, true);
+  assert.equal(await running(pinned), true);
+});
 
 test('rapid worker exits double the restart delay from 120 ms up to 10 seconds', (t) => {
   const { workers, tick } = startSidecar(t);

@@ -2090,6 +2090,14 @@ function entryNeedsLazyTelemetryUpgrade(entry) {
   );
 }
 
+function findConversationFamily(conversations, lowerId) {
+  const list = Array.isArray(conversations) ? conversations : [];
+  return (
+    list.find((c) => String(c?.cascadeId || '').toLowerCase() === lowerId) ||
+    list.find((c) => c?.subagents?.some((s) => String(s?.cascadeId || '').toLowerCase() === lowerId))
+  );
+}
+
 function tryBuildFastConversationPayload(requestedConvId, filterOpts = {}) {
   const endpoint = filterOpts?.endpoint && filterOpts.endpoint.isRemote ? filterOpts.endpoint : null;
   const endpointId = endpoint ? String(endpoint.id || 'remote') : LOCAL_ENDPOINT_ID;
@@ -2103,12 +2111,8 @@ function tryBuildFastConversationPayload(requestedConvId, filterOpts = {}) {
   // A conversation slice preserves the current dropdown, so refresh it when leaving an empty session.
   if (requestOnlyConversationId && requestOnlyConversationId !== reqLower) return null;
   const activeConvSummary = reqLower
-    ? convList.find((c) => String(c?.cascadeId || '').toLowerCase() === reqLower) ||
-      convList.find((c) =>
-        (c?.subagents || []).some((s) => String(s?.cascadeId || '').toLowerCase() === reqLower)
-      ) ||
-      null
-    : convList[0] || null;
+    ? findConversationFamily(convList, reqLower)
+    : convList[0];
   if (!activeConvSummary?.cascadeId) return null;
 
   const activeCascadeId = activeConvSummary.cascadeId;
@@ -2225,13 +2229,45 @@ function enrichTopWorkspaces(wsList, convSummaries) {
   });
 }
 
-function tryBuildFastConsumptionPayload(filterOpts = {}) {
+function consumptionContextForConversation(snap, requestedConvId) {
+  const context = snap.aggContext;
+  const lowerId = String(requestedConvId || '').trim().toLowerCase();
+  if (!lowerId || context.activeFamilyCascadeIds.has(lowerId)) return context;
+
+  const family = findConversationFamily(snap.sessions.conversations, lowerId);
+  if (family) {
+    const familyIds = new Set(
+      [family.cascadeId, ...(family.subagents || []).map((s) => s?.cascadeId)]
+        .map((id) => String(id || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    return {
+      ...context,
+      activeCascadeId: family.cascadeId,
+      activeFamilyCascadeIds: familyIds,
+    };
+  }
+
+  // Archived conversations can be present only in the usage ledger.
+  const store = getEndpointCacheStore(context.endpoint);
+  const entry = findTrajectoryCacheEntry(lowerId, store);
+  const rootId = String(entry?.rootConversationId || entry?.parentConversationId || lowerId).toLowerCase();
+  const members = new Set([rootId, lowerId]);
+  for (const [id, cached] of store.listCachedTrajectoryEntries()) {
+    if (String(cached?.rootConversationId || cached?.parentConversationId || '').toLowerCase() === rootId) {
+      members.add(String(id || '').trim().toLowerCase());
+    }
+  }
+  return { ...context, activeCascadeId: rootId, activeFamilyCascadeIds: members };
+}
+
+function tryBuildFastConsumptionPayload(requestedConvId, filterOpts = {}) {
   const endpoint = filterOpts?.endpoint && filterOpts.endpoint.isRemote ? filterOpts.endpoint : null;
   const snap = resolveValidFastSnapshot(endpoint);
   if (!snap) return null;
   const agg = aggregateSelectedWindowUsage({
     filterOpts,
-    ...snap.aggContext,
+    ...consumptionContextForConversation(snap, requestedConvId),
     endpoint,
   });
   return {
@@ -2262,12 +2298,12 @@ function tryBuildFastConsumptionPayload(filterOpts = {}) {
   };
 }
 
-function tryBuildConsumptionPresetsPayload(filterOpts = {}) {
+function tryBuildConsumptionPresetsPayload(requestedConvId, filterOpts = {}) {
   const endpoint = filterOpts?.endpoint && filterOpts.endpoint.isRemote ? filterOpts.endpoint : null;
   const snap = resolveValidFastSnapshot(endpoint);
   if (!snap) return null;
   const bundle = aggregateConsumptionPresetBundle({
-    ...snap.aggContext,
+    ...consumptionContextForConversation(snap, requestedConvId),
     endpoint,
   });
   const enrichedRanges = {};
@@ -2390,7 +2426,7 @@ export function buildTelemetryPayload(
       }
     }
     if (filterOpts?.scope === 'consumption-presets') {
-      const presetsPayload = tryBuildConsumptionPresetsPayload(filterOpts);
+      const presetsPayload = tryBuildConsumptionPresetsPayload(requestedConvId, filterOpts);
       if (presetsPayload) {
         return Promise.resolve(presetsPayload);
       }
@@ -2402,7 +2438,7 @@ export function buildTelemetryPayload(
         ? { range: 'today', endpoint: filterOpts.endpoint }
         : { range: 'today' };
       const p = buildTelemetryPayloadInternal(requestedConvId, false, coldFilterOpts)
-        .then(() => tryBuildConsumptionPresetsPayload(filterOpts))
+        .then(() => tryBuildConsumptionPresetsPayload(requestedConvId, filterOpts))
         .finally(() => {
           inFlightRequests.delete(key);
         });
@@ -2410,7 +2446,7 @@ export function buildTelemetryPayload(
       return p;
     }
     if (filterOpts?.scope === 'consumption') {
-      const litePayload = tryBuildFastConsumptionPayload(filterOpts);
+      const litePayload = tryBuildFastConsumptionPayload(requestedConvId, filterOpts);
       if (litePayload) {
         return Promise.resolve(litePayload);
       }

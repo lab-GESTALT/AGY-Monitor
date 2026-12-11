@@ -264,9 +264,7 @@ export function getDeepStatsCacheCandidates(opts) {
   return getProductDataPaths(opts).deepStatsCacheCandidates;
 }
 
-export const PRODUCT_DATA_ROOTS = getProductDataRoots();
 export const CONVERSATION_DIRS = getConversationDirs();
-export const BRAIN_DIRS = getBrainDirs();
 export const CONVERSATIONS_DIR = CONVERSATION_DIRS[0];
 
 /**

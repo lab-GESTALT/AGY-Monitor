@@ -13,6 +13,7 @@
  *    undo/branching, plus `ledger_epoch` + `write_seq` cross-process WAL synchronization.
  */
 
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { inferCompactionStepModels, normalizeCachedStep } from '../trajectory-metrics.mjs';
@@ -314,6 +315,10 @@ export function dehydrateStepForColdMemory(step, internFn) {
   return buildSlimStepFromAccounting(accountingTuple, internFn);
 }
 
+function tslStepSignature(accountingJson, detailJson) {
+  return createHash('sha256').update(accountingJson).update('\n').update(detailJson || '').digest('base64');
+}
+
 function tslSerializeEntryHeader(entry) {
   const meta = {};
   for (const [k, v] of Object.entries(entry || {})) {
@@ -418,15 +423,14 @@ function tslReadMetaInt(db, key, fallback = 0) {
 }
 
 function tslArchiveLegacyJsonToBak(legacyJsonPath) {
-  if (!legacyJsonPath || !existsSync(legacyJsonPath)) return;
+  if (!legacyJsonPath || !existsSync(legacyJsonPath)) return true;
   const bakPath = `${legacyJsonPath}.bak`;
   try {
-    if (existsSync(bakPath)) {
-      rmSync(bakPath, { force: true });
-    }
     renameSync(legacyJsonPath, bakPath);
+    return true;
   } catch (err) {
-    if (err && err.code === 'ENOENT') return;
+    if (err && err.code === 'ENOENT') return true;
+    return false;
   }
 }
 
@@ -445,7 +449,7 @@ export function createTrajectorySqliteLedger({
   loadJsonFn = null,
 }) {
   const internString = tslCreateInternPool();
-  // Tracks per-conversation persisted signatures (`{ metaJson, stepSigs: string[] }`) for O(delta) step writes
+  // Each baseline describes the local copy. A peer may have committed more steps since it was read.
   const persistedByLower = new Map();
   let localEpoch = 1;
   let localWriteSeq = 0;
@@ -479,10 +483,9 @@ export function createTrajectorySqliteLedger({
 
   function openAndHydrateInitialCore() {
     let migratedLegacy = false;
+    let shouldArchiveLegacy = false;
     const bakJsonPath = legacyJsonPath ? `${legacyJsonPath}.bak` : '';
-    const hasLegacyJsonOnDisk = Boolean(
-      legacyJsonPath && typeof loadJsonFn === 'function' && existsSync(legacyJsonPath)
-    );
+    const hasLegacyJsonOnDisk = Boolean(legacyJsonPath && existsSync(legacyJsonPath));
     const dbExistsBefore = existsSync(sqliteFilePath);
 
     if (!dbExistsBefore || hasLegacyJsonOnDisk) {
@@ -491,16 +494,27 @@ export function createTrajectorySqliteLedger({
         const migRow = db
           .prepare("SELECT value FROM ledger_meta WHERE key = 'migrated_legacy_json'")
           .get();
-        if (migRow?.value === '1') return;
+        if (migRow?.value === '1') {
+          if (hasLegacyJsonOnDisk) {
+            const pendingArchiveRow = db
+              .prepare("SELECT value FROM ledger_meta WHERE key = 'legacy_json_archive_pending'")
+              .get();
+            if (pendingArchiveRow?.value === '1') {
+              shouldArchiveLegacy = true;
+            }
+          }
+          return;
+        }
 
         let rawLoaded = null;
         if (typeof loadJsonFn === 'function') {
-          if (legacyJsonPath && existsSync(legacyJsonPath)) {
+          if (hasLegacyJsonOnDisk) {
             rawLoaded = loadJsonFn(legacyJsonPath, null);
           } else if (!dbExistsBefore && bakJsonPath && existsSync(bakJsonPath)) {
             rawLoaded = loadJsonFn(bakJsonPath, null);
           }
         }
+        if (hasLegacyJsonOnDisk && !isPlainObject(rawLoaded)) return;
 
         db.exec('BEGIN IMMEDIATE');
         try {
@@ -512,6 +526,13 @@ export function createTrajectorySqliteLedger({
             const nowMs = Date.now();
             if (rawLoaded && isPlainObject(rawLoaded)) {
               const deduped = normalizeLegacyEntriesForMigration(rawLoaded);
+              const existingLowers = new Set(
+                db
+                  .prepare('SELECT lower_id FROM conversations')
+                  .all()
+                  .map((row) => String(row.lower_id || '').toLowerCase())
+                  .filter(Boolean)
+              );
               const insConv = db.prepare(`
                 INSERT OR REPLACE INTO conversations (
                   cascade_id, lower_id, is_archived, step_count, write_seq, updated_at_ms, meta_json
@@ -522,6 +543,8 @@ export function createTrajectorySqliteLedger({
                 VALUES (?, ?, ?, ?)
               `);
               for (const { cascadeId, lowerId, entry } of deduped.values()) {
+                // Preserve any conversation already written to SQLite (e.g., if legacy JSON was temporarily unreadable earlier).
+                if (existingLowers.has(lowerId)) continue;
                 seq += 1;
                 const steps = entry.steps || [];
                 const header = tslSerializeEntryHeader(entry);
@@ -534,7 +557,7 @@ export function createTrajectorySqliteLedger({
                   const accJson = JSON.stringify(accountingTuple);
                   const detJson = detailObj ? JSON.stringify(detailObj) : null;
                   insStep.run(cascadeId, pos, accJson, detJson);
-                  stepSigs[pos] = detJson ? `${accJson}\n${detJson}` : accJson;
+                  stepSigs[pos] = tslStepSignature(accJson, detJson);
                 }
                 persistedByLower.set(lowerId, {
                   cascadeId,
@@ -551,6 +574,12 @@ export function createTrajectorySqliteLedger({
             db.prepare(
               "INSERT OR REPLACE INTO ledger_meta (key, value) VALUES ('migrated_legacy_json', '1')"
             ).run();
+            if (migratedLegacy && hasLegacyJsonOnDisk) {
+              db.prepare(
+                "INSERT OR REPLACE INTO ledger_meta (key, value) VALUES ('legacy_json_archive_pending', '1')"
+              ).run();
+              shouldArchiveLegacy = true;
+            }
           }
           db.exec('COMMIT');
         } catch (err) {
@@ -563,8 +592,14 @@ export function createTrajectorySqliteLedger({
         }
       });
 
-      if (migratedLegacy || hasLegacyJsonOnDisk) {
-        tslArchiveLegacyJsonToBak(legacyJsonPath);
+      if (shouldArchiveLegacy && hasLegacyJsonOnDisk) {
+        if (tslArchiveLegacyJsonToBak(legacyJsonPath)) {
+          tslWithSqliteConnection(sqliteFilePath, { readOnly: false }, (db) => {
+            db.prepare(
+              "DELETE FROM ledger_meta WHERE key = 'legacy_json_archive_pending'"
+            ).run();
+          });
+        }
       }
     }
 
@@ -592,7 +627,7 @@ export function createTrajectorySqliteLedger({
     }
   }
 
-  function hydrateAllSlimFromDb() {
+  function hydrateAllSlimFromDb(dirtyUpserts = new Set()) {
     const walInfo = computeSqliteWalSig(sqliteFilePath);
     if (!walInfo.exists) {
       localEpoch = 1;
@@ -607,7 +642,7 @@ export function createTrajectorySqliteLedger({
       localWriteSeq = tslReadMetaInt(db, 'last_write_seq', 0);
       const convRows = db
         .prepare(
-          'SELECT cascade_id, lower_id, is_archived, step_count, meta_json FROM conversations'
+          'SELECT cascade_id, lower_id, is_archived, step_count, write_seq, meta_json FROM conversations'
         )
         .all();
       const stepRows = db
@@ -631,11 +666,14 @@ export function createTrajectorySqliteLedger({
           delete entry.archived;
         }
         cacheObj[row.cascade_id] = entry;
-        if (!persistedByLower.has(row.lower_id)) {
+        if (dirtyUpserts.has(row.lower_id)) {
+          localWriteSeq = Math.min(localWriteSeq, row.write_seq - 1);
+        } else if (!persistedByLower.has(row.lower_id)) {
           persistedByLower.set(row.lower_id, {
             cascadeId: row.cascade_id,
             metaJson: row.meta_json,
             archivedInt: row.is_archived ? 1 : 0,
+            stepCount: row.step_count,
             stepSigs: null,
           });
         }
@@ -705,14 +743,12 @@ export function createTrajectorySqliteLedger({
             det = null;
           }
         }
-        hydratedStepSigs[i] = r.detail_json
-          ? `${r.accounting_json}\n${r.detail_json}`
-          : String(r.accounting_json || '');
+        hydratedStepSigs[i] = tslStepSignature(r.accounting_json, r.detail_json);
         hydrated[i] = mergeStepFromStorage(acc, det, internString);
       }
       if (posAligned) {
         const prevDigest = persistedByLower.get(lower);
-        if (prevDigest && prevDigest.cascadeId === dbCid && !prevDigest.stepSigs) {
+        if (prevDigest && prevDigest.cascadeId === dbCid) {
           prevDigest.stepSigs = hydratedStepSigs;
         }
       }
@@ -739,8 +775,7 @@ export function createTrajectorySqliteLedger({
       try {
         let seq = tslReadMetaInt(db, 'last_write_seq', localWriteSeq);
         let epoch = tslReadMetaInt(db, 'ledger_epoch', localEpoch);
-        const sameEpoch = epoch === localEpoch;
-        const caughtUp = seq === localWriteSeq && sameEpoch;
+        const caughtUp = seq === localWriteSeq && epoch === localEpoch;
         const digestChanges = new Map();
         const nowMs = Date.now();
 
@@ -772,7 +807,7 @@ export function createTrajectorySqliteLedger({
 
         if (upserts.length > 0) {
           const selExisting = db.prepare(
-            'SELECT cascade_id, step_count, write_seq FROM conversations WHERE lower_id = ?'
+            'SELECT cascade_id, step_count FROM conversations WHERE lower_id = ?'
           );
           const upConv = db.prepare(`
             INSERT OR REPLACE INTO conversations (
@@ -815,14 +850,13 @@ export function createTrajectorySqliteLedger({
             // `detail_json` with NULL or truncate newer steps written concurrently by a peer process.
             if (entry._coldSteps) {
               if (prevDbRow) {
-                const preservedStepCount = Math.max(steps.length, Number(prevDbRow.step_count || 0));
+                const preservedStepCount = Number(prevDbRow.step_count);
                 if (
                   prevDigest &&
                   prevDigest.cascadeId === cascadeId &&
                   prevDigest.metaJson === metaJson &&
                   prevDigest.archivedInt === archivedInt &&
-                  prevDbRow.cascade_id === cascadeId &&
-                  Number(prevDbRow.step_count || 0) === preservedStepCount
+                  prevDbRow.cascade_id === cascadeId
                 ) {
                   continue;
                 }
@@ -832,6 +866,7 @@ export function createTrajectorySqliteLedger({
                   cascadeId,
                   metaJson,
                   archivedInt,
+                  stepCount: steps.length,
                   stepSigs:
                     preservedStepCount === steps.length ? prevDigest?.stepSigs || null : null,
                 });
@@ -850,6 +885,7 @@ export function createTrajectorySqliteLedger({
                 cascadeId,
                 metaJson,
                 archivedInt,
+                stepCount: steps.length,
                 stepSigs: null,
               });
               continue;
@@ -859,14 +895,13 @@ export function createTrajectorySqliteLedger({
               prevDigest?.cascadeId === cascadeId && Array.isArray(prevDigest.stepSigs)
                 ? prevDigest.stepSigs
                 : null;
-            const prevCount = prevDbRow
-              ? Number(prevDbRow.step_count || 0)
-              : prevStepSigs
-                ? prevStepSigs.length
-                : 0;
-            const peerUpdatedRow = Boolean(
-              prevDbRow && (!sameEpoch || prevDbRow.write_seq > localWriteSeq)
-            );
+            const prevCount = Number(prevDbRow?.step_count || 0);
+            const baseCount = prevDigest?.stepSigs?.length ?? prevDigest?.stepCount ?? 0;
+            // A metadata or same-length edit preserves the peer's tail. Only a local
+            // append may extend it, and only an undo against the local base may shorten it.
+            let effectiveStepCount = prevCount;
+            if (steps.length > baseCount) effectiveStepCount = Math.max(prevCount, steps.length);
+            if (steps.length < baseCount) effectiveStepCount = Math.min(prevCount, steps.length);
             const nextStepSigs = new Array(steps.length);
             let anyStepWritten = false;
 
@@ -876,8 +911,9 @@ export function createTrajectorySqliteLedger({
               const accJson = JSON.stringify(accountingTuple);
               const detJson = detailObj ? JSON.stringify(detailObj) : null;
               const isUnexpandedSlim = Boolean(rawStep?._isSlimStep === true && detJson === null);
-              const sig = detJson ? `${accJson}\n${detJson}` : accJson;
+              const sig = tslStepSignature(accJson, detJson);
               nextStepSigs[pos] = sig;
+              if (pos >= effectiveStepCount) continue;
               if (!prevStepSigs || pos >= prevCount || prevStepSigs[pos] !== sig) {
                 if (isUnexpandedSlim) {
                   upSlimStepKeepDetail.run(cascadeId, pos, accJson);
@@ -888,12 +924,8 @@ export function createTrajectorySqliteLedger({
               }
             }
 
-            const localTruncated =
-              !peerUpdatedRow || !prevStepSigs || steps.length < prevStepSigs.length;
-            const effectiveStepCount =
-              steps.length < prevCount && !localTruncated ? prevCount : steps.length;
-            if (steps.length < prevCount && localTruncated) {
-              truncSteps.run(cascadeId, steps.length);
+            if (effectiveStepCount < prevCount) {
+              truncSteps.run(cascadeId, effectiveStepCount);
               anyStepWritten = true;
             }
 
@@ -949,6 +981,7 @@ export function createTrajectorySqliteLedger({
   /**
    * Checks WAL composite signature and pulls incremental updates or epoch resets written by peer processes.
    *
+   * @param {Set<string>} dirtyUpserts Lowercase IDs whose edits still refer to the local baseline.
    * @returns {{
    *   changed: boolean,
    *   fullReset?: boolean,
@@ -956,13 +989,14 @@ export function createTrajectorySqliteLedger({
    *   updatedEntries?: Array<{ cascadeId: string, lowerId: string, entry: object }>,
    * }}
    */
-  function syncExternalChangesIfNeeded() {
+  function syncExternalChangesIfNeeded(dirtyUpserts = new Set()) {
     const walInfo = computeSqliteWalSig(sqliteFilePath);
     if (!walInfo.exists || !walInfo.sig || walInfo.sig === lastSeenWalSig) {
       return { changed: false };
     }
 
     let fullResetNeeded = false;
+    let sawChangedRows = false;
     const updatedEntries = [];
 
     tslWithSqliteConnection(sqliteFilePath, { readOnly: true }, (db) => {
@@ -988,7 +1022,14 @@ export function createTrajectorySqliteLedger({
       const selSteps = db.prepare(
         'SELECT pos, accounting_json FROM steps WHERE cascade_id = ? ORDER BY pos ASC'
       );
+      sawChangedRows = changedConvs.length > 0;
+      let appliedSeq = dbSeq;
       for (const row of changedConvs) {
+        if (dirtyUpserts.has(row.lower_id)) {
+          // Keep this entry's edit baseline and revisit the merged row after the local flush.
+          appliedSeq = Math.min(appliedSeq, row.write_seq - 1);
+          continue;
+        }
         let meta = {};
         try {
           meta = JSON.parse(row.meta_json) || {};
@@ -1017,6 +1058,7 @@ export function createTrajectorySqliteLedger({
           cascadeId: row.cascade_id,
           metaJson: row.meta_json,
           archivedInt: row.is_archived ? 1 : 0,
+          stepCount: row.step_count,
           stepSigs: null,
         });
         updatedEntries.push({
@@ -1025,17 +1067,19 @@ export function createTrajectorySqliteLedger({
           entry,
         });
       }
-      localWriteSeq = dbSeq;
+      localWriteSeq = appliedSeq;
     });
 
     if (fullResetNeeded) {
-      persistedByLower.clear();
-      const full = hydrateAllSlimFromDb();
+      for (const lower of persistedByLower.keys()) {
+        if (!dirtyUpserts.has(lower)) persistedByLower.delete(lower);
+      }
+      const full = hydrateAllSlimFromDb(dirtyUpserts);
       return { changed: true, fullReset: true, cacheObj: full.cacheObj };
     }
 
     lastSeenWalSig = walInfo.sig;
-    if (updatedEntries.length === 0) {
+    if (!sawChangedRows) {
       return { changed: false };
     }
     return { changed: true, fullReset: false, updatedEntries };

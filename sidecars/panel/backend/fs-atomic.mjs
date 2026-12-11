@@ -25,19 +25,18 @@ export function writeTextFileAtomicSync(filePath, content, fsOps = null) {
   const unlinkFn = fsOps?.unlinkFn || unlinkSync;
   mkdirFn(dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.tmp-${process.pid}`;
-  let renamed = false;
+  let tempWritten = false;
   try {
     writeFn(tmpPath, content, 'utf8');
+    tempWritten = true;
     renameFn(tmpPath, filePath);
-    renamed = true;
-  } catch {
-    if (!renamed) {
-      try {
-        unlinkFn(tmpPath);
-      } catch {
-        // Ignore missing or locked temporary file cleanup error
-      }
+  } catch (err) {
+    try {
+      unlinkFn(tmpPath);
+    } catch {
+      // Ignore missing or locked temporary file cleanup error
     }
+    if (!tempWritten) throw err;
     writeFn(filePath, content, 'utf8');
   }
 }

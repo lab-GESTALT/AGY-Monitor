@@ -1,15 +1,41 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { buildBundle } from '../scripts/build-bundle.mjs';
 import {
   DEFAULT_REPO_ROOT,
   collectReleaseRuntimeFiles,
   packReleaseZip,
 } from '../scripts/pack-release-zip.mjs';
+
+test('the bundle asset version is content-based and named imports resolve against their declared module', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-build-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const name of ['src', 'shared', 'index.html']) {
+    cpSync(join(DEFAULT_REPO_ROOT, 'sidecars', 'panel', name), join(dir, name), { recursive: true });
+  }
+  const readHtml = () => readFileSync(join(dir, 'index.html'), 'utf8');
+  buildBundle(dir);
+  const first = readHtml();
+  const version = first.match(/styles\.css\?v=([a-f0-9]{12})"/)[1];
+  assert.ok(first.includes(`/app.js?v=${version}"`));
+  buildBundle(dir);
+  assert.equal(readHtml(), first);
+  writeFileSync(join(dir, 'src/styles/base.css'), '\n.example {}', { flag: 'a' });
+  buildBundle(dir);
+  assert.notEqual(readHtml(), first);
+
+  const main = join(dir, 'src/main.js');
+  const original = readFileSync(main, 'utf8');
+  for (const binding of ['normalizeStandalonePort', 'normalizeStandalonePort as normPort']) {
+    writeFileSync(main, `import { ${binding} } from '../shared/telemetry-display-rules.mjs';\n${original}`);
+    assert.throws(() => buildBundle(dir), /normalizeStandalonePort.*not exported by.*telemetry-display-rules/);
+  }
+});
 
 test('pack-release-zip ships only runtime-essential files, excludes dev bloat, and extracts a self-contained runnable plugin', async (t) => {
   const relFiles = collectReleaseRuntimeFiles(DEFAULT_REPO_ROOT);

@@ -8,6 +8,7 @@
  *    在宿主切换会话重建顶栏 DOM 时始终保持组件实例、滚动位置与动画状态不丢失。
  */
 
+import { normalizeFloatingPanelState } from '../../../shared/settings-normalization.mjs';
 import {
   LOCAL_ENDPOINT_ID,
   WINDOW_BRIDGE_ENDPOINT_KEY,
@@ -61,6 +62,7 @@ import {
   resolveHostRouteMatch,
   resolveOverlayCtxInspectorAgentId,
   resolveScopedConversation,
+  saveSettingsPatch,
   selectConversation,
   startAsyncTelemetryLoop,
   stopAsyncTelemetryLoop,
@@ -80,7 +82,10 @@ import {
   isImmediatelyBeforeNode,
   resolveActiveDockTarget,
 } from './overlayHostAnchors.js';
-import { createFloatingPanelController } from './floatingPanelController.js';
+import {
+  FLOATING_PANEL_STORAGE_KEY,
+  createFloatingPanelController,
+} from './floatingPanelController.js';
 
 export { computeCapsuleLayoutMode };
 
@@ -332,6 +337,7 @@ export function mountWindowOverlay() {
   let lastPointerY = hasPointerCoords ? carryOverPointer.y : -1;
   let layoutMode = 'wide';
   let observedTitlebar = null;
+  let appliedDockTarget = null;
   let dockRafId = 0;
   let lastObservedRouteId = extractHostRouteCascadeId();
 
@@ -830,6 +836,92 @@ export function mountWindowOverlay() {
     };
   }
 
+  function serializeFloatingStateKey(rawState) {
+    const normalized = normalizeFloatingPanelState(rawState);
+    return normalized ? JSON.stringify(normalized) : 'null';
+  }
+
+  function clearStoredFloatingPanelState() {
+    try {
+      window.localStorage?.removeItem?.(FLOATING_PANEL_STORAGE_KEY);
+    } catch {
+      // Ignore storage access errors in restricted host contexts.
+    }
+  }
+
+  let pendingFloatingPersist = null;
+  let floatingPersistInFlight = false;
+  let lastFailedPollSeq = -1;
+  let lastFailedTelemetry = null;
+  let lastHandledSettingsResetSeq = telemetryStore.getState().settingsResetSeq || 0;
+  let lastObservedExternalFloatingKey =
+    initialSettings && Object.prototype.hasOwnProperty.call(initialSettings, 'floatingPanelState')
+      ? serializeFloatingStateKey(initialSettings.floatingPanelState)
+      : undefined;
+
+  function flushFloatingPersist() {
+    if (disposed || floatingPersistInFlight || !pendingFloatingPersist) {
+      return;
+    }
+    const payload = pendingFloatingPersist;
+    floatingPersistInFlight = true;
+    void saveSettingsPatch({ floatingPanelState: payload })
+      .then(() => {
+        if (disposed) return;
+        floatingPersistInFlight = false;
+        lastFailedPollSeq = -1;
+        lastFailedTelemetry = null;
+        if (pendingFloatingPersist === payload) {
+          pendingFloatingPersist = null;
+          const latestSettings = telemetryStore.getState().telemetry?.settings;
+          if (
+            latestSettings &&
+            Object.prototype.hasOwnProperty.call(latestSettings, 'floatingPanelState')
+          ) {
+            lastObservedExternalFloatingKey = serializeFloatingStateKey(
+              latestSettings.floatingPanelState
+            );
+            floating?.controller.applyExternalState(latestSettings.floatingPanelState);
+          }
+        } else if (pendingFloatingPersist) {
+          flushFloatingPersist();
+        }
+      })
+      .catch(() => {
+        if (disposed) return;
+        floatingPersistInFlight = false;
+        const st = telemetryStore.getState();
+        lastFailedPollSeq = st.pollSuccessSeq || 0;
+        lastFailedTelemetry = st.telemetry || null;
+      });
+  }
+
+  function syncAuthoritativeFloatingState(settings, settingsResetSeq = lastHandledSettingsResetSeq) {
+    if (settingsResetSeq !== lastHandledSettingsResetSeq) {
+      lastHandledSettingsResetSeq = settingsResetSeq;
+      pendingFloatingPersist = null;
+      lastFailedPollSeq = -1;
+      lastFailedTelemetry = null;
+      clearStoredFloatingPanelState();
+      lastObservedExternalFloatingKey = 'null';
+      floating?.controller.applyExternalState(null);
+      return;
+    }
+    if (pendingFloatingPersist !== null) return;
+    if (!settings || !Object.prototype.hasOwnProperty.call(settings, 'floatingPanelState')) {
+      return;
+    }
+    const normalized = normalizeFloatingPanelState(settings.floatingPanelState);
+    const nextKey = normalized ? JSON.stringify(normalized) : 'null';
+    const prevKey = lastObservedExternalFloatingKey;
+    if (nextKey === prevKey) return;
+    lastObservedExternalFloatingKey = nextKey;
+    if (!normalized && prevKey !== undefined && prevKey !== 'null') {
+      clearStoredFloatingPanelState();
+    }
+    floating?.controller.applyExternalState(settings.floatingPanelState);
+  }
+
   function syncFloatingMode(active) {
     if (active === Boolean(floating)) return;
     if (!active) {
@@ -894,7 +986,7 @@ export function mountWindowOverlay() {
     const bar = h('div', { className: 'wm-floating-bar' }, [
       brand, createSummary(), h('div', { className: 'wm-floating-actions' }, [lock, reset, collapse]),
     ]);
-    const handles = ['right', 'bottom', 'bottom-right'].map((edge) => [
+    const handles = ['top', 'left', 'right', 'bottom', 'top-left', 'bottom-left', 'bottom-right'].map((edge) => [
       h('div', { className: 'wm-floating-resize', 'data-edge': edge, 'aria-hidden': 'true' }),
       edge,
     ]);
@@ -902,6 +994,16 @@ export function mountWindowOverlay() {
     for (const [node] of handles) popoverEl.appendChild(node);
     portalShadow.appendChild(pill);
 
+    const currentSettings = telemetryStore.getState().telemetry?.settings;
+    const hasInitialFloatingState =
+      Boolean(currentSettings) &&
+      Object.prototype.hasOwnProperty.call(currentSettings, 'floatingPanelState');
+    const initialFloatingState =
+      pendingFloatingPersist !== null
+        ? pendingFloatingPersist
+        : hasInitialFloatingState
+          ? currentSettings.floatingPanelState
+          : undefined;
     const controller = createFloatingPanelController({
       bar,
       pill,
@@ -916,6 +1018,14 @@ export function mountWindowOverlay() {
       },
       getScale: getFloatingScale,
       getPointerScale: getPortalZoom,
+      initialState: initialFloatingState,
+      onPersist: (nextState) => {
+        if (!floating || floating.controller !== controller) return;
+        pendingFloatingPersist = nextState;
+        lastFailedPollSeq = -1;
+        lastFailedTelemetry = null;
+        flushFloatingPersist();
+      },
       onLayout({ x, y, width, height, collapsed, locked }, refreshContent) {
         const target = collapsed ? pill : popoverEl;
         target.style.left = `${x}px`;
@@ -969,7 +1079,7 @@ export function mountWindowOverlay() {
         'is-running': slotCtx.isRunning && !hasWaiting,
         'is-waiting': hasWaiting,
       });
-      syncCapsuleSlotNodes(slots, [], FLOATING_SUMMARY_SLOTS, slotCtx);
+      syncCapsuleSlotNodes(slots, [], FLOATING_SUMMARY_SLOTS, slotCtx, { odometer: false });
     }
   }
 
@@ -1236,7 +1346,8 @@ export function mountWindowOverlay() {
       return curDockAttr === 'fixed';
     }
     if (capsuleHost.style.display === 'none') return false;
-    if (!dock.targetContainer?.contains?.(capsuleHost) || curDockAttr !== dock.kind) return false;
+    if (capsuleHost.parentNode !== dock.targetContainer || curDockAttr !== dock.kind) return false;
+    if (dock.kind === 'ide-titlebar' && dock.targetContainer.firstChild !== capsuleHost) return false;
     if (dock.kind === 'composer') {
       if (dock.anchorNode) {
         if (!isImmediatelyBeforeNode(capsuleHost, dock.anchorNode)) return false;
@@ -1829,6 +1940,7 @@ export function mountWindowOverlay() {
       updateFixedFallbackPosition();
     }
 
+    appliedDockTarget = dockTarget;
     updateResponsiveLayout(dockTarget);
     return Boolean(capsuleHost.isConnected && portalHost.isConnected);
   }
@@ -2022,6 +2134,17 @@ export function mountWindowOverlay() {
     setI18nLanguage(telemetry?.settings?.language);
     syncPortalAppearance(telemetry?.settings);
     syncCapsuleOsAttr();
+    if (pendingFloatingPersist) {
+      if (
+        !floatingPersistInFlight &&
+        ((telSt.pollSuccessSeq || 0) !== lastFailedPollSeq ||
+          (telemetry && telemetry !== lastFailedTelemetry))
+      ) {
+        flushFloatingPersist();
+      }
+    } else {
+      syncAuthoritativeFloatingState(telemetry?.settings, telSt.settingsResetSeq || 0);
+    }
 
     const showMulti = telemetry?.settings?.showTopbarMultiSession !== false;
     patchAttr(multiBtn, 'hidden', !showMulti);
@@ -2040,6 +2163,7 @@ export function mountWindowOverlay() {
     }
 
     if (!telemetry) {
+      if (tooltipOpen) renderHoverWidgets();
       if (floating) {
         renderFloatingSummary({ hasTelemetry: false });
         return;
@@ -2047,7 +2171,7 @@ export function mountWindowOverlay() {
       patchClasses(multiBtn, { 'is-running': false, 'is-waiting': false });
       patchCapsuleOdometerText(multiLabel, t('capsule.multiZero'), { resetKey: 'multi' });
       patchText(multiRunningMetaEl, t('multi.loading'));
-      multiRunningWidget.refs.stopLiveTicker();
+      multiRunningWidget.refs.update({ items: [] });
 
       applyCapsuleSlots(slotKeys, { hasTelemetry: false });
       return;
@@ -2167,8 +2291,10 @@ export function mountWindowOverlay() {
       syncState: st.syncState,
       telemetry: st.telemetry,
       selectedConversationId: st.selectedConversationId,
+      settingsResetSeq: st.settingsResetSeq,
     }),
     (slice) => {
+      syncAuthoritativeFloatingState(slice.telemetry?.settings, slice.settingsResetSeq || 0);
       const nextMountMode = resolveOverlayMountMode(slice.telemetry?.settings, lastAppliedMountMode);
       if (nextMountMode !== lastAppliedMountMode) {
         lastAppliedMountMode = nextMountMode;
@@ -2177,6 +2303,20 @@ export function mountWindowOverlay() {
       renderCapsuleTelemetry();
       if (popoverOpen) {
         positionFloatingElements();
+      }
+    }
+  );
+
+  const unsubPollSuccess = telemetryStore.subscribe(
+    (st) => st.pollSuccessSeq,
+    (pollSeq) => {
+      if (
+        !disposed &&
+        pendingFloatingPersist &&
+        !floatingPersistInFlight &&
+        (pollSeq || 0) !== lastFailedPollSeq
+      ) {
+        flushFloatingPersist();
       }
     }
   );
@@ -2206,7 +2346,9 @@ export function mountWindowOverlay() {
 
   const unsubI18n = i18nStore.subscribe(
     (st) => st.locale,
-    () => {
+    (locale) => {
+      capsuleHost.lang = locale;
+      portalHost.lang = locale;
       patchAttr(multiBtn, 'aria-label', t('capsule.ariaMulti'));
       patchAttr(capsuleBtn, 'aria-label', t('capsule.ariaMonitor'));
       patchAttr(topbarUpdateBtn, 'aria-label', t('capsule.ariaUpdateTitle'));
@@ -2226,6 +2368,7 @@ export function mountWindowOverlay() {
     const currentRouteId = extractHostRouteCascadeId();
     if (currentRouteId === lastObservedRouteId) return;
     lastObservedRouteId = currentRouteId;
+    appliedDockTarget = null;
     const st = telemetryStore.getState();
     const activeCascadeId = String(st.telemetry?.activeConversation?.cascadeId || '').trim();
     const isSameActiveRoot =
@@ -2318,11 +2461,22 @@ export function mountWindowOverlay() {
     if (!observedWorkbench) {
       ensureWorkbenchThemeObserved();
     }
+    // Streaming chat mutations usually leave the composer and titlebar in place.
+    const anchor = appliedDockTarget?.anchorNode || appliedDockTarget?.actionToolbar ||
+      appliedDockTarget?.targetContainer;
+    if (
+      anchor?.isConnected && isDockPlacementSynced(appliedDockTarget) &&
+      (lastAppliedMountMode !== 'composer' || appliedDockTarget.kind === 'composer')
+    ) {
+      const rect = anchor.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return;
+    }
     const dock = resolveRuntimeDockTarget();
     if (!isDockPlacementSynced(dock)) {
       scheduleDockSync();
-    } else if (floating) {
-      floating.controller.reflow();
+    } else {
+      appliedDockTarget = dock;
+      floating?.controller.reflow();
     }
   }
   function scheduleHostDomMutationCheck() {
@@ -2607,8 +2761,11 @@ export function mountWindowOverlay() {
       stopPolling();
       stopAsyncTelemetryLoop();
       unsubStore();
+      unsubPollSuccess();
       unsubUiScope();
       unsubI18n();
+      pendingFloatingPersist = null;
+      floatingPersistInFlight = false;
       syncFloatingMode(false);
       uiStore.setState({ monitorVisible: false }, { sync: true });
       try {

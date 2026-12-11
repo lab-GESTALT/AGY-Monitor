@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { createMockDom } from './mock-dom.mjs';
 import { backendHarness } from './backend-harness.mjs';
 import {
-  buildDeterministicModelColorMap,
   getCanonicalModelColorSeed,
   mergeModelsByDisplayName,
   resolveDeterministicModelColor,
@@ -28,7 +27,7 @@ function parsePctVar(el, prop = '--seg-w') {
   return Number.parseFloat(raw.replace('%', '')) || 0;
 }
 
-test('Perceptual 20-color ring: deterministic cross-machine assignment without green pileups or hardcoded tables', () => {
+test('Perceptual model colors are stable across list orders and model display inputs', () => {
   const realUserModels = [
     '3.7-flash',
     '3-flash-b',
@@ -48,13 +47,8 @@ test('Perceptual 20-color ring: deterministic cross-machine assignment without g
     'worker-agy-hydrogen',
   ];
 
-  const mapForward = buildDeterministicModelColorMap(realUserModels);
-  const mapReversed = buildDeterministicModelColorMap([...realUserModels].reverse());
-  assert.deepEqual([...mapForward.entries()], [...mapReversed.entries()]);
-
-  // All 16 models receive 16 completely distinct perceptual HSL colors
-  const uniqueColors = new Set(mapForward.values());
-  assert.equal(uniqueColors.size, realUserModels.length);
+  const colors = realUserModels.map(resolveDeterministicModelColor);
+  assert.deepEqual([...realUserModels].reverse().map(resolveDeterministicModelColor), colors.reverse());
 
   // Merged upstream buckets ('4-carbon' across App vs CLI with different sourceLabels subsets) share identical seed
   const appMergedCarbon = {
@@ -81,13 +75,14 @@ test('Perceptual 20-color ring: deterministic cross-machine assignment without g
     ],
     { modelDisplayMode: 'upstream', showUpstreamModel: true }
   );
-  assert.equal(singleModeModels[0].displayText, '4-carbon');
+  assert.equal(singleModeModels[0].displayText, '4-carbon-low');
 
   // Arbitrary future models work without hardcoding
   const future = resolveDeterministicModelColor('Gemini 9 Krypton (Ultra)');
   assert.match(future, /^hsl\(\d+\s+\d+%\s+\d+%\)$/);
   assert.equal(future, resolveDeterministicModelColor('  gemini 9   krypton (ultra) '));
-  assert.ok(cliMergedCarbon);
+  assert.equal(resolveDeterministicModelColor(cliMergedCarbon), resolveDeterministicModelColor(cliMergedCarbon.label));
+  assert.equal(resolveDeterministicModelColor(appMergedCarbon), resolveDeterministicModelColor('4-carbon'));
 });
 
 test('FourSegmentBar supports percentage scaling while keeping 100% default for Overview', () => {
@@ -581,6 +576,7 @@ test('selectConsumptionTimeRange serves prefetched presets with 0 network calls,
   telemetryStore.setState({ selectedTimeRange: 'today', telemetry: baseTelemetry }, { sync: true });
 
   const requestedUrls = [];
+  let incomingRev = 8;
   let resolveStalePoll = null;
   t.mock.method(globalThis, 'fetch', async (url) => {
     const u = String(url);
@@ -607,9 +603,9 @@ test('selectConsumptionTimeRange serves prefetched presets with 0 network calls,
         ok: true,
         json: async () => ({
           scope: 'consumption',
-          usageRevision: 8,
-          consumption: mkSlice('30d', '近 30 天', 31000, 8),
-          modelBreakdown: mkSlice('30d', '近 30 天', 31000, 8).modelBreakdown,
+          usageRevision: incomingRev,
+          consumption: mkSlice('30d', '近 30 天', 31000, incomingRev),
+          modelBreakdown: mkSlice('30d', '近 30 天', 31000, incomingRev).modelBreakdown,
         }),
       };
     }
@@ -623,7 +619,7 @@ test('selectConsumptionTimeRange serves prefetched presets with 0 network calls,
               ...baseTelemetry,
               consumption: {
                 ...baseTelemetry.consumption,
-                ...mkSlice('today', '今日', 1200, 8),
+                ...mkSlice('today', '今日', 1200, incomingRev),
               },
               modelBreakdown: mkSlice('today', '今日', 1200, 8).modelBreakdown,
             });
@@ -662,6 +658,20 @@ test('selectConsumptionTimeRange serves prefetched presets with 0 network calls,
   assert.equal(telemetryStore.getState().selectedTimeRange, '30d');
   assert.equal(telemetryStore.getState().telemetry.consumption.selectedRange.key, '30d');
   assert.equal(telemetryStore.getState().telemetry.consumption.account.totalTokens, 31000);
+
+  // A range switch can also happen after the forced response arrives, during its sync feedback.
+  await selectConsumptionTimeRange('today');
+  incomingRev = 9;
+  const forced = fetchTelemetry({ force: true });
+  await Promise.resolve();
+  resolveStalePoll();
+  await new Promise(setImmediate);
+  await selectConsumptionTimeRange('30d');
+  assert.equal((await forced).consumption.selectedRange.key, '30d');
+  await new Promise(setImmediate);
+  assert.equal(telemetryStore.getState().telemetry.consumption.selectedRange.key, '30d');
+  assert.equal(telemetryStore.getState().telemetry.consumption.revision, 9);
+  assert.equal(requestedUrls.filter((url) => url.includes('range=30d') && url.includes('scope=consumption')).length, 2);
 
   // 4. TrendAreaChart >90d heatmap builds all cells cleanly via DocumentFragment when available
   const { document } = createMockDom();
@@ -1013,4 +1023,11 @@ test('ConsumptionView >90d heatmap replaces static hint with Day/Week/Month/Tota
   hmGridEl.dispatchEvent({ type: 'click', target: colCells(2)[3], clientX: 60, clientY: 40 });
   assert.equal(telemetryStore.getState().selectedTimeRange, 'custom');
   assert.equal(telemetryStore.getState().customStartMs, firstMondayMs + 14 * dayMs);
+  assert.equal(telemetryStore.getState().customEndMs, firstMondayMs + 21 * dayMs - 1);
+
+  // Individual heatmap days use the same exclusive end as aggregate buckets.
+  hmSwitchEl.querySelectorAll('.seg-btn')[0].dispatchEvent({ type: 'click', stopPropagation() {} });
+  hmGridEl.dispatchEvent({ type: 'click', target: hmGridEl.children[14], clientX: 60, clientY: 40 });
+  assert.equal(telemetryStore.getState().customStartMs, firstMondayMs + 14 * dayMs);
+  assert.equal(telemetryStore.getState().customEndMs, firstMondayMs + 15 * dayMs - 1);
 });

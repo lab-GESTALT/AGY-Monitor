@@ -270,7 +270,7 @@ export function createTrajectoryCacheStore({
     lastWalSyncCheckMs = Date.now();
     let res;
     try {
-      res = sqliteLedger.syncExternalChangesIfNeeded();
+      res = sqliteLedger.syncExternalChangesIfNeeded(dirtyUpserts);
     } catch {
       return false;
     }

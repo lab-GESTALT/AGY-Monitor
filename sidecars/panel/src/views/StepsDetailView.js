@@ -273,7 +273,6 @@ export const StepsDetailView = defineComponent({
     let lastSyncedUiScope = uiStore.getState().selectedAgentScope || 'all';
     let selectedTableModels = ['__all__'];
     let currentTableSteps = [];
-    let currentAllConvSteps = [];
     let currentDisplaySettings = {};
     let sortKey = '';
     let sortDir = '';
@@ -432,11 +431,11 @@ export const StepsDetailView = defineComponent({
       stepsModelSelect.el,
     ]);
 
-    // --- 三态视图切换（列表 / 点阵 / 曲线）与步骤趋势图 ---
+    // --- 三态视图切换（列表 / 曲线 / 点阵）与步骤趋势图 ---
     const VIEW_MODE_DEFS = [
       { value: 'table', icon: 'list', i18nKey: 'steps.modeTable' },
-      { value: 'dots', icon: 'dot-matrix', i18nKey: 'steps.modeDots' },
       { value: 'curve', icon: 'trend-curve', i18nKey: 'steps.modeCurve' },
+      { value: 'dots', icon: 'dot-matrix', i18nKey: 'steps.modeDots' },
     ];
     let currentViewMode = uiStore.getState().stepsViewMode || 'table';
     const viewModeThumbEl = h('span', { className: 'steps-view-mode-thumb', 'aria-hidden': 'true' });
@@ -735,9 +734,8 @@ export const StepsDetailView = defineComponent({
         selectedTableModels,
         availableModelKeys
       );
-      const showStepsModelFilter = hasMultipleModels;
-      patchAttr(stepsModelSelect.el, 'hidden', !showStepsModelFilter);
-      patchAttr(headerFiltersEl, 'hidden', !hasSubagents && !showStepsModelFilter);
+      patchAttr(stepsModelSelect.el, 'hidden', !hasMultipleModels);
+      patchAttr(headerFiltersEl, 'hidden', !hasSubagents && !hasMultipleModels);
       if (hasMultipleModels) {
         stepsModelSelect.setProps({
           modelValue: selectedTableModels,
@@ -745,7 +743,6 @@ export const StepsDetailView = defineComponent({
           placeholder: t('steps.allModels'),
           multiUnit: t('steps.unitModel'),
         });
-        if (!showStepsModelFilter) stepsModelSelect.close();
       } else {
         stepsModelSelect.close();
       }
@@ -784,7 +781,6 @@ export const StepsDetailView = defineComponent({
         ? aggregated?.recentSteps || []
         : slice.recentSteps || [];
       currentTableSteps = tableSteps;
-      currentAllConvSteps = allConversationSteps;
       currentDisplaySettings = displaySettings;
       const shouldAnimateNewRows = Boolean(allowNewRowFade && slice.experimentalModernUi);
       const colKeys = resolveStepDisplayColumns(slice.stepTableColumns, isEmbedded);

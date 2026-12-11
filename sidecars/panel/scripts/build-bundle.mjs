@@ -4,6 +4,7 @@
  * Sidecar Webview sandbox.
  */
 
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -456,7 +457,6 @@ export function stripModuleSyntax(source, onImport, onExport) {
             (source.startsWith('class', afterDefault) && !isIdentPart(source[afterDefault + 5])) ||
             (source.startsWith('async', afterDefault) && !isIdentPart(source[afterDefault + 5]));
           if (isDecl) {
-            recordExportedDeclarationIdent(source, afterDefault, onExport);
             i = afterDefault;
             canStartRegex = false;
             pendingRegexParenKeyword = '';
@@ -521,11 +521,14 @@ function validateBundleImport(
   sourcePath,
   specifier,
   clause,
-  bundledPaths,
+  exportsByPath,
   moduleImportedNames,
-  moduleImportAliases,
-  outerExportedSymbols
+  moduleImportAliases
 ) {
+  const targetExports = exportsByPath.get(resolve(dirname(sourcePath), specifier));
+  if (!(specifier.startsWith('./') || specifier.startsWith('../')) || !targetExports) {
+    throw new Error(`${sourcePath}: ${specifier} must appear earlier in jsOrder`);
+  }
   const binding = clause.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, ' ').trim();
   if (binding) {
     const named = /^\{([^}]*)\}\s*from$/.exec(binding);
@@ -539,30 +542,17 @@ function validateBundleImport(
       const name = rawItem.trim();
       if (!name) continue;
       const asMatch = aliasPattern.exec(name);
-      if (asMatch) {
-        const [, importedName, localName] = asMatch;
-        if (outerExportedSymbols && !outerExportedSymbols.has(importedName)) {
-          throw new Error(
-            `${sourcePath}: imported symbol '${importedName}' is not exported by an earlier module in jsOrder`
-          );
-        }
-        moduleImportedNames?.add(localName);
-        if (localName !== importedName) {
-          moduleImportAliases?.set(localName, importedName);
-        }
-        continue;
-      }
-      if (!identifier.test(name)) {
+      if (!asMatch && !identifier.test(name)) {
         throw new Error(`${sourcePath}: unsupported import binding '${name}' in app.js`);
       }
-      moduleImportedNames?.add(name);
+      const importedName = asMatch ? asMatch[1] : name;
+      const localName = asMatch ? asMatch[2] : name;
+      if (!targetExports.has(importedName)) {
+        throw new Error(`${sourcePath}: '${importedName}' is not exported by ${specifier}`);
+      }
+      moduleImportedNames.add(localName);
+      if (localName !== importedName) moduleImportAliases.set(localName, importedName);
     }
-  }
-  if (
-    !(specifier.startsWith('./') || specifier.startsWith('../')) ||
-    !bundledPaths.has(resolve(dirname(sourcePath), specifier))
-  ) {
-    throw new Error(`${sourcePath}: ${specifier} must appear earlier in jsOrder`);
   }
 }
 
@@ -648,16 +638,17 @@ export function buildBundle(panelDir = PANEL_DIR) {
     'src/main.js',
   ];
 
-  const bundledPaths = new Set();
+  const exportsByPath = new Map();
   const outerExportedSymbols = new Set();
   const innerModules = jsOrder
     .map((rel) => {
       const path = resolve(panelDir, rel);
-      if (bundledPaths.has(path)) throw new Error(`${rel}: duplicate entry in jsOrder`);
+      if (exportsByPath.has(path)) throw new Error(`${rel}: duplicate entry in jsOrder`);
       const raw = readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
       const moduleImportedNames = new Set();
       const moduleImportAliases = new Map();
       const moduleLocalExports = new Map();
+      const moduleExportedNames = new Set();
       const stripped = stripModuleSyntax(
         raw,
         (specifier, clause) =>
@@ -665,12 +656,12 @@ export function buildBundle(panelDir = PANEL_DIR) {
             path,
             specifier,
             clause,
-            bundledPaths,
+            exportsByPath,
             moduleImportedNames,
-            moduleImportAliases,
-            outerExportedSymbols
+            moduleImportAliases
           ),
         (name, isClauseExport, localName = name) => {
+          moduleExportedNames.add(name);
           if (
             isClauseExport &&
             localName === name &&
@@ -682,7 +673,7 @@ export function buildBundle(panelDir = PANEL_DIR) {
           moduleLocalExports.set(name, localName);
         }
       );
-      bundledPaths.add(path);
+      exportsByPath.set(path, moduleExportedNames);
       const exportEntries = [...moduleLocalExports.entries()];
       for (const [sym] of exportEntries) {
         outerExportedSymbols.add(sym);
@@ -707,7 +698,7 @@ export function buildBundle(panelDir = PANEL_DIR) {
   const jsBundle = `(() => {\n'use strict';\n\n${innerModules}\n})();\n`;
   new Script(jsBundle, { filename: 'app.js' });
 
-  const ver = Date.now();
+  const ver = createHash('sha256').update(cssBundle).update('\0').update(jsBundle).digest('hex').slice(0, 12);
   const indexHtmlPath = join(panelDir, 'index.html');
   const html = existsSync(indexHtmlPath)
     ? readFileSync(indexHtmlPath, 'utf8')

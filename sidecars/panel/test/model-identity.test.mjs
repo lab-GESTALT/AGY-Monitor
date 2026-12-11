@@ -450,6 +450,29 @@ test('future uncatalogued Orchestrator variants never fall back to Carbon identi
     resolveModelDisplayInfo({ modelShort: 'sonnet-4.6' }, { showUpstreamModel: false }).text,
     'sonnet-4.6'
   );
+  // Full / upstream modes preserve thinking effort when raw upstream response omits it (while keeping raw response in title)
+  const neonUpstream = resolveModelDisplayInfo(
+    { modelShort: 'neon-4-high', modelLabel: 'Gemini 4 Neon (High)', modelUpstream: 'gemini-4-neon' },
+    { modelDisplayMode: 'upstream' }
+  );
+  assert.equal(neonUpstream.text, 'gemini-4-neon-high');
+  assert.equal(neonUpstream.title, 'gemini-4-neon');
+  const neonAlreadyHasEffort = resolveModelDisplayInfo(
+    { modelShort: 'neon-4-xhigh', modelUpstream: 'gemini-4-neon-xhigh' },
+    { modelDisplayMode: 'upstream' }
+  );
+  assert.equal(neonAlreadyHasEffort.text, 'gemini-4-neon-xhigh');
+  const flashUpstream = resolveModelDisplayInfo(
+    { modelShort: 'flash-3.8-high', modelUpstream: 'gemini-3.8-flash-n' },
+    { modelDisplayMode: 'upstream' }
+  );
+  assert.equal(flashUpstream.text, 'gemini-3.8-flash-n-high');
+  assert.equal(flashUpstream.title, 'gemini-3.8-flash-n');
+  const compactMigratedWithEffort = resolveModelDisplayInfo(
+    { modelShort: 'neon-4-low', modelUpstream: 'gemini-4-neon' },
+    { modelDisplayMode: 'upstream_compact' }
+  );
+  assert.equal(compactMigratedWithEffort.text, 'gemini-4-neon-low');
 });
 
 test('Orchestrator (Opus 5.5) resolves Claude family, Opus 5.5 pricing, distinct display, and Claude & GPT quota pool across label variants', async () => {

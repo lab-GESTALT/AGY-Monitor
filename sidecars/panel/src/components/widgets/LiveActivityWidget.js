@@ -382,12 +382,6 @@ export const LiveActivityWidget = defineComponent({
 
     function update({ data = null, items = null, hostRouteConversationId = '' } = {}) {
       latestUpdateArgs = { data, items, hostRouteConversationId };
-      if (!data && !Array.isArray(items)) {
-        patchAttr(liveActivityBar, 'hidden', true);
-        stopLiveTicker();
-        return;
-      }
-
       let rawRunningList = Array.isArray(items) ? items : null;
       if (!rawRunningList) {
         const { agents, aggregated } = resolveScopedConversation(

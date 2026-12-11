@@ -209,17 +209,23 @@ export function normalizeFontScale(scale) {
 }
 
 /**
- * 归一化模型名称展示模式（`'short'` | `'upstream_compact'` | `'upstream'`），兼容历史 `showUpstreamModel`。
+ * 归一化模型名称展示模式（`'short'` | `'upstream'`），兼容历史 `upstream_compact` 与 `showUpstreamModel`。
  *
  * @param {unknown} mode
  * @param {unknown} [legacyShowUpstream]
- * @returns {'short'|'upstream_compact'|'upstream'}
+ * @returns {'short'|'upstream'}
  */
 export function normalizeModelDisplayMode(mode, legacyShowUpstream) {
   const m = String(mode ?? '').trim().toLowerCase();
-  if (m === 'upstream' || m === 'raw' || m === 'full') return 'upstream';
-  if (m === 'upstream_compact' || m === 'compact_upstream' || m === 'trimmed') {
-    return 'upstream_compact';
+  if (
+    m === 'upstream' ||
+    m === 'raw' ||
+    m === 'full' ||
+    m === 'upstream_compact' ||
+    m === 'compact_upstream' ||
+    m === 'trimmed'
+  ) {
+    return 'upstream';
   }
   if (m === 'short') return 'short';
   if (legacyShowUpstream === true) return 'upstream';
@@ -569,4 +575,36 @@ export function normalizeExperimentalModernUi(val) {
     return lower === 'true' || lower === '1' || lower === 'on';
   }
   return Boolean(val);
+}
+
+/**
+ * 归一化悬浮窗持久化状态（窗口位置/尺寸、折叠态、锁定态；缺省或非法时返回 `null`）。
+ *
+ * @param {unknown} raw
+ * @returns {{ rect: { x: number, y: number, width: number, height: number } | null, collapsed: boolean, locked: boolean } | null}
+ */
+export function normalizeFloatingPanelState(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  let rect = null;
+  if (raw.rect !== null && raw.rect !== undefined) {
+    if (typeof raw.rect !== 'object' || Array.isArray(raw.rect)) return null;
+    const x = Number(raw.rect.x);
+    const y = Number(raw.rect.y);
+    const width = Number(raw.rect.width);
+    const height = Number(raw.rect.height);
+    if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) {
+      return null;
+    }
+    rect = {
+      x: Math.round(x),
+      y: Math.round(y),
+      width: Math.round(width),
+      height: Math.round(height),
+    };
+  }
+  return {
+    rect,
+    collapsed: raw.collapsed === true,
+    locked: raw.locked === true,
+  };
 }

@@ -33,6 +33,7 @@ import {
   DEFAULT_STEP_TOKEN_COMBO_FORMAT,
   normalizeCliStatusLineSlots,
   normalizeContextAgentMode,
+  normalizeFloatingPanelState,
   normalizeHoverModules,
   normalizeModelDisplayMode,
   normalizeOrchestratorIdMode,
@@ -138,6 +139,8 @@ export const telemetryStore = createReactiveStore({
   customStartMs: Date.now() - 24 * 3600 * 1000,
   customEndMs: Date.now(),
   syncState: 'idle', // 'idle' | 'syncing' | 'synced' | 'error'
+  pollSuccessSeq: 0,
+  settingsResetSeq: 0,
   telemetry: null,
 });
 
@@ -184,6 +187,16 @@ function makeConsumptionRangeCacheKey(
     return `custom:${Number(customStartMs || 0)}:${Number(customEndMs || 0)}`;
   }
   return key;
+}
+
+export function matchesConsumptionRange(selectedRange, range, customStartMs, customEndMs) {
+  if (selectedRange?.key !== range) return false;
+  if (range !== 'custom') return true;
+  const wantStart = Number(customStartMs || 0);
+  const wantEnd = Number(customEndMs || 0);
+  if (wantStart > 0 && Number(selectedRange.startMs || 0) !== wantStart) return false;
+  if (wantEnd > 0 && Number(selectedRange.endMs || 0) !== wantEnd) return false;
+  return true;
 }
 
 export function clearConsumptionRangeCache() {
@@ -472,6 +485,22 @@ function sameSpeedRateBins(before, after) {
   return bins.length === Object.keys(after).length && bins.every((bin) => before[bin] === after[bin]);
 }
 
+function sameFloatingPanelState(a, b) {
+  const na = normalizeFloatingPanelState(a);
+  const nb = normalizeFloatingPanelState(b);
+  if (na === nb) return true;
+  if (!na || !nb) return false;
+  if (na.collapsed !== nb.collapsed || na.locked !== nb.locked) return false;
+  if (na.rect === nb.rect) return true;
+  if (!na.rect || !nb.rect) return false;
+  return (
+    na.rect.x === nb.rect.x &&
+    na.rect.y === nb.rect.y &&
+    na.rect.width === nb.rect.width &&
+    na.rect.height === nb.rect.height
+  );
+}
+
 export function isEquivalentTelemetry(prev, next) {
   if (!prev || !next) return false;
   if (prev === next) return true;
@@ -566,6 +595,7 @@ export function isEquivalentTelemetry(prev, next) {
   if (!sameArr(pSet?.overviewModules, nSet?.overviewModules)) return false;
   if (!sameArr(pSet?.overviewMetrics, nSet?.overviewMetrics)) return false;
   if (!sameArr(pSet?.stepTableColumns, nSet?.stepTableColumns)) return false;
+  if (!sameFloatingPanelState(pSet?.floatingPanelState, nSet?.floatingPanelState)) return false;
 
   // 2. 比对云端状态与桥接健康度
   const pWb = prev.windowBridge;
@@ -1200,6 +1230,12 @@ async function requestTelemetry(params, force) {
     }
     consecutivePollFailures = 0;
 
+    if (force) {
+      const remainingMs = 220 - (Date.now() - startMs);
+      if (remainingMs > 0) await new Promise((r) => setTimeout(r, remainingMs));
+      if (reqSeq !== latestRequestSeq) return payload;
+    }
+
     let resolvedPayload = reconcileIncomingTelemetrySettings(payload, reqSettingsRev);
     syncConsumptionCacheScope(resolvedPayload);
     recordConversationViewToCache(resolvedPayload);
@@ -1219,10 +1255,10 @@ async function requestTelemetry(params, force) {
           (reqStartMs === Number(latestSt.customStartMs || 0) &&
             reqEndMs === Number(latestSt.customEndMs || 0))));
 
-    // 常规 2 秒轮询在途期间若用户已通过前端缓存瞬切到其他时间段，保留用户当前选中的范围不回跳，
+    // 请求在途期间若用户已通过前端缓存瞬切到其他时间段，保留用户当前选中的范围不回跳，
     // 若后端 usageRevision 已推进则静默补发一次轻量范围校准。
     let needsSilentRangeRevalidate = false;
-    if (!force && !matchesCurrentRange && resolvedPayload?.consumption) {
+    if (!matchesCurrentRange && resolvedPayload?.consumption) {
       const activeKey = makeConsumptionRangeCacheKey(
         latestSt.selectedTimeRange,
         latestSt.customStartMs,
@@ -1235,7 +1271,8 @@ async function requestTelemetry(params, force) {
           needsSilentRangeRevalidate = true;
         }
       } else if (
-        latestSt.telemetry?.consumption?.selectedRange?.key === latestSt.selectedTimeRange
+        matchesConsumptionRange(latestSt.telemetry?.consumption?.selectedRange,
+          latestSt.selectedTimeRange, latestSt.customStartMs, latestSt.customEndMs)
       ) {
         resolvedPayload = {
           ...resolvedPayload,
@@ -1254,41 +1291,35 @@ async function requestTelemetry(params, force) {
       }
     }
 
+    const nextPollSuccessSeq = (latestSt.pollSuccessSeq || 0) + 1;
     if (force) {
-      const elapsed = Date.now() - startMs;
-      if (elapsed < 220) {
-        await new Promise((r) => setTimeout(r, 220 - elapsed));
-      }
-      if (reqSeq !== latestRequestSeq) {
-        return resolvedPayload;
-      }
-      const finalForcePayload = reconcileIncomingTelemetrySettings(payload, reqSettingsRev);
       if (feedbackTimer) clearTimeout(feedbackTimer);
       telemetryStore.setState({
-        telemetry: finalForcePayload,
+        telemetry: resolvedPayload,
         syncState: 'synced',
+        pollSuccessSeq: nextPollSuccessSeq,
       });
       feedbackTimer = setTimeout(() => {
         feedbackTimer = null;
         telemetryStore.setState({ syncState: 'idle' });
       }, 1100);
-      return finalForcePayload;
     } else {
       const isSame = isEquivalentTelemetry(latestSt.telemetry, resolvedPayload);
       const nextTelemetry = isSame ? latestSt.telemetry : resolvedPayload;
       telemetryStore.setState({
         telemetry: nextTelemetry,
         syncState: latestSt.syncState === 'synced' ? 'synced' : 'idle',
+        pollSuccessSeq: nextPollSuccessSeq,
       });
-      if (needsSilentRangeRevalidate) {
-        void fetchConsumptionRangeSlice({
-          range: latestSt.selectedTimeRange,
-          customStartMs: latestSt.customStartMs,
-          customEndMs: latestSt.customEndMs,
-        });
-      }
-      return resolvedPayload;
     }
+    if (needsSilentRangeRevalidate) {
+      void fetchConsumptionRangeSlice({
+        range: latestSt.selectedTimeRange,
+        customStartMs: latestSt.customStartMs,
+        customEndMs: latestSt.customEndMs,
+      });
+    }
+    return resolvedPayload;
   } catch (err) {
     if (err?.name === 'AbortError' || reqSeq !== latestRequestSeq) return null;
     consecutivePollFailures += 1;
@@ -1744,6 +1775,9 @@ export async function saveSettingsPatch(patch) {
   if (Object.prototype.hasOwnProperty.call(safePatch, 'popoverWidth')) {
     safePatch.popoverWidth = normalizeClientPopoverWidth(safePatch.popoverWidth);
   }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'floatingPanelState')) {
+    safePatch.floatingPanelState = normalizeFloatingPanelState(safePatch.floatingPanelState);
+  }
   if (Object.prototype.hasOwnProperty.call(safePatch, 'orchestratorIdMode')) {
     safePatch.orchestratorIdMode = normalizeClientOrchestratorIdMode(safePatch.orchestratorIdMode);
   }
@@ -1874,7 +1908,9 @@ export async function resetAllSettings() {
       }
     }
   }
-  const prevTelemetry = telemetryStore.getState().telemetry;
+  const prevState = telemetryStore.getState();
+  const prevTelemetry = prevState.telemetry;
+  const nextSettingsResetSeq = (prevState.settingsResetSeq || 0) + 1;
   if (serverSettings && prevTelemetry) {
     const mergedSettings = { ...serverSettings };
     for (const [k, entry] of pendingSettingsMutations.entries()) {
@@ -1885,7 +1921,10 @@ export async function resetAllSettings() {
         ...prevTelemetry,
         settings: mergedSettings,
       },
+      settingsResetSeq: nextSettingsResetSeq,
     });
+  } else {
+    telemetryStore.setState({ settingsResetSeq: nextSettingsResetSeq });
   }
   inFlightTelemetryPoll = null;
   clearConsumptionRangeCache();
@@ -1913,7 +1952,11 @@ export async function triggerCloudSync() {
 export async function triggerBridgeHostRelaunch() {
   try {
     return await callSidecarApi('/api/bridge/relaunch', { method: 'POST', body: {} });
-  } catch {
+  } catch (err) {
+    const missingRoute = err?.httpStatus != null
+      ? err.httpStatus === 404
+      : /^(?:(?:HTTP )?404(?: Not Found)?|Not Found)$/i.test(err?.message);
+    if (!missingRoute) throw err;
     // 兼容热更新后常驻父进程 main.mjs 尚未重注册新路由的场景，平滑回退至既有 POST /api/settings 通道转发至最新 Worker
     return callSidecarApi('/api/settings', {
       method: 'POST',
@@ -1971,6 +2014,7 @@ export function startAsyncTelemetryLoop(intervalMs = 2000) {
 export function stopAsyncTelemetryLoop() {
   loopActive = false;
   loopTickFn = null;
+  latestRequestSeq += 1;
   if (pollTimer) {
     clearTimeout(pollTimer);
     pollTimer = null;

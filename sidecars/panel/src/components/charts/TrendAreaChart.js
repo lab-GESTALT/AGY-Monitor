@@ -286,10 +286,7 @@ function mergeSlotIntoHeatmapAcc(acc, slot) {
 function finalizeHeatmapBucket(acc, customTitle, shortLabel, buildSegmentsFn) {
   const hasStart = Number.isFinite(acc.minStartMs) && acc.minStartMs < Infinity && acc.minStartMs > 0;
   const startMs = hasStart ? acc.minStartMs : 0;
-  const endMs =
-    hasStart && acc.maxEndMs > startMs
-      ? Math.max(startMs + 60_000, acc.maxEndMs - 1)
-      : 0;
+  const endMs = hasStart && acc.maxEndMs > startMs ? acc.maxEndMs : 0;
   let modelSegments = [];
   if (typeof buildSegmentsFn === 'function' && acc.modelMap.size > 0) {
     const mergedList = Array.from(acc.modelMap.values(), (m) => ({ ...m })).sort(

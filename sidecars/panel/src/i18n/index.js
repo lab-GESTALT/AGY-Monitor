@@ -5,6 +5,7 @@
 
 import { createReactiveStore } from '../core/reactive.js';
 import { normalizeLanguageSetting } from '../../shared/settings-normalization.mjs';
+import { readInjectedWindowBridge } from '../../shared/window-bridge-protocol.mjs';
 import { I18N_MESSAGES_ZH_CN } from './zh-CN.js';
 import { I18N_MESSAGES_EN_US } from './en-US.js';
 
@@ -37,6 +38,10 @@ export function setI18nLanguage(rawLang) {
   const language = normalizeI18nLanguage(rawLang);
   const locale = language === 'auto' ? detectHostSystemLocale() : language;
   const cur = i18nStore.getState();
+  const root = globalThis.document?.documentElement;
+  if (root && root.lang !== locale && (globalThis.window?.sidecar?.fetch || !readInjectedWindowBridge())) {
+    root.lang = locale;
+  }
   if (cur.language !== language || cur.locale !== locale) {
     i18nStore.setState({ language, locale });
   }

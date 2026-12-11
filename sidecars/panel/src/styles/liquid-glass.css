@@ -95,7 +95,7 @@ html[data-standalone="true"][data-ui-theme="liquid-glass"] #app-root,
     transform 320ms var(--lg-spring-bounce);
 }
 
-/* Use stronger card fills inside floating overlays and apply backdrop blur only on the shell. */
+/* Use lighter optical glass card fills and refined rims inside floating overlays, applying backdrop blur only on the shell. */
 [data-ui-theme="liquid-glass"].wm-popover-panel,
 [data-ui-theme="liquid-glass"].wm-popover-panel .app-shell,
 [data-ui-theme="liquid-glass"].wm-hover-tip,
@@ -104,6 +104,18 @@ html[data-standalone="true"][data-ui-theme="liquid-glass"] #app-root,
 :host([data-ui-theme="liquid-glass"]) .wm-hover-tip {
   --lg-card-bg: var(--lg-overlay-card-bg);
   --lg-card-hover: var(--lg-overlay-card-hover);
+  --lg-rim-edge: var(--lg-overlay-card-border);
+  --lg-rim-top: var(--lg-overlay-rim-top);
+  --lg-rim-side: var(--lg-overlay-rim-side);
+  --lg-rim-bottom: var(--lg-overlay-rim-bottom);
+  --lg-rim-outer: var(--lg-overlay-tile-border);
+  --lg-tile-rim-top: var(--lg-overlay-tile-rim-top);
+}
+
+[data-ui-theme="liquid-glass"].wm-popover-panel .steps-embedded-panel,
+:host([data-ui-theme="liquid-glass"]) .wm-popover-panel .steps-embedded-panel {
+  --lg-card-bg: var(--lg-overlay-table-card-bg);
+  --lg-card-hover: var(--lg-overlay-table-card-hover);
 }
 
 [data-ui-theme="liquid-glass"].wm-popover-panel .panel,
@@ -467,7 +479,7 @@ html[data-standalone="true"][data-ui-theme="liquid-glass"] #app-root,
   -webkit-backdrop-filter: none;
   border: 1px solid var(--lg-rim-outer);
   border-radius: 16px;
-  box-shadow: inset 0 1px 0 var(--lg-rim-top), 0 1px 4px rgba(0, 0, 0, 0.045);
+  box-shadow: inset 0 1px 0 var(--lg-tile-rim-top, var(--lg-rim-top)), 0 1px 4px rgba(0, 0, 0, 0.045);
   padding: 10px 12px 11px;
   gap: 6px;
   align-items: stretch;
@@ -480,7 +492,7 @@ html[data-standalone="true"][data-ui-theme="liquid-glass"] #app-root,
   border: 1px solid var(--lg-rim-edge);
   border-radius: 16px;
   padding: 10px 12px 11px;
-  box-shadow: inset 0 1px 0 var(--lg-rim-top), 0 3px 10px rgba(0, 0, 0, 0.07);
+  box-shadow: inset 0 1px 0 var(--lg-tile-rim-top, var(--lg-rim-top)), 0 3px 10px rgba(0, 0, 0, 0.07);
   transform: none;
 }
 
@@ -1016,7 +1028,7 @@ html[data-standalone="true"][data-ui-theme="liquid-glass"] #app-root,
 
 [data-ui-theme="liquid-glass"] .trend-heatmap-stage {
   --hm-level-base: transparent;
-  --hm-month-edge: var(--lg-rim-side);
+  --hm-month-edge: var(--lg-hm-month-edge);
 }
 
 [data-ui-theme="liquid-glass"] .cons-models-table thead th {
@@ -1240,8 +1252,8 @@ html[data-standalone="true"][data-ui-theme="liquid-glass"] #app-root,
 :host([data-ui-theme="liquid-glass"]) .wm-floating-pill {
   background-color: var(--lg-wash-overlay);
   background-image: var(--lg-overlay-sheen);
-  backdrop-filter: blur(28px) saturate(155%);
-  -webkit-backdrop-filter: blur(28px) saturate(155%);
+  backdrop-filter: var(--lg-overlay-backdrop);
+  -webkit-backdrop-filter: var(--lg-overlay-backdrop);
 }
 
 [data-ui-theme="liquid-glass"].wm-popover-panel,
@@ -1249,9 +1261,64 @@ html[data-standalone="true"][data-ui-theme="liquid-glass"] #app-root,
 :host([data-ui-theme="liquid-glass"]) .wm-popover-panel,
 :host([data-ui-theme="liquid-glass"]) .wm-hover-tip {
   border-radius: 24px;
-  border: 1px solid var(--lg-rim-edge);
-  box-shadow: var(--lg-shadow-overlay), 0 0 0 0.5px var(--lg-rim-outer);
+  border: 1px solid var(--lg-overlay-shell-border);
+  box-shadow: var(--lg-shadow-overlay), 0 0 0 0.5px var(--lg-overlay-rim-outer);
   animation: anim-lg-spring-pop 280ms var(--lg-spring-bounce);
+}
+
+/* Light-mode diagonal Fresnel crystal rim on floating overlay shells; disabled in dark mode (--lg-overlay-fresnel-opacity: 0). */
+[data-ui-theme="liquid-glass"].wm-popover-panel::before,
+[data-ui-theme="liquid-glass"].wm-hover-tip::before,
+:host([data-ui-theme="liquid-glass"]) .wm-popover-panel::before,
+:host([data-ui-theme="liquid-glass"]) .wm-hover-tip::before {
+  content: '';
+  box-sizing: border-box;
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1.5px;
+  pointer-events: none;
+  z-index: 2;
+  background: var(--lg-overlay-fresnel-rim);
+  opacity: var(--lg-overlay-fresnel-opacity);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+}
+
+/* Subtle legibility halo lifts foreground typography over translucent host text without adding milky haze. */
+[data-ui-theme="liquid-glass"].wm-popover-panel .panel-title,
+[data-ui-theme="liquid-glass"].wm-popover-panel .session-header .select-label,
+[data-ui-theme="liquid-glass"].wm-popover-panel .telemetry-matrix .cell-value,
+[data-ui-theme="liquid-glass"].wm-popover-panel .ctx-summary-pct,
+[data-ui-theme="liquid-glass"].wm-popover-panel .ctx-summary-ratio,
+[data-ui-theme="liquid-glass"].wm-popover-panel .data-table th,
+[data-ui-theme="liquid-glass"].wm-popover-panel .data-table td,
+[data-ui-theme="liquid-glass"].wm-popover-panel .cons-hero-num,
+[data-ui-theme="liquid-glass"].wm-popover-panel .cons-hero-cost,
+[data-ui-theme="liquid-glass"].wm-popover-panel .cons-hero-cache,
+[data-ui-theme="liquid-glass"].wm-popover-panel .cons-hero-speed,
+[data-ui-theme="liquid-glass"].wm-hover-tip .panel-title,
+[data-ui-theme="liquid-glass"].wm-hover-tip .telemetry-matrix .cell-value,
+[data-ui-theme="liquid-glass"].wm-hover-tip .ctx-summary-pct,
+[data-ui-theme="liquid-glass"].wm-hover-tip .ctx-summary-ratio,
+:host([data-ui-theme="liquid-glass"]) .wm-popover-panel .panel-title,
+:host([data-ui-theme="liquid-glass"]) .wm-popover-panel .session-header .select-label,
+:host([data-ui-theme="liquid-glass"]) .wm-popover-panel .telemetry-matrix .cell-value,
+:host([data-ui-theme="liquid-glass"]) .wm-popover-panel .ctx-summary-pct,
+:host([data-ui-theme="liquid-glass"]) .wm-popover-panel .ctx-summary-ratio,
+:host([data-ui-theme="liquid-glass"]) .wm-popover-panel .data-table th,
+:host([data-ui-theme="liquid-glass"]) .wm-popover-panel .data-table td,
+:host([data-ui-theme="liquid-glass"]) .wm-popover-panel .cons-hero-num,
+:host([data-ui-theme="liquid-glass"]) .wm-popover-panel .cons-hero-cost,
+:host([data-ui-theme="liquid-glass"]) .wm-popover-panel .cons-hero-cache,
+:host([data-ui-theme="liquid-glass"]) .wm-popover-panel .cons-hero-speed,
+:host([data-ui-theme="liquid-glass"]) .wm-hover-tip .panel-title,
+:host([data-ui-theme="liquid-glass"]) .wm-hover-tip .telemetry-matrix .cell-value,
+:host([data-ui-theme="liquid-glass"]) .wm-hover-tip .ctx-summary-pct,
+:host([data-ui-theme="liquid-glass"]) .wm-hover-tip .ctx-summary-ratio {
+  text-shadow: var(--lg-overlay-text-halo);
 }
 
 [data-ui-theme="liquid-glass"].wm-popover-panel.is-above,
@@ -1275,7 +1342,7 @@ html[data-standalone="true"][data-ui-theme="liquid-glass"] #app-root,
 }
 
 :host([data-ui-theme="liquid-glass"]) .wm-floating-pill {
-  border-color: var(--lg-rim-edge);
+  border-color: var(--lg-overlay-shell-border);
   box-shadow: var(--lg-shadow-overlay);
 }
 

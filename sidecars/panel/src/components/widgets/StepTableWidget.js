@@ -496,6 +496,13 @@ export const StepTableWidget = defineComponent({
             'is-right': RIGHT_ALIGNED_STEP_COLS.has(colKey),
           });
           patchAttr(refs.th, 'data-col', colKey);
+          patchAttr(refs.th, 'tabindex', sortable ? '0' : null);
+          refs.th.onkeydown = sortable ? (event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              refs.th.onclick();
+            }
+          } : null;
           patchAttr(
             refs.th,
             'aria-sort',

@@ -53,7 +53,6 @@ test('discovers ACP roots and refreshes the paths after the TTL, force, and cach
     secondProviderRoot,
     secondProviderCliRoot,
   ];
-  assert.deepEqual(config.PRODUCT_DATA_ROOTS, initialRoots);
   assert.deepEqual(config.getProductDataRoots({ force: true }), initialRoots);
 
   const newRoot = join(providersDir, 'new', 'antigravity-acp');

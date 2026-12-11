@@ -14,6 +14,7 @@ import {
 import { createSvgIcon, patchSvgIcon } from '../../icons/SvgIcon.js';
 import { t } from '../../i18n/index.js';
 import { triggerBridgeHostRelaunch } from '../../store/telemetryStore.js';
+import { showUiToast } from '../../store/uiStore.js';
 
 const LAUNCH_FLAG_TEXT = '--remote-debugging-port=0';
 
@@ -129,9 +130,14 @@ export const BridgeStatusNotice = defineComponent({
         type: 'button',
         className: 'btn-ghost-sm settings-bridge-copy-btn',
         onClick: async () => {
-          await copyPlainTextToClipboard(LAUNCH_FLAG_TEXT);
+          const ok = await copyPlainTextToClipboard(LAUNCH_FLAG_TEXT);
           if (destroyed) return;
-          copyFeedback.trigger(true);
+          if (ok) {
+            copyFeedback.trigger(true);
+          } else {
+            copyFeedback.clear();
+            showUiToast({ message: t('export.copyFailed'), tone: 'warn' });
+          }
         },
       },
       [copyBtnIconEl, copyBtnTextEl]

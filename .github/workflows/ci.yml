@@ -31,8 +31,8 @@ jobs:
         working-directory: sidecars/panel
         run: |
           npm run build
-          if ! git diff --exit-code -- app.js styles.css; then
-            echo "::error::Generated bundles (app.js / styles.css) are out of sync with src/. Run 'npm --prefix sidecars/panel run build' and commit the updated files."
+          if ! git diff --exit-code -- app.js styles.css index.html; then
+            echo "::error::Generated bundles (app.js / styles.css / index.html) are out of sync with src/. Run 'npm --prefix sidecars/panel run build' and commit the updated files."
             exit 1
           fi
 

@@ -166,7 +166,7 @@ foreach ($rt in $runTargets) {
         try {
           $wk = $rt.Root.OpenSubKey($rt.SubPath, $true)
           if ($wk) {
-            $wk.SetValue($valName, $nextVal, [Microsoft.Win32.RegistryValueKind]::String)
+            $wk.SetValue($valName, $nextVal, $wk.GetValueKind($valName))
             $wk.Close()
             $saved = $true
           }
@@ -185,7 +185,7 @@ foreach ($rt in $runTargets) {
           try {
             $wk = $rt.Root.OpenSubKey($rt.SubPath, $true)
             if ($wk) {
-              $wk.SetValue($valName, $nextVal, [Microsoft.Win32.RegistryValueKind]::String)
+              $wk.SetValue($valName, $nextVal, $wk.GetValueKind($valName))
               $wk.Close()
               $saved = $true
             }
@@ -237,7 +237,7 @@ foreach ($cr in $classRoots) {
         try {
           $wOpen = $cr.Root.OpenSubKey($relSubKey, $true)
           if ($wOpen) {
-            $wOpen.SetValue('', $nextOpen, [Microsoft.Win32.RegistryValueKind]::String)
+            $wOpen.SetValue('', $nextOpen, $wOpen.GetValueKind(''))
             $wOpen.Close()
             $saved = $true
           }
@@ -256,7 +256,7 @@ foreach ($cr in $classRoots) {
           try {
             $wOpen = $cr.Root.OpenSubKey($relSubKey, $true)
             if ($wOpen) {
-              $wOpen.SetValue('', $nextOpen, [Microsoft.Win32.RegistryValueKind]::String)
+              $wOpen.SetValue('', $nextOpen, $wOpen.GetValueKind(''))
               $wOpen.Close()
               $saved = $true
             }

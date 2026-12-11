@@ -157,7 +157,7 @@ function isNonIdempotentPost(path, upperMethod, body) {
   const pathname = String(path || '').split('?')[0];
   if (NON_IDEMPOTENT_POST_PATHS.has(pathname)) return true;
   return Boolean(
-    pathname === '/api/settings' && body && typeof body === 'object' && body.__exportFileAction
+    pathname === '/api/settings' && (body?.__exportFileAction || body?.__bridgeAction === 'relaunch')
   );
 }
 

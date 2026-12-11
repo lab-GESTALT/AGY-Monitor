@@ -12,6 +12,8 @@ import {
   readLocalSqliteTrajectory,
   readLocalSummaryIndex,
 } from '../backend/cli-sqlite-reader.mjs';
+import { writeTextFileAtomicSync } from '../backend/fs-atomic.mjs';
+import { normalizeWorkspaceBucket } from '../backend/usage-aggregator.mjs';
 import { writeTrajectoryCacheFile } from '../backend/trajectory-cache-file.mjs';
 import { normalizeWindowMountMode } from '../shared/settings-normalization.mjs';
 import { extractModelSteps, MEASUREMENT_VERSION } from '../trajectory-metrics.mjs';
@@ -21,6 +23,32 @@ const raw={trajectory:{steps:[{status:'CORTEX_STEP_STATUS_DONE',metadata:{
   modelUsage:{inputTokens:'100',cacheReadTokens:'200',outputTokens:'600',thinkingOutputTokens:'100',responseOutputTokens:'500'},
 },plannerResponse:{response:'answer',thinkingDuration:'5s'}}],generatorMetadata:[{stepIndices:[0],chatModel:{timeToFirstToken:'3s',streamingDuration:'7s'}}]}};
 const old={signature:'v5:old',title:'test',steps:[{stepIndex:0,modelKey:'MODEL_PLACEHOLDER_M418',inputTokens:100,cacheReadTokens:200,outputTokens:600,thinkingTokens:100,responseTokens:500,createdAtMs:1767225600000,ttftSec:0.4,streamTokPerSec:200,streamTokens:500,streamDurationSec:2.5,totalDurationSec:10,totalTokPerSec:60}]};
+
+test('a failed temporary write leaves the original file intact and removes partial bytes', (t) => {
+  const dir = mkdtempSync(fileURLToPath(new URL('./.atomic-', import.meta.url)));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'settings.json');
+  writeFileSync(file, 'original');
+  assert.throws(() => writeTextFileAtomicSync(file, 'replacement', {
+    writeFn(path) {
+      writeFileSync(path, 'partial');
+      throw new Error('disk full');
+    },
+  }), /disk full/);
+  assert.equal(readFileSync(file, 'utf8'), 'original');
+  assert.deepEqual(readdirSync(dir), ['settings.json']);
+
+  writeTextFileAtomicSync(file, 'replacement', { renameFn() { throw new Error('rename blocked'); } });
+  assert.equal(readFileSync(file, 'utf8'), 'replacement');
+  assert.deepEqual(readdirSync(dir), ['settings.json']);
+});
+
+test('workspace buckets preserve POSIX case and match Windows paths across platforms', () => {
+  assert.notEqual(normalizeWorkspaceBucket('file:///home/Repo').workspaceKey, normalizeWorkspaceBucket('/home/repo').workspaceKey);
+  assert.equal(normalizeWorkspaceBucket('file:///C%3A/Repo').workspaceKey, normalizeWorkspaceBucket('c:\\repo').workspaceKey);
+  assert.equal(normalizeWorkspaceBucket('/C:/Repo').workspaceKey, 'c:/repo');
+  assert.equal(normalizeWorkspaceBucket('\\\\SERVER\\Share\\Repo').workspaceKey, '//server/share/repo');
+});
 
 test('trajectory checkpoints preserve updated metadata and ignore bytes replaced by another writer', () => {
   const directory = mkdtempSync(fileURLToPath(new URL('./.checkpoint-', import.meta.url)));
@@ -541,6 +569,18 @@ test('converges multi-level nested subagents to ultimate root and preserves metr
   assert.equal(p.runningConversations[0].subagents[1].isRunning,true);
 });
 
+test('rolling day presets include exactly N local calendar dates across month boundaries', () => {
+  const h = backendHarness();
+  for (const hour of [0, 15]) {
+    const now = new Date(2026, 2, 3, hour);
+    for (const days of [7, 14, 30]) {
+      const window = h.resolveTimeWindow(`${days}d`, 0, 0, now.getTime());
+      assert.equal(window.startMs, new Date(2026, 2, 4 - days).getTime());
+      assert.equal(window.endMs, now.getTime());
+    }
+  }
+});
+
 test('trendSeries buckets hourly for <=72h windows (today/24h) and daily for >72h windows (7d)', async () => {
   const nowMs = Date.now();
   const nowIso = new Date(nowMs - 5000).toISOString();
@@ -586,7 +626,7 @@ test('trendSeries buckets hourly for <=72h windows (today/24h) and daily for >72
 
   const p7d = await h.buildTelemetryPayloadInternal('c1', false, { range: '7d' });
   const trend7d = p7d.consumption.trendSeries;
-  assert.ok(trend7d.length >= 7 && trend7d.length <= 8);
+  assert.equal(trend7d.length, 7);
   assert.equal(trend7d[0].granularity, 'day');
   assert.match(trend7d[0].fullLabel, /\d+月\d+日 \(周[日一二三四五六]\)/);
   assert.equal(trend7d.reduce((sum, b) => sum + b.tokens, 0), 900);
@@ -1769,6 +1809,7 @@ test('Antigravity CLI annotations.pbtxt + SQLite reader recovers title, TTFT, an
     parseAnnotationPbtxtTitle('title: "用量图表与调用记录优化建议"'),
     '用量图表与调用记录优化建议'
   );
+  assert.equal(parseAnnotationPbtxtTitle(String.raw`title:"📦 \"Release\""`), '📦 "Release"');
   // Octal UTF-8 byte escape for "你好" (\344\275\240\345\245\275) + escaped quote
   assert.equal(
     parseAnnotationPbtxtTitle('title:"\\344\\275\\240\\345\\245\\275 \\"CLI\\""'),
@@ -2979,8 +3020,8 @@ test('v1.5 feedback settings schema: custom token combo DSL, 3-way model display
   assert.equal(h.normalizeStepTokenComboFormat('上下文:输入:正文:思考:总计'), 'context:in:reply:think');
   assert.equal(h.normalizeStepTokenComboFormat('invalid:foo'), 'context:in:cache');
 
-  // 2. 3-way model display mode & legacy showUpstreamModel round-trip
-  assert.equal(h.normalizeModelDisplayMode('upstream_compact', false), 'upstream_compact');
+  // 2. 2-way model display mode & legacy upstream_compact / showUpstreamModel round-trip
+  assert.equal(h.normalizeModelDisplayMode('upstream_compact', false), 'upstream');
   assert.equal(h.normalizeModelDisplayMode(undefined, true), 'upstream');
   assert.equal(h.normalizeModelDisplayMode(undefined, false), 'short');
 
@@ -2992,7 +3033,7 @@ test('v1.5 feedback settings schema: custom token combo DSL, 3-way model display
     stepTableColumns: ['step', 'model', 'tokens_io_cache', 'tokens_custom', 'cost'],
   });
   assert.equal(compactRes.ok, true);
-  assert.equal(compactRes.updated.modelDisplayMode, 'upstream_compact');
+  assert.equal(compactRes.updated.modelDisplayMode, 'upstream');
   assert.equal(compactRes.updated.showUpstreamModel, true);
   assert.equal(compactRes.updated.popoverWidthMode, 'custom');
   assert.equal(compactRes.updated.popoverWidth, 1080, 'Clamped to MAX_POPOVER_WIDTH 1080');
@@ -3059,7 +3100,7 @@ test('v1.5 feedback settings schema: custom token combo DSL, 3-way model display
     assert.equal(saveMsg.ok, true);
     assert.equal(saveMsg.response.status, 200);
     const savedBody = JSON.parse(saveMsg.response.body);
-    assert.equal(savedBody.modelDisplayMode, 'upstream_compact');
+    assert.equal(savedBody.modelDisplayMode, 'upstream');
     assert.equal(savedBody.stepTokenComboFormat, 'context:in:cache');
 
     const rebuildMsg = await callWorker({
@@ -3170,6 +3211,7 @@ test('scope=consumption and scope=consumption-presets bypass matchesConv, >30s i
   assert.equal(presetsRes.activeConversation, undefined);
   assert.equal(presetsRes.quotas, undefined);
   assert.deepEqual(Object.keys(presetsRes.ranges), presetKeys);
+  assert.equal(presetsRes.ranges.all.session.totalTokens, 0);
   assert.equal(presetsRes.ranges.today.account.totalTokens, 500);
   assert.equal(presetsRes.ranges['7d'].account.totalTokens, 3500);
   assert.equal(presetsRes.ranges['30d'].account.totalTokens, 4500);
@@ -3189,6 +3231,14 @@ test('scope=consumption and scope=consumption-presets bypass matchesConv, >30s i
   assert.equal(liteCustom.scope, 'consumption');
   assert.equal(liteCustom.activeConversation, undefined);
   assert.equal(liteCustom.consumption.account.totalTokens, 3000);
+  assert.equal(liteCustom.consumption.session.totalTokens, 0);
+  for (const scope of ['consumption', 'consumption-presets']) {
+    const res = await h.executeTelemetryAction({ conversationId: 'CONV-OLD', range: 'all', scope });
+    const body = JSON.parse(res.body);
+    const slice = scope === 'consumption' ? body.consumption : body.ranges.all;
+    assert.equal(slice.session.totalTokens, 1250);
+    assert.equal(slice.account.totalTokens, 4750);
+  }
   assert.equal(
     h.state.calls.length,
     rpcCallsAfterInit,
@@ -3418,6 +3468,15 @@ test('scope=conversation switches sessions with zero LS RPCs, preserves usageRev
   assert.equal(fullClaude.consumption.revision, initialUsageRev);
   assert.equal(fullClaude.stepsUnchanged, true);
   assert.equal(fullClaude.consumption.session.calls, 2);
+
+  const rpcBeforeConsumption = h.state.calls.length;
+  for (const scope of ['consumption', 'consumption-presets']) {
+    const response = await h.executeTelemetryAction({ conversationId: 'CONV-GEMINI-SUB', range: 'today', scope });
+    const body = JSON.parse(response.body);
+    const slice = scope === 'consumption' ? body.consumption : body.ranges.today;
+    assert.deepEqual(slice.session, initRes.consumption.session);
+  }
+  assert.equal(h.state.calls.length, rpcBeforeConsumption);
 
   // 5. Frontend selectConversation: first switch hits scope=conversation; repeat switch hits 0ms client cache + rehydrates stepsUnchanged
   const {

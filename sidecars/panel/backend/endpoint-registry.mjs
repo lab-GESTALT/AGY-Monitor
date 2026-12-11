@@ -407,8 +407,8 @@ export function pruneStaleRemoteEndpoints(activeRemoteWsUrls, ttlMs = ENDPOINT_S
     }
     if (ep.inFlightCount > 0) continue;
     if (nowMs - (ep.lastSeenMs || 0) >= ttlMs) {
-      if (ep.store.hasPendingTrajectoryCacheSave()) {
-        ep.store.flushTrajectoryCacheNow();
+      if (ep.store.hasPendingTrajectoryCacheSave() && ep.store.flushTrajectoryCacheNow() === false) {
+        continue;
       }
       ep.store.cancelFlushTimer();
       remoteEndpointRegistry.delete(id);

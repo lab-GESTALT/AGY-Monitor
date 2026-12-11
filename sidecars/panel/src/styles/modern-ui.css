@@ -1208,7 +1208,6 @@ html[data-standalone="true"][data-modern-ui="true"] .app-shell {
   align-items: center;
   transform: translate3d(0, calc(var(--od-val, 0) * -18px), 0);
   transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: transform;
 }
 
 @starting-style {

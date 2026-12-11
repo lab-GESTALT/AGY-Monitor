@@ -1,7 +1,7 @@
 import {
   closeSync, fstatSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writevSync,
 } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 const MAX_TRACKED_CACHE_FILES = 16;
 const lastWritesByPath = new Map();
@@ -11,7 +11,7 @@ function isSameFile(a, b) {
     a.size === b.size && a.mtimeNs === b.mtimeNs;
 }
 
-function readReusableBytes(filePath, expected) {
+function readReusableBytes(filePath, expected, expectedDigest) {
   let fd;
   try {
     fd = openSync(filePath, 'r');
@@ -19,8 +19,15 @@ function readReusableBytes(filePath, expected) {
     if (!isSameFile(before, expected) || before.ctimeNs !== expected.ctimeNs) return null;
     const bytes = readFileSync(fd);
     const after = fstatSync(fd, { bigint: true });
-    return isSameFile(before, after) && before.ctimeNs === after.ctimeNs &&
-      BigInt(bytes.length) === after.size ? bytes : null;
+    if (
+      !isSameFile(before, after) ||
+      before.ctimeNs !== after.ctimeNs ||
+      BigInt(bytes.length) !== after.size
+    ) {
+      return null;
+    }
+    const actualDigest = createHash('sha256').update(bytes).digest();
+    return actualDigest.equals(expectedDigest) ? bytes : null;
   } catch {
     return null;
   } finally {
@@ -31,7 +38,7 @@ function readReusableBytes(filePath, expected) {
 // 只复用上次确认写入的步骤字节。扫描器用新数组替换变更步骤，每次仍重新序列化会话元数据。
 export function writeTrajectoryCacheFile(filePath, data) {
   const previous = lastWritesByPath.get(filePath) || null;
-  const bytes = previous ? readReusableBytes(filePath, previous.file) : null;
+  const bytes = previous ? readReusableBytes(filePath, previous.file, previous.digest) : null;
   const ranges = new WeakMap();
   const parts = [];
   let position = 0;
@@ -57,6 +64,9 @@ export function writeTrajectoryCacheFile(filePath, data) {
   append('}');
 
   const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
+  const hasher = createHash('sha256');
+  for (const part of parts) hasher.update(part);
+  const digest = hasher.digest();
   let renamed = false;
   try {
     const fd = openSync(temporaryPath, 'wx');
@@ -81,7 +91,7 @@ export function writeTrajectoryCacheFile(filePath, data) {
         const oldestPath = lastWritesByPath.keys().next().value;
         if (oldestPath !== undefined) lastWritesByPath.delete(oldestPath);
       }
-      lastWritesByPath.set(filePath, { filePath, file, ranges });
+      lastWritesByPath.set(filePath, { filePath, file, digest, ranges });
     }
   } finally {
     if (!renamed) {

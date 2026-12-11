@@ -546,6 +546,19 @@ test('CDP bridge classifies local + SSH windows simultaneously, prefetches per-e
     assert.equal(sshBridge.initialTelemetry.endpoint.id, sshBridge[WINDOW_BRIDGE_ENDPOINT_KEY]);
     assert.ok(getRegisteredRemoteEndpoint(sshBridge[WINDOW_BRIDGE_ENDPOINT_KEY]));
 
+    const previousCalls = apiCalls.length;
+    const remoteId = sshBridge[WINDOW_BRIDGE_ENDPOINT_KEY];
+    sshBridge[WINDOW_BRIDGE_ENDPOINT_KEY] = LOCAL_ENDPOINT_ID;
+    sshBridge.rpcQueue = [{ id: 'before-rebind', method: 'GET', path: '/api/telemetry' }];
+    await controller.syncAllWindows();
+    assert.equal(sshBridge[WINDOW_BRIDGE_ENDPOINT_KEY], remoteId);
+    assert.equal(sshBridge.rpcQueue.length, 0);
+    assert.equal(apiCalls.length, previousCalls, 'discard requests captured before the rebind');
+    sshBridge.rpcQueue.push({ id: 'after-rebind', method: 'GET', path: '/api/telemetry' });
+    await controller.syncAllWindows();
+    assert.equal(apiCalls.length, previousCalls + 1);
+    assert.equal(apiCalls.at(-1).endpointId, remoteId);
+
     // 3. HTTP bridge routes X-Usage-Monitor-Endpoint header to the remote endpoint
     const { port, token } = controller.getBridgeInfo();
     const httpRes = await fetch(`http://127.0.0.1:${port}/api/telemetry?range=today`, {
@@ -678,6 +691,12 @@ test('Multi-window same-SSH-host preserves Tier-2 circuit breaker, clears stale 
   h.pruneStaleRemoteEndpoints(new Set(), 1000);
   assert.ok(h.getRegisteredRemoteEndpoint(ep1.id));
   h.trackEndpointRequestEnd(ep1);
+  let flushOk = false;
+  ep1.store.hasPendingTrajectoryCacheSave = () => true;
+  ep1.store.flushTrajectoryCacheNow = () => flushOk;
+  h.pruneStaleRemoteEndpoints(new Set(), 1000);
+  assert.equal(h.getRegisteredRemoteEndpoint(ep1.id), ep1, 'retry dirty data on the next prune');
+  flushOk = true;
   h.pruneStaleRemoteEndpoints(new Set(), 1000);
   assert.equal(h.getRegisteredRemoteEndpoint(ep1.id), null);
 });
