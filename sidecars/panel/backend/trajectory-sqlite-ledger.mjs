@@ -13,6 +13,7 @@
  *    undo/branching, plus `ledger_epoch` + `write_seq` cross-process WAL synchronization.
  */
 
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { inferCompactionStepModels, normalizeCachedStep } from '../trajectory-metrics.mjs';
@@ -328,40 +329,11 @@ export function dehydrateStepForColdMemory(step, internFn) {
 }
 
 function tslStepSignature(accountingJson, detailJson) {
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b1;
-  const aLen = accountingJson.length;
-  let i = 0;
-  for (; i + 1 < aLen; i += 2) {
-    const c0 = accountingJson.charCodeAt(i);
-    const c1 = accountingJson.charCodeAt(i + 1);
-    h1 = Math.imul(h1 ^ c0, 0x01000193);
-    h1 = Math.imul(h1 ^ c1, 0x01000193);
-    h2 = Math.imul(h2 ^ (c0 + (c1 << 7) + i), 0x85ebca6b);
-  }
-  if (i < aLen) {
-    const c = accountingJson.charCodeAt(i);
-    h1 = Math.imul(h1 ^ c, 0x01000193);
-    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
-  }
-  h1 = Math.imul(h1 ^ 0x0a, 0x01000193);
-  const dLen = detailJson ? detailJson.length : 0;
-  if (dLen > 0) {
-    let j = 0;
-    for (; j + 1 < dLen; j += 2) {
-      const c0 = detailJson.charCodeAt(j);
-      const c1 = detailJson.charCodeAt(j + 1);
-      h1 = Math.imul(h1 ^ c0, 0x01000193);
-      h1 = Math.imul(h1 ^ c1, 0x01000193);
-      h2 = Math.imul(h2 ^ (c0 + (c1 << 7) + j), 0x85ebca6b);
-    }
-    if (j < dLen) {
-      const c = detailJson.charCodeAt(j);
-      h1 = Math.imul(h1 ^ c, 0x01000193);
-      h2 = Math.imul(h2 ^ (c + j), 0x85ebca6b);
-    }
-  }
-  return `${aLen}:${dLen}:${h1 >>> 0}:${h2 >>> 0}`;
+  return createHash('sha256')
+    .update(accountingJson)
+    .update('\n')
+    .update(detailJson || '')
+    .digest('base64');
 }
 
 function tslSerializeEntryHeader(entry) {

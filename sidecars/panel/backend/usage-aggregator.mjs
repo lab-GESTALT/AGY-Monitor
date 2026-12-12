@@ -592,7 +592,7 @@ function uaFinishSpeedWithBins(tokens, seconds, sampleCount, excludedCount, excl
     seconds,
     sampleCount,
     excludedCount,
-    excludedReasons,
+    excludedReasons: { ...(excludedReasons || {}) },
     avgTokPerSec: uaMedianSpeedExact(rates),
     rateBins,
   };
@@ -655,7 +655,7 @@ function finalizeModelBreakdownMap(perModelStats) {
                 anomalyCount: Number(anomalyCount || 0),
                 anomalyDangerCount: Number(anomalyDangerCount || 0),
                 anomalyTotalDelaySec: +(Number(anomalyTotalDelaySec || 0)).toFixed(1),
-                anomalyByKind: anomalyByKind || {},
+                anomalyByKind: { ...(anomalyByKind || {}) },
               }
             : {}),
         };
@@ -2564,9 +2564,12 @@ export function aggregateConsumptionPresetBundle(params) {
   const ranges = {};
   let usageRevision = sameSnapshot ? snapshot.revision : usageSnapshotRevisionSeq;
   const uncachedStates = [];
+  const presetWindowsByKey = new Map();
+  let anyCachedRangeExpired = false;
 
   for (const rangeKey of CONSUMPTION_PRESET_RANGE_KEYS) {
     const selectedWindow = resolveTimeWindow(rangeKey, 0, 0, nowMs);
+    presetWindowsByKey.set(rangeKey, selectedWindow);
     let cacheHit = null;
     if (sameSnapshot) {
       snapshot.selectedRanges ??= new Map();
@@ -2612,6 +2615,8 @@ export function aggregateConsumptionPresetBundle(params) {
             topConversations: res.topConversations || [],
             topWorkspaces: res.topWorkspaces || [],
           };
+        } else {
+          anyCachedRangeExpired = true;
         }
       }
     }
@@ -2637,16 +2642,35 @@ export function aggregateConsumptionPresetBundle(params) {
     }
   }
 
-  if (uncachedStates.length > 0) {
-    if (sameSnapshot && uncachedStates.length === CONSUMPTION_PRESET_RANGE_KEYS.length) {
-      const hadAnyCached = snapshot.ranges.size > 0 || (snapshot.selectedRanges?.size || 0) > 0;
-      if (hadAnyCached) {
-        snapshot.revision = ++usageSnapshotRevisionSeq;
-        snapshot.ranges.clear();
-        snapshot.selectedRanges.clear();
-        usageRevision = snapshot.revision;
-      }
+  if (sameSnapshot && anyCachedRangeExpired) {
+    snapshot.revision = ++usageSnapshotRevisionSeq;
+    snapshot.ranges.clear();
+    snapshot.selectedRanges.clear();
+    usageRevision = snapshot.revision;
+    uncachedStates.length = 0;
+    for (const rangeKey of CONSUMPTION_PRESET_RANGE_KEYS) {
+      delete ranges[rangeKey];
+      const selectedWindow = presetWindowsByKey.get(rangeKey);
+      uncachedStates.push({
+        rangeKey,
+        selectedWindow,
+        isAll: rangeKey === 'all',
+        startMs: selectedWindow.startMs,
+        endMs: selectedWindow.endMs,
+        accountBucket: createUsageBucket(),
+        sessionBucket: createUsageBucket(),
+        perModelStats: new Map(),
+        perSourceStats: new Map(),
+        perConvStats: new Map(),
+        perWorkspaceStats: new Map(),
+        selectedWindowSteps: [],
+        earliestMs: Infinity,
+        latestMs: 0,
+      });
     }
+  }
+
+  if (uncachedStates.length > 0) {
 
     const uCount = uncachedStates.length;
     const sortedUncached = uncachedStates.slice().sort((a, b) => {
@@ -3118,6 +3142,7 @@ export function aggregateConsumptionPresetBundle(params) {
         };
         if (sameSnapshot) {
           snapshot.selectedRanges ??= new Map();
+          snapshot.ranges.delete(sl.rangeKey);
           snapshot.selectedRanges.delete(sl.rangeKey);
           snapshot.selectedRanges.set(sl.rangeKey, {
             familySig,
@@ -3386,6 +3411,7 @@ export function aggregateConsumptionPresetBundle(params) {
       };
       if (sameSnapshot) {
         snapshot.selectedRanges ??= new Map();
+        snapshot.ranges.delete(sl.rangeKey);
         snapshot.selectedRanges.delete(sl.rangeKey);
         snapshot.selectedRanges.set(sl.rangeKey, {
           familySig,

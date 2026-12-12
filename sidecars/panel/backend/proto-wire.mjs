@@ -246,9 +246,6 @@ export function toUint8Array(raw) {
 
 export function decodeUtf8Slice(buf, start, end) {
   if (start >= end) return '';
-  if (typeof buf.utf8Slice === 'function') {
-    return buf.utf8Slice(start, end);
-  }
   const len = end - start;
   if (len <= 64) {
     let ascii = true;
@@ -374,6 +371,7 @@ export function decodeProtoTimestampSlice(buf, state, end) {
         secondsNum = fast;
         secondsBig = null;
       } else {
+        secondsNum = 0;
         secondsBig = BigInt.asIntN(64, readProtoVarint(buf, state, end));
       }
     } else if (fn === 2 && wt === 0) {
@@ -381,7 +379,11 @@ export function decodeProtoTimestampSlice(buf, state, end) {
       if (fast >= 0 && fast <= 0x7fffffff) {
         nanosNum = fast;
         nanosBig = null;
+      } else if (fast >= 0) {
+        nanosNum = 0;
+        nanosBig = BigInt.asIntN(32, BigInt(fast));
       } else {
+        nanosNum = 0;
         nanosBig = BigInt.asIntN(32, readProtoVarint(buf, state, end));
       }
     } else {
@@ -424,6 +426,7 @@ export function decodeProtoDurationSlice(buf, state, end) {
         secondsNum = fast;
         secondsBig = null;
       } else {
+        secondsNum = 0;
         secondsBig = BigInt.asIntN(64, readProtoVarint(buf, state, end));
       }
     } else if (fn === 2 && wt === 0) {
@@ -431,7 +434,11 @@ export function decodeProtoDurationSlice(buf, state, end) {
       if (fast >= 0 && fast <= 0x7fffffff) {
         nanosNum = fast;
         nanosBig = null;
+      } else if (fast >= 0) {
+        nanosNum = 0;
+        nanosBig = BigInt.asIntN(32, BigInt(fast));
       } else {
+        nanosNum = 0;
         nanosBig = BigInt.asIntN(32, readProtoVarint(buf, state, end));
       }
     } else {
