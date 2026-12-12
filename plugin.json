@@ -1,7 +1,7 @@
 {
   "name": "agy-monitor",
   "displayName": "AGY Monitor",
-  "version": "1.3.2",
+  "version": "1.3.3",
   "logo": "assets/logo.svg",
   "description": "实时查看生成速度、首字延迟、实时缓存命中、上下文占用及历史用量统计。",
   "suggestedPrompts": [

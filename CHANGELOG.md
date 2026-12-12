@@ -2,6 +2,32 @@
 
 All notable changes to **AGY Monitor** are documented in this file.
 
+## [1.3.3] - 2026-12
+
+### 更新内容
+
+- **运行期大库 SQLite 分级节流与本地扫描 I/O 优化**（感谢 @TurnX-alt 贡献）：
+  - 依据会话 `.db` + `.db-wal` 总字节数对运行中大库的全表重扫实施分级冷却节流（1–16 MiB 未变签名 10s、16–48 MiB 8s、≥ 48 MiB 15s），大幅降低长会话持续轮询时的本地磁盘读 I/O。
+  - 节流期间通过 `readLocalSqliteLiveTail` 的 `O(1)` 尾部读取保持实时活动摘要更新，并在手动强制刷新（`forceRefresh`）、`RUNNING -> IDLE` 切换或检测到 `swarm_wait` 时立即绕过冷却完成终态全量刷新。
+  - 新增 `computeSqliteWalSigWithStats` 复用已获取的 `.db` / `.db-wal` 文件 `stat` 句柄，缓存未变更的注释目录列表与负向 Swarm 清单查询，并合并多遍缓存对账扫描以减少重复文件系统调用。
+- **节流与实时活动边界加固**：
+  - 未变签名节流期间保持独立 `transcript.jsonl` 活跃状态更新，同时按步骤序号与同一步 `CHECKPOINT` 完成态仲裁（`pickPreferredSameStepActivity`），防止旧 transcript 覆盖更新的 SQLite 活动或误停运行中会话。
+  - 为运行期 SQLite 节流与负向 Swarm 清单缓存统一补齐系统时钟回拨保护，并确保嵌套 `transcript.jsonl` 轮转至 `transcript_full.jsonl` 或删除时可即时感知。
+- 将 `agy-monitor.zip` 解压至 `~/.gemini/config/plugins/` 以得到 `agy-monitor/` 目录，或在应用内点击「更新」一键升级，然后重启宿主。构建、自动化测试（325 项）和发布包打包均已通过。
+
+### What's Changed
+
+- **Tiered Throttling for Large Running SQLite Scans & Local Scanner I/O Reduction** (thanks @TurnX-alt):
+  - Added size-tiered cooldown throttling for full-table rescans of large running `.db` + `.db-wal` conversation databases (10s for unchanged 1–16 MiB DBs, 8s for 16–48 MiB, 15s for ≥ 48 MiB), cutting sustained disk read I/O during long sessions.
+  - Preserved real-time activity freshness during cooldowns via `O(1)` `readLocalSqliteLiveTail` reads, while immediately bypassing throttling on `forceRefresh`, `RUNNING -> IDLE` transitions, or `swarm_wait` detection to flush final steps and parked state.
+  - Introduced `computeSqliteWalSigWithStats` to reuse `.db`/`.db-wal` `stat` handles across header readiness checks, memoized unchanged annotation directory listings and negative swarm manifest probes, and merged redundant cache reconciliation passes.
+- **Throttling & Live-Activity Hardening**:
+  - Kept independent transcript-only live activity updates responsive while SQLite signatures remain unchanged, using step-index tracking and shared same-step `CHECKPOINT` completion precedence (`pickPreferredSameStepActivity`) so stale transcripts never override newer SQLite activity or falsely park running sessions.
+  - Guarded both SQLite scan throttling and negative swarm-manifest caching against backward wall-clock adjustments, and ensured nested `transcript.jsonl` rotation (`transcript_full.jsonl`) and deletion are detected immediately.
+- Extract `agy-monitor.zip` into `~/.gemini/config/plugins/` to create the `agy-monitor/` directory, or click **Update** in the app, then restart the host. The build, automated tests (325 passing), and release packaging passed.
+
+[Full Changelog](https://github.com/infinitex233/AGY-Monitor/compare/v1.3.2...v1.3.3)
+
 ## [1.3.2] - 2026-12
 
 ### 更新内容

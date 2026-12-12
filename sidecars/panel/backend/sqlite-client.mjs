@@ -294,19 +294,5 @@ export function withReadOnlySqliteDb(dbPath, queryFn) {
 export function normalizeSqliteIsoTime(value) {
   const raw = String(value || '').trim();
   if (!raw || raw.startsWith('0001-01-01') || raw.startsWith('1970-01-01 00:00:00')) return '';
-  let out = raw;
-  if (
-    out.length > 11 &&
-    out.charCodeAt(4) === 45 &&
-    out.charCodeAt(7) === 45 &&
-    out.charCodeAt(10) === 32
-  ) {
-    let sp = 10;
-    while (sp < out.length && out.charCodeAt(sp) === 32) sp++;
-    out = `${out.slice(0, 10)}T${out.slice(sp)}`;
-  }
-  if (out.endsWith('+00:00')) {
-    out = `${out.slice(0, -6)}Z`;
-  }
-  return out;
+  return raw.replace(/^(\d{4}-\d{2}-\d{2})\s+/, '$1T').replace(/\+00:00$/, 'Z');
 }

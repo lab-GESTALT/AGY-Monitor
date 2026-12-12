@@ -248,12 +248,25 @@ test('shouldThrottleRunningSqliteScan enforces size tiers, cooldowns, and immedi
     { throttle: false, reason: 'none' }
   );
 
-  // Clock skew clamps elapsedMs to 0
+  // Backward wall-clock adjustment bypasses throttling so stale future timestamps reset immediately
   assert.deepEqual(
     shouldThrottleRunningSqliteScan({
       ...baseArgs,
       dbTotalBytes: HUGE_SQLITE_THROTTLE_BYTES,
       nowMs: 98_000,
+      lastFullReadMs: 99_000,
+    }),
+    {
+      throttle: false,
+      reason: 'none',
+    }
+  );
+  // Same-millisecond timestamp still throttles
+  assert.deepEqual(
+    shouldThrottleRunningSqliteScan({
+      ...baseArgs,
+      dbTotalBytes: HUGE_SQLITE_THROTTLE_BYTES,
+      nowMs: 99_000,
       lastFullReadMs: 99_000,
     }),
     {
@@ -538,20 +551,30 @@ test('enumerateAndSyncConversations throttles large/huge/unchanged running SQLit
     };
 
     // Poll 7 (!conv.inSummaries branch): clearScannerRuntimeMemos('remote-only') retains throttle, clearScannerRuntimeMemos('local') clears it
-    appendModelAndRunningTool(dbPaths.nonSum, cids.nonSum, 4, 5, 'swarm_wait', { since: 1 }, baseSec + 20);
+    appendModelAndRunningTool(dbPaths.nonSum, cids.nonSum, 4, 5, 'run_command', { CommandLine: 'npm run nonsum-remote-memo' }, baseSec + 20);
     fakeNowMs += 1_000;
     clearScannerRuntimeMemos('remote-only');
     const p7a = await enumerateAndSyncConversations({ summariesObj: makeSummaries('CASCADE_RUN_STATUS_IDLE'), requestedConvId: '' });
     const afterPoll7a = {
       nonSumSteps: getStepCount(cids.nonSum),
-      nonSumStatus: findConv(p7a, cids.nonSum)?.status || '',
-      nonSumLive: findConv(p7a, cids.nonSum)?.liveActivity || null,
+      nonSumLive: findConv(p7a, cids.nonSum)?.liveActivity?.detail || '',
     };
 
     clearScannerRuntimeMemos('local');
     const p7b = await enumerateAndSyncConversations({ summariesObj: makeSummaries('CASCADE_RUN_STATUS_IDLE'), requestedConvId: '' });
     const afterPoll7b = {
       nonSumSteps: getStepCount(cids.nonSum),
+    };
+
+    // Poll 8 (only 1s after nonSum full scan): swarm_wait in live tail bypasses throttle immediately to flush final steps and parkedOnSwarmWait
+    appendModelAndRunningTool(dbPaths.nonSum, cids.nonSum, 6, 7, 'swarm_wait', { since: 1 }, baseSec + 22);
+    fakeNowMs += 1_000;
+    const p8 = await enumerateAndSyncConversations({ summariesObj: makeSummaries('CASCADE_RUN_STATUS_IDLE'), requestedConvId: '' });
+    const afterPoll8 = {
+      nonSumSteps: getStepCount(cids.nonSum),
+      nonSumStatus: findConv(p8, cids.nonSum)?.status || '',
+      nonSumLive: findConv(p8, cids.nonSum)?.liveActivity || null,
+      nonSumParked: Boolean(getCachedTrajectory(cids.nonSum)?.parkedOnSwarmWait),
     };
 
     console.log(JSON.stringify({
@@ -563,6 +586,7 @@ test('enumerateAndSyncConversations throttles large/huge/unchanged running SQLit
       afterPoll6,
       afterPoll7a,
       afterPoll7b,
+      afterPoll8,
     }));
   `;
 
@@ -613,7 +637,470 @@ test('enumerateAndSyncConversations throttles large/huge/unchanged running SQLit
   assert.equal(out.afterPoll6.hugeLive, null);
 
   assert.equal(out.afterPoll7a.nonSumSteps, 2, 'remote memo clear preserves local SQLite throttle');
-  assert.equal(out.afterPoll7a.nonSumStatus, 'IDLE', 'throttled live tail parks swarm_wait session to IDLE');
-  assert.equal(out.afterPoll7a.nonSumLive, null);
+  assert.equal(out.afterPoll7a.nonSumLive, 'npm run nonsum-remote-memo', 'throttled tail keeps liveActivity fresh after remote memo clear');
   assert.equal(out.afterPoll7b.nonSumSteps, 3, 'local memo clear lifts SQLite throttle for immediate full scan');
+
+  assert.equal(out.afterPoll8.nonSumSteps, 4, 'swarm_wait in live tail bypasses throttle for immediate final scan');
+  assert.equal(out.afterPoll8.nonSumStatus, 'IDLE', 'swarm_wait parks session to IDLE');
+  assert.equal(out.afterPoll8.nonSumLive, null);
+  assert.equal(out.afterPoll8.nonSumParked, true, 'final scan persists parkedOnSwarmWait flag');
+});
+
+test('throttled unchanged SQLite scan still reflects independent transcript activity and detects transcript rotation/deletion', async (t) => {
+  const sqliteMod =
+    typeof process.getBuiltinModule === 'function' ? process.getBuiltinModule('node:sqlite') : null;
+  if (!sqliteMod?.DatabaseSync) {
+    t.skip('node:sqlite DatabaseSync unavailable');
+    return;
+  }
+
+  const tempRoot = mkdtempSync(join(tmpdir(), 'agy-sqlite-transcript-fresh-'));
+  t.after(() => rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }));
+
+  const geminiDir = join(tempRoot, '.gemini');
+  const cliDir = join(geminiDir, 'antigravity-cli');
+  const cliConvDir = join(cliDir, 'conversations');
+  const brainDir = join(geminiDir, 'antigravity', 'brain');
+  const dataDir = join(geminiDir, 'antigravity', 'sidecar_data', 'agy-monitor', 'panel', 'data');
+  mkdirSync(cliConvDir, { recursive: true });
+  mkdirSync(brainDir, { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+
+  const scannerUrl = new URL('../backend/local-scanner.mjs', import.meta.url).href;
+  const configUrl = new URL('../backend/config.mjs', import.meta.url).href;
+
+  const medCid = '66666666-6666-4666-8666-666666666666';
+  const transcriptOnlyCid = '77777777-7777-4777-8777-777777777777';
+  const staleTranscriptCid = '88888888-8888-4888-8888-888888888888';
+  const checkpointCid = '99999999-9999-4999-8999-999999999999';
+
+  const script = `
+    import { mkdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    import {
+      collectAuthoritativeLiveCascadeIds,
+      enumerateAndSyncConversations,
+    } from ${JSON.stringify(scannerUrl)};
+    import { getCachedTrajectory } from ${JSON.stringify(configUrl)};
+
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+    const cliConvDir = ${JSON.stringify(cliConvDir)};
+    const brainDir = ${JSON.stringify(brainDir)};
+    const medCid = ${JSON.stringify(medCid)};
+    const transcriptOnlyCid = ${JSON.stringify(transcriptOnlyCid)};
+    const staleTranscriptCid = ${JSON.stringify(staleTranscriptCid)};
+    const checkpointCid = ${JSON.stringify(checkpointCid)};
+
+    function encodeVarint(val) {
+      let v = BigInt(val);
+      if (v < 0n) v = BigInt.asUintN(64, v);
+      const out = [];
+      while (v >= 0x80n) {
+        out.push(Number((v & 0x7fn) | 0x80n));
+        v >>= 7n;
+      }
+      out.push(Number(v));
+      return Buffer.from(out);
+    }
+    function encodeFieldVarint(fieldNo, val) {
+      return Buffer.concat([encodeVarint((fieldNo << 3) | 0), encodeVarint(val)]);
+    }
+    function encodeFieldBytes(fieldNo, bufOrStr) {
+      const b = Buffer.isBuffer(bufOrStr) ? bufOrStr : Buffer.from(String(bufOrStr), 'utf8');
+      return Buffer.concat([encodeVarint((fieldNo << 3) | 2), encodeVarint(b.length), b]);
+    }
+    function encodeTimestamp(sec) {
+      return encodeFieldVarint(1, sec);
+    }
+    function encodePlannerMeta(createdSec, stepIndex, cid, inputTokens) {
+      const mu = Buffer.concat([
+        encodeFieldVarint(1, 1429),
+        encodeFieldVarint(2, inputTokens),
+        encodeFieldVarint(3, 100),
+        encodeFieldVarint(6, 24),
+      ]);
+      const si = Buffer.concat([encodeFieldVarint(2, stepIndex), encodeFieldBytes(4, cid)]);
+      return Buffer.concat([
+        encodeFieldBytes(1, encodeTimestamp(createdSec)),
+        encodeFieldBytes(7, encodeTimestamp(createdSec + 2)),
+        encodeFieldBytes(9, mu),
+        encodeFieldBytes(20, si),
+      ]);
+    }
+    function encodeToolMeta(createdSec, stepIndex, cid, toolName, argsObj) {
+      const tc = Buffer.concat([
+        encodeFieldBytes(1, 'call_' + stepIndex),
+        encodeFieldBytes(2, toolName),
+        encodeFieldBytes(3, JSON.stringify(argsObj)),
+      ]);
+      const si = Buffer.concat([encodeFieldVarint(2, stepIndex), encodeFieldBytes(4, cid)]);
+      return Buffer.concat([
+        encodeFieldBytes(1, encodeTimestamp(createdSec)),
+        encodeFieldBytes(4, tc),
+        encodeFieldBytes(20, si),
+      ]);
+    }
+
+    const baseSec = Math.floor(Date.parse('2026-11-25T00:00:00Z') / 1000);
+    let fakeNowMs = baseSec * 1000 + 1000;
+    Date.now = () => fakeNowMs;
+
+    // 1. Create a 2 MiB running SQLite DB + its brain transcript.jsonl
+    const medDbPath = join(cliConvDir, medCid + '.db');
+    const db = new DatabaseSync(medDbPath);
+    db.exec(\`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE trajectory_meta (trajectory_id TEXT, cascade_id TEXT, trajectory_type INTEGER, source INTEGER);
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB);
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      CREATE TABLE _pad (b BLOB);
+    \`);
+    db.prepare('INSERT INTO trajectory_meta VALUES (?, ?, 1, 1)').run(medCid, medCid);
+    db.prepare('INSERT INTO _pad VALUES (zeroblob(?))').run(2 * 1024 * 1024);
+    db.prepare('INSERT INTO steps VALUES (0, 15, 3, ?, NULL)').run(encodePlannerMeta(baseSec + 1, 0, medCid, 1000));
+    db.prepare('INSERT INTO steps VALUES (1, 132, 2, ?, NULL)').run(
+      encodeToolMeta(baseSec + 2, 1, medCid, 'run_command', { CommandLine: 'echo sqlite-step' })
+    );
+    db.close();
+    utimesSync(medDbPath, baseSec + 2, baseSec + 2);
+
+    const medLogsDir = join(brainDir, medCid, '.system_generated', 'logs');
+    mkdirSync(medLogsDir, { recursive: true });
+    const medTranscript = join(medLogsDir, 'transcript.jsonl');
+    writeFileSync(
+      medTranscript,
+      JSON.stringify({
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        status: 'RUNNING',
+        tool_calls: [{ name: 'run_command', arguments: { CommandLine: 'echo transcript-init' } }],
+        created_at: new Date((baseSec + 2) * 1000).toISOString(),
+      }) + '\\n',
+      'utf8'
+    );
+    utimesSync(medTranscript, baseSec + 2, baseSec + 2);
+
+    // 2. Create a transcript-only brain conversation to test rotation -> deletion without touching brainDir mtime
+    const rotLogsDir = join(brainDir, transcriptOnlyCid, '.system_generated', 'logs');
+    mkdirSync(rotLogsDir, { recursive: true });
+    const rotPrimary = join(rotLogsDir, 'transcript.jsonl');
+    const rotFull = join(rotLogsDir, 'transcript_full.jsonl');
+    writeFileSync(
+      rotPrimary,
+      JSON.stringify({
+        step_index: 0,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        model: 'gemini-3.5-flash',
+        input_tokens: 100,
+        output_tokens: 20,
+        created_at: new Date((baseSec + 1) * 1000).toISOString(),
+      }) + '\\n',
+      'utf8'
+    );
+    utimesSync(rotPrimary, baseSec + 2, baseSec + 2);
+    // 3. Create a 2 MiB running SQLite DB at step 3 (run_command) with a STALE transcript at step 1 (swarm_wait)
+    const staleDbPath = join(cliConvDir, staleTranscriptCid + '.db');
+    const staleDb = new DatabaseSync(staleDbPath);
+    staleDb.exec(\`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE trajectory_meta (trajectory_id TEXT, cascade_id TEXT, trajectory_type INTEGER, source INTEGER);
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB);
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      CREATE TABLE _pad (b BLOB);
+    \`);
+    staleDb.prepare('INSERT INTO trajectory_meta VALUES (?, ?, 1, 1)').run(staleTranscriptCid, staleTranscriptCid);
+    staleDb.prepare('INSERT INTO _pad VALUES (zeroblob(?))').run(2 * 1024 * 1024);
+    staleDb.prepare('INSERT INTO steps VALUES (0, 15, 3, ?, NULL)').run(encodePlannerMeta(baseSec + 1, 0, staleTranscriptCid, 1000));
+    staleDb.prepare('INSERT INTO steps VALUES (1, 132, 3, ?, NULL)').run(
+      encodeToolMeta(baseSec + 2, 1, staleTranscriptCid, 'swarm_wait', { since: 1 })
+    );
+    staleDb.prepare('INSERT INTO steps VALUES (2, 15, 3, ?, NULL)').run(encodePlannerMeta(baseSec + 3, 2, staleTranscriptCid, 1500));
+    staleDb.prepare('INSERT INTO steps VALUES (3, 132, 2, ?, NULL)').run(
+      encodeToolMeta(baseSec + 4, 3, staleTranscriptCid, 'run_command', { CommandLine: 'echo newer-sqlite-cmd' })
+    );
+    staleDb.close();
+    utimesSync(staleDbPath, baseSec + 4, baseSec + 4);
+
+    const staleLogsDir = join(brainDir, staleTranscriptCid, '.system_generated', 'logs');
+    mkdirSync(staleLogsDir, { recursive: true });
+    const staleTranscript = join(staleLogsDir, 'transcript.jsonl');
+    writeFileSync(
+      staleTranscript,
+      JSON.stringify({
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        status: 'RUNNING',
+        tool_calls: [{ name: 'swarm_wait', arguments: { since: 1 } }],
+        created_at: new Date((baseSec + 2) * 1000).toISOString(),
+      }) + '\\n',
+      'utf8'
+    );
+    utimesSync(staleTranscript, baseSec + 2, baseSec + 2);
+
+    // 4. Create a 2 MiB running SQLite DB ending with DONE CHECKPOINT at step 1 (completedAt=baseSec+55)
+    //    while transcript.jsonl has the SAME step 1 CHECKPOINT still RUNNING (startedAt=baseSec+2)
+    const cpDbPath = join(cliConvDir, checkpointCid + '.db');
+    const cpDb = new DatabaseSync(cpDbPath);
+    cpDb.exec(\`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE trajectory_meta (trajectory_id TEXT, cascade_id TEXT, trajectory_type INTEGER, source INTEGER);
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB);
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      CREATE TABLE _pad (b BLOB);
+    \`);
+    cpDb.prepare('INSERT INTO trajectory_meta VALUES (?, ?, 1, 1)').run(checkpointCid, checkpointCid);
+    cpDb.prepare('INSERT INTO _pad VALUES (zeroblob(?))').run(2 * 1024 * 1024);
+    cpDb.prepare('INSERT INTO steps VALUES (0, 15, 3, ?, NULL)').run(encodePlannerMeta(baseSec + 1, 0, checkpointCid, 1000));
+    const cpSi = Buffer.concat([encodeFieldVarint(2, 1), encodeFieldBytes(4, checkpointCid)]);
+    const cpMeta = Buffer.concat([
+      encodeFieldBytes(1, encodeTimestamp(baseSec + 2)),
+      encodeFieldBytes(8, encodeTimestamp(baseSec + 55)),
+      encodeFieldBytes(20, cpSi),
+    ]);
+    cpDb.prepare('INSERT INTO steps VALUES (1, 23, 3, ?, NULL)').run(cpMeta);
+    cpDb.close();
+    utimesSync(cpDbPath, baseSec + 55, baseSec + 55);
+
+    const cpLogsDir = join(brainDir, checkpointCid, '.system_generated', 'logs');
+    mkdirSync(cpLogsDir, { recursive: true });
+    const cpTranscript = join(cpLogsDir, 'transcript.jsonl');
+    writeFileSync(
+      cpTranscript,
+      JSON.stringify({
+        step_index: 1,
+        type: 'CHECKPOINT',
+        status: 'RUNNING',
+        created_at: new Date((baseSec + 2) * 1000).toISOString(),
+      }) + '\\n',
+      'utf8'
+    );
+    utimesSync(cpTranscript, baseSec + 2, baseSec + 2);
+
+    // Pin brainDir mtime so nested file rotation/deletion does not change brainDir mtime
+    utimesSync(brainDir, baseSec + 2, baseSec + 2);
+
+    const summariesObj = {
+      [medCid]: {
+        stepCount: 2,
+        lastModifiedTime: '2026-11-25T00:00:02Z',
+        status: 'CASCADE_RUN_STATUS_RUNNING',
+        annotations: { title: 'Med With Transcript' },
+      },
+      [staleTranscriptCid]: {
+        stepCount: 4,
+        lastModifiedTime: '2026-11-25T00:00:04Z',
+        status: 'CASCADE_RUN_STATUS_RUNNING',
+        annotations: { title: 'Newer SQLite Older Transcript' },
+      },
+      [checkpointCid]: {
+        stepCount: 2,
+        lastModifiedTime: '2026-11-25T00:00:55Z',
+        status: 'CASCADE_RUN_STATUS_RUNNING',
+        annotations: { title: 'Same-Step Done Checkpoint' },
+      },
+    };
+
+    // Poll 1 (cold) + Poll 1b (warm-up so ~fb:t:... suffix settles to steady pure-SQLite signature)
+    await enumerateAndSyncConversations({ summariesObj, requestedConvId: '' });
+    fakeNowMs += 1_000;
+    const p1b = await enumerateAndSyncConversations({ summariesObj, requestedConvId: '' });
+    const findConv = (res, cid) => res.conversations.find((c) => c.cascadeId === cid);
+    const medRefWarm = getCachedTrajectory(medCid);
+    const staleRefWarm = getCachedTrajectory(staleTranscriptCid);
+    const cpRefWarm = getCachedTrajectory(checkpointCid);
+    const poll1 = {
+      medSteps: medRefWarm?.steps?.length || 0,
+      medLive: findConv(p1b, medCid)?.liveActivity?.detail || '',
+      medSigHasFb: String(medRefWarm?.signature || '').includes('~fb:'),
+      staleStatus: findConv(p1b, staleTranscriptCid)?.status || '',
+      staleLive: findConv(p1b, staleTranscriptCid)?.liveActivity?.detail || '',
+      cpSig: findConv(p1b, checkpointCid)?.liveActivity?.signature || '',
+      cpStartMs: findConv(p1b, checkpointCid)?.liveActivity?.startedAtMs || 0,
+      rotSteps: getCachedTrajectory(transcriptOnlyCid)?.steps?.length || 0,
+    };
+
+    // Update ONLY medTranscript (SQLite .db/.db-wal signature unchanged -> throttled!)
+    writeFileSync(
+      medTranscript,
+      JSON.stringify({
+        step_index: 2,
+        type: 'PLANNER_RESPONSE',
+        status: 'RUNNING',
+        tool_calls: [{ name: 'run_command', arguments: { CommandLine: 'npm test -- transcript-updated' } }],
+        created_at: new Date((baseSec + 4) * 1000).toISOString(),
+      }) + '\\n',
+      'utf8'
+    );
+    utimesSync(medTranscript, baseSec + 4, baseSec + 4);
+
+    // Rotate rotPrimary -> rotFull with additional step, keeping brainDir mtime pinned
+    renameSync(rotPrimary, rotFull);
+    writeFileSync(
+      rotFull,
+      JSON.stringify({
+        step_index: 0,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        model: 'gemini-3.5-flash',
+        input_tokens: 100,
+        output_tokens: 20,
+        created_at: new Date((baseSec + 1) * 1000).toISOString(),
+      }) +
+        '\\n' +
+        JSON.stringify({
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          model: 'gemini-3.5-flash',
+          input_tokens: 150,
+          output_tokens: 30,
+          created_at: new Date((baseSec + 4) * 1000).toISOString(),
+        }) +
+        '\\n',
+      'utf8'
+    );
+    utimesSync(rotFull, baseSec + 4, baseSec + 4);
+    utimesSync(brainDir, baseSec + 2, baseSec + 2);
+
+    fakeNowMs += 2_000;
+    const p2 = await enumerateAndSyncConversations({ summariesObj, requestedConvId: '' });
+    const poll2 = {
+      medSteps: getCachedTrajectory(medCid)?.steps?.length || 0,
+      medThrottledNoFullRead: getCachedTrajectory(medCid) === medRefWarm,
+      medLive: findConv(p2, medCid)?.liveActivity?.detail || '',
+      staleThrottledNoFullRead: getCachedTrajectory(staleTranscriptCid) === staleRefWarm,
+      staleStatus: findConv(p2, staleTranscriptCid)?.status || '',
+      staleLive: findConv(p2, staleTranscriptCid)?.liveActivity?.detail || '',
+      cpThrottledNoFullRead: getCachedTrajectory(checkpointCid) === cpRefWarm,
+      cpSig: findConv(p2, checkpointCid)?.liveActivity?.signature || '',
+      cpStartMs: findConv(p2, checkpointCid)?.liveActivity?.startedAtMs || 0,
+      rotSteps: getCachedTrajectory(transcriptOnlyCid)?.steps?.length || 0,
+    };
+
+    // Transcript-only transition to swarm_wait while SQLite sig stays unchanged parks session to IDLE immediately
+    writeFileSync(
+      medTranscript,
+      JSON.stringify({
+        step_index: 3,
+        type: 'PLANNER_RESPONSE',
+        status: 'RUNNING',
+        tool_calls: [{ name: 'swarm_wait', arguments: { since: 1 } }],
+        created_at: new Date((baseSec + 6) * 1000).toISOString(),
+      }) + '\\n',
+      'utf8'
+    );
+    utimesSync(medTranscript, baseSec + 6, baseSec + 6);
+    fakeNowMs += 2_000;
+    const p3 = await enumerateAndSyncConversations({ summariesObj, requestedConvId: '' });
+    const poll3 = {
+      medSteps: getCachedTrajectory(medCid)?.steps?.length || 0,
+      medThrottledNoFullRead: getCachedTrajectory(medCid) === medRefWarm,
+      medStatus: findConv(p3, medCid)?.status || '',
+      medLive: findConv(p3, medCid)?.liveActivity || null,
+    };
+
+    // Wall-clock rollback must invalidate negative swarm manifest cache on idle session
+    const swarmDir = join(brainDir, transcriptOnlyCid, '.system_generated', 'swarm');
+    mkdirSync(swarmDir, { recursive: true });
+    writeFileSync(
+      join(swarmDir, 'members.json'),
+      JSON.stringify({ title: 'Recovered Swarm Title', members: [] }),
+      'utf8'
+    );
+    fakeNowMs -= 3_600_000;
+    const p4 = await enumerateAndSyncConversations({ summariesObj, requestedConvId: '' });
+    const swarmTitleAfterClockRollback = findConv(p4, transcriptOnlyCid)?.swarmTitle || '';
+
+    // Now delete rotFull while keeping brainDir mtime pinned: live ID discovery must drop it
+    rmSync(rotFull, { force: true });
+    utimesSync(brainDir, baseSec + 2, baseSec + 2);
+    const liveIdsAfterDelete = collectAuthoritativeLiveCascadeIds(null);
+
+    console.log(JSON.stringify({
+      poll1,
+      poll2,
+      poll3,
+      swarmTitleAfterClockRollback,
+      rotStillLiveAfterDelete: Boolean(liveIdsAfterDelete && liveIdsAfterDelete.has(transcriptOnlyCid)),
+    }));
+  `;
+
+  const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '-e', script], {
+    env: {
+      ...process.env,
+      ANTIGRAVITY_GEMINI_DIR: geminiDir,
+      ANTIGRAVITY_APP_DATA_DIR: '',
+      USAGE_MONITOR_APP_DATA_DIR: '',
+      ANTIGRAVITY_EXECUTABLE_DATA_DIR: dataDir,
+      ANTIGRAVITY_LS_ADDRESS: 'test.invalid',
+    },
+    maxBuffer: 16 * 1024 * 1024,
+  });
+
+  const out = JSON.parse(stdout.trim().split('\n').pop());
+  assert.equal(out.poll1.medSteps, 1);
+  assert.equal(out.poll1.medSigHasFb, false, 'warmed cache signature settled to pure SQLite sig');
+  assert.equal(out.poll1.medLive, 'echo transcript-init');
+  assert.equal(out.poll1.staleStatus, 'CASCADE_RUN_STATUS_RUNNING');
+  assert.equal(out.poll1.staleLive, 'echo newer-sqlite-cmd');
+  assert.ok(out.poll1.cpSig.startsWith('compacting-done:'), 'warmed CHECKPOINT preserves compacting-done signature');
+  assert.equal(out.poll1.rotSteps, 1);
+
+  assert.equal(out.poll2.medSteps, 1);
+  assert.equal(out.poll2.medThrottledNoFullRead, true, 'poll 2 truly skipped full SQLite read');
+  assert.equal(
+    out.poll2.medLive,
+    'npm test -- transcript-updated',
+    'independent transcript liveActivity updates even while SQLite sigMatches is throttled'
+  );
+  assert.equal(
+    out.poll2.staleThrottledNoFullRead,
+    true,
+    'stale-transcript session truly skipped full SQLite read'
+  );
+  assert.equal(
+    out.poll2.staleStatus,
+    'CASCADE_RUN_STATUS_RUNNING',
+    'older transcript swarm_wait must NOT park a session with newer running SQLite steps'
+  );
+  assert.equal(
+    out.poll2.staleLive,
+    'echo newer-sqlite-cmd',
+    'older transcript must NOT override newer SQLite liveActivity'
+  );
+  assert.equal(
+    out.poll2.cpThrottledNoFullRead,
+    true,
+    'same-step CHECKPOINT session truly skipped full SQLite read'
+  );
+  assert.equal(
+    out.poll2.cpSig,
+    out.poll1.cpSig,
+    'throttled reconciliation preserves compacting-done over running transcript at same CHECKPOINT step'
+  );
+  assert.equal(
+    out.poll2.cpStartMs,
+    out.poll1.cpStartMs,
+    'throttled reconciliation preserves accurate CHECKPOINT completion timestamp'
+  );
+  assert.equal(
+    out.poll2.rotSteps,
+    2,
+    'rotating transcript.jsonl -> transcript_full.jsonl is detected without brain dir mtime change'
+  );
+  assert.equal(out.poll3.medSteps, 1);
+  assert.equal(out.poll3.medThrottledNoFullRead, true, 'poll 3 truly skipped full SQLite read');
+  assert.equal(out.poll3.medStatus, 'IDLE', 'transcript-only swarm_wait parks throttled session to IDLE');
+  assert.equal(out.poll3.medLive, null);
+  assert.equal(
+    out.swarmTitleAfterClockRollback,
+    'Recovered Swarm Title',
+    'wall-clock rollback invalidates negative swarm manifest cache'
+  );
+  assert.equal(
+    out.rotStillLiveAfterDelete,
+    false,
+    'deleting nested transcript removes phantom live conversation ID'
+  );
 });
