@@ -82,11 +82,13 @@ const PREVENTION_PRESETS = Object.freeze({
 });
 
 const FINDING_ACTION_TIER = Object.freeze({
+  'antigravity-task-log-write-amplification': 0,
   'killed-orphan-subagents-bloat': 0,
   'orca-unreleased-workers': 0,
   'headless-chromium-leak': 0,
   'missing-workspace-watcher-excludes': 0,
   'magpie-background-io-burn': 0,
+  'language-server-ssd-write-burn': 1,
   'antigravity-brain-conversation-bloat': 1,
   'external-memory-pressure-spike': 1,
   'low-free-ram': 1,
@@ -95,6 +97,7 @@ const FINDING_ACTION_TIER = Object.freeze({
   'antigravity-gpu-vram-bloat': 1,
   'antigravity-sidecar-io-storm': 1,
   'memory-compression-swap-thrash': 1,
+  'host-ssd-write-storm': 2,
   'codex-storage-wal-contention': 2,
   'orca-main-thread-stall': 2,
   'parent-workspace-watcher-churn': 2,
@@ -208,6 +211,14 @@ function getPresetOptions() {
   ];
 }
 
+function getSpendSortOptions() {
+  return [
+    { value: 'cpu', label: t('hostPerf.spendSortCpu') },
+    { value: 'ram', label: t('hostPerf.spendSortRam') },
+    { value: 'write', label: t('hostPerf.spendSortWrite') },
+  ];
+}
+
 function detectMatchingPreset(cfg) {
   if (!cfg || typeof cfg !== 'object') return 'standard';
   for (const [key, preset] of Object.entries(PREVENTION_PRESETS)) {
@@ -280,20 +291,44 @@ function localizeFinding(f) {
     orphanParentCount: ev.orphanParentCount ?? 0,
     swarmEventFiles: ev.swarmEventFiles ?? 0,
     unreleasedCount: ev.unreleasedCount ?? 0,
+    oversizedCount: ev.oversizedCount ?? 0,
+    activeOversizedCount: ev.activeOversizedCount ?? 0,
+    staleOversizedCount: ev.staleOversizedCount ?? 0,
+    reclaimableStaleMb: ev.reclaimableStaleMb ?? 0,
+    totalMb: ev.totalMb ?? 0,
+    totalFiles: ev.totalFiles ?? 0,
+    largestFile: ev.largestFile ?? 'task-*.log',
+    largestMb: ev.largestMb ?? 0,
+    writeMbPerSec: ev.writeMbPerSec ?? ev.topWriteMbPerSec ?? 0,
+    writeMb: ev.writeMb ?? 0,
+    writeOpsPerSec: ev.writeOpsPerSec ?? 0,
+    physicalWriteMbPerSec: ev.physicalWriteMbPerSec ?? '--',
+    physicalWriteIops: ev.physicalWriteIops ?? '--',
+    topProcessName: ev.topProcessName ?? ev.processName ?? 'process',
+    topPid: ev.topPid ?? ev.pid ?? 0,
+    topWriteMbPerSec: ev.topWriteMbPerSec ?? 0,
   };
   const isMagpieGuiCpu = id === 'magpie-background-io-burn' && ev.mode === 'gui-cpu';
+  const isLsIpcLikely = id === 'language-server-ssd-write-burn' && ev.ipcLikely === true;
   const baseTitleKey = `hostPerf.f.${id}.title`;
   const baseActionKey = `hostPerf.f.${id}.action`;
+  const primaryTitleKey = isMagpieGuiCpu
+    ? 'hostPerf.f.magpie-background-io-burn.guiTitle'
+    : isLsIpcLikely
+      ? 'hostPerf.f.language-server-ssd-write-burn.ipcTitle'
+      : baseTitleKey;
+  const primaryActionKey = isMagpieGuiCpu
+    ? 'hostPerf.f.magpie-background-io-burn.guiAction'
+    : isLsIpcLikely
+      ? 'hostPerf.f.language-server-ssd-write-burn.ipcAction'
+      : baseActionKey;
+  const fallbackTitleKey = isMagpieGuiCpu || isLsIpcLikely ? baseTitleKey : '';
+  const fallbackActionKey = isMagpieGuiCpu || isLsIpcLikely ? baseActionKey : '';
   return {
-    title: resolveLocalizedKey(
-      isMagpieGuiCpu ? 'hostPerf.f.magpie-background-io-burn.guiTitle' : baseTitleKey,
-      isMagpieGuiCpu ? baseTitleKey : '',
-      vars,
-      f.summary || f.title || id
-    ),
+    title: resolveLocalizedKey(primaryTitleKey, fallbackTitleKey, vars, f.summary || f.title || id),
     action: resolveLocalizedKey(
-      isMagpieGuiCpu ? 'hostPerf.f.magpie-background-io-burn.guiAction' : baseActionKey,
-      isMagpieGuiCpu ? baseActionKey : '',
+      primaryActionKey,
+      fallbackActionKey,
       vars,
       f.action || f.recommendation || ''
     ),
@@ -319,6 +354,7 @@ export const HostPerfView = defineComponent({
     let activeSubTab = 'health';
     let activeMaintTab = 'workers';
     let activePreset = 'standard';
+    let spendSortMode = 'cpu';
     let autoRefreshEnabled = loadAutoRefreshPreference();
     let recordEnabled = true;
     let workspaceRepo = '';
@@ -795,10 +831,19 @@ export const HostPerfView = defineComponent({
     const gpuVramLineEl = h('span', { className: 'host-perf-foot-chip text-mono', text: '--' });
     const diskCacheLineEl = h('span', { className: 'host-perf-foot-chip text-mono', text: '--' });
     const swapCompLineEl = h('span', { className: 'host-perf-foot-chip text-mono', hidden: true });
+    const ssdWriteInfoBadge = createInfoBadge('ssdWriteBurn');
+    const ssdWriteLineEl = h('span', { className: 'host-perf-foot-chip text-mono', hidden: true });
+    const ssdWriteGroupEl = h('span', { className: 'host-perf-ssd-chip-group', hidden: true }, [
+      ssdWriteLineEl,
+      ssdWriteInfoBadge.el,
+    ]);
+    const taskLogsLineEl = h('span', { className: 'host-perf-foot-chip text-mono', hidden: true });
     const memFooterEl = h('div', { className: 'host-perf-mem-footer' }, [
       gpuVramLineEl,
       diskCacheLineEl,
       swapCompLineEl,
+      ssdWriteGroupEl,
+      taskLogsLineEl,
     ]);
     const topRamLineEl = h('div', { className: 'host-perf-top-ram-line text-mono', hidden: true });
 
@@ -1069,6 +1114,17 @@ export const HostPerfView = defineComponent({
     const curvesListEl = h('div', { className: 'host-perf-stack' });
     const spendTableTitleEl = h('span', { className: 'host-perf-sub-heading', text: t('hostPerf.spendTableTitle') });
     const spendSpanEl = h('span', { className: 'panel-meta text-mono', text: '--' });
+    const spendSortControl = SegmentedControl({
+      modelValue: spendSortMode,
+      options: getSpendSortOptions(),
+      ariaLabel: t('hostPerf.spendSortAria'),
+      onUpdateModelValue: (nextMode) => {
+        markUserInteraction();
+        spendSortMode = nextMode;
+        patchText(thIo, nextMode === 'write' ? t('hostPerf.spendColWrite') : t('hostPerf.spendColIo'));
+        renderSpendTab(latestState);
+      },
+    });
 
     const thProc = h('th', { scope: 'col', text: t('hostPerf.spendColProc') });
     const thCpu = h('th', { scope: 'col', className: 'num', text: t('hostPerf.spendColCpu') });
@@ -1091,7 +1147,10 @@ export const HostPerfView = defineComponent({
       hooksSummaryEl,
       h('div', { className: 'host-perf-sub-header' }, [curvesTitleEl]),
       curvesListEl,
-      h('div', { className: 'host-perf-sub-header' }, [spendTableTitleEl, spendSpanEl]),
+      h('div', { className: 'host-perf-sub-header' }, [
+        spendTableTitleEl,
+        h('div', { className: 'host-perf-spend-controls' }, [spendSortControl.el, spendSpanEl]),
+      ]),
       spendTableWrap,
     ]);
 
@@ -1311,6 +1370,9 @@ export const HostPerfView = defineComponent({
         c.conversationDbWarnMb ?? 50,
         c.criticalLowRamGb ?? 3.5,
         c.checkCrossHostLocks !== false ? 1 : 0,
+        c.guardSsdWriteAmp !== false ? 1 : 0,
+        c.rgMaxColumns ?? 500,
+        c.taskLogWarnMb ?? 2,
       ].join('|');
       if (sig === lastDefensesSig) return;
       lastDefensesSig = sig;
@@ -1326,6 +1388,14 @@ export const HostPerfView = defineComponent({
         }),
         t('hostPerf.defRamGate', { ram: c.criticalLowRamGb ?? 3.5, lockState }),
       ];
+      if (c.guardSsdWriteAmp !== false) {
+        items.push(
+          t('hostPerf.defSsdGuard', {
+            cols: c.rgMaxColumns ?? 500,
+            warnMb: c.taskLogWarnMb ?? 2,
+          })
+        );
+      }
       for (const text of items) {
         activeDefensesListEl.appendChild(
           h('div', { className: 'host-perf-defense-item' }, [
@@ -1530,6 +1600,73 @@ export const HostPerfView = defineComponent({
         patchAttr(swapCompLineEl, 'hidden', false);
       } else {
         patchAttr(swapCompLineEl, 'hidden', true);
+      }
+
+      const lsProcs = [
+        ...(Array.isArray(snap?.watched) ? snap.watched : []),
+        ...(Array.isArray(snap?.topWrite) ? snap.topWrite : []),
+      ].filter((p) => {
+        const lower = String(p?.name || '').toLowerCase();
+        return lower === 'language_server' || lower.startsWith('language_server_');
+      });
+      const lsSeenPids = new Set();
+      let lsWriteRate = 0;
+      let lsWriteTotalMb = 0;
+      for (const lp of lsProcs) {
+        const lpid = Number(lp?.pid || 0);
+        if (lpid > 0 && lsSeenPids.has(lpid)) continue;
+        if (lpid > 0) lsSeenPids.add(lpid);
+        lsWriteRate += Math.max(0, Number(lp?.writeMbPerSec) || 0);
+        lsWriteTotalMb += Math.max(0, Number(lp?.writeMb) || 0);
+      }
+      const diskWriteRate =
+        snap?.disk && Number.isFinite(Number(snap.disk.physicalWriteMbPerSec))
+          ? Number(snap.disk.physicalWriteMbPerSec)
+          : null;
+      if (lsSeenPids.size > 0 || diskWriteRate !== null) {
+        const lsTotalLabel = fmtMbShort(lsWriteTotalMb);
+        const ssdText =
+          diskWriteRate !== null
+            ? t('hostPerf.ssdWriteLineWithDisk', {
+                lsRate: lsWriteRate.toFixed(1),
+                lsTotal: lsTotalLabel,
+                diskRate: diskWriteRate.toFixed(1),
+              })
+            : t('hostPerf.ssdWriteLine', {
+                lsRate: lsWriteRate.toFixed(1),
+                lsTotal: lsTotalLabel,
+              });
+        const ssdDanger =
+          lsWriteRate >= 20 || (diskWriteRate !== null && diskWriteRate >= 80);
+        const ssdWarn =
+          !ssdDanger && (lsWriteRate >= 5 || (diskWriteRate !== null && diskWriteRate >= 25));
+        patchText(ssdWriteLineEl, ssdText);
+        patchClasses(ssdWriteLineEl, { 'is-danger': ssdDanger, 'is-warn': ssdWarn });
+        patchAttr(ssdWriteLineEl, 'hidden', false);
+        patchAttr(ssdWriteGroupEl, 'hidden', false);
+      } else {
+        patchAttr(ssdWriteLineEl, 'hidden', true);
+        patchAttr(ssdWriteGroupEl, 'hidden', true);
+      }
+
+      const taskLogs = snap?.filesystem?.brain?.taskLogs || null;
+      if (
+        taskLogs &&
+        (Number(taskLogs.oversizedCount || 0) > 0 || Number(taskLogs.totalMb || 0) >= 50)
+      ) {
+        const tlDanger = Number(taskLogs.activeOversizedCount || 0) > 0;
+        patchText(
+          taskLogsLineEl,
+          t('hostPerf.taskLogsLine', {
+            count: Number(taskLogs.oversizedCount || 0),
+            maxMb: Number(taskLogs.largest?.sizeMb || 0).toFixed(1),
+            staleMb: Number(taskLogs.reclaimableStaleMb || 0).toFixed(1),
+          })
+        );
+        patchClasses(taskLogsLineEl, { 'is-danger': tlDanger, 'is-warn': !tlDanger });
+        patchAttr(taskLogsLineEl, 'hidden', false);
+      } else {
+        patchAttr(taskLogsLineEl, 'hidden', true);
       }
 
       const topRamRows = (Array.isArray(snap?.topRam) ? snap.topRam : [])
@@ -2020,6 +2157,81 @@ export const HostPerfView = defineComponent({
             copyTextToClipboard(formatInspectProcCmd(ev.pid));
           })
         );
+      } else if (id === 'antigravity-task-log-write-amplification') {
+        buttons.push(
+          mkBtn(
+            t('hostPerf.btnAuditTaskLogs'),
+            true,
+            () => {
+              void runAuditTaskLogs();
+            },
+            busy
+          )
+        );
+        const staleCount = Number(ev.staleOversizedCount || 0);
+        const staleMb = Number(ev.reclaimableStaleMb || 0).toFixed(1);
+        if (staleCount > 0) {
+          let cleanArmed = false;
+          let cleanTimer = null;
+          const cleanBtn = mkBtn(
+            t('hostPerf.btnCleanTaskLogs', { count: staleCount }),
+            false,
+            () => {
+              if (!cleanArmed) {
+                cleanArmed = true;
+                patchText(
+                  cleanBtn,
+                  t('hostPerf.btnCleanTaskLogsConfirm', { count: staleCount, mb: staleMb })
+                );
+                patchClasses(cleanBtn, { 'is-armed': true });
+                cleanTimer = setTimeout(() => {
+                  inlineArmTimers.delete(cleanTimer);
+                  cleanTimer = null;
+                  cleanArmed = false;
+                  patchText(cleanBtn, t('hostPerf.btnCleanTaskLogs', { count: staleCount }));
+                  patchClasses(cleanBtn, { 'is-armed': false });
+                }, 4000);
+                inlineArmTimers.add(cleanTimer);
+                return;
+              }
+              if (cleanTimer) {
+                clearTimeout(cleanTimer);
+                inlineArmTimers.delete(cleanTimer);
+                cleanTimer = null;
+              }
+              cleanArmed = false;
+              patchText(cleanBtn, t('hostPerf.btnCleanTaskLogs', { count: staleCount }));
+              patchClasses(cleanBtn, { 'is-armed': false });
+              void runCleanStaleTaskLogs();
+            },
+            busy
+          );
+          buttons.push(cleanBtn);
+        }
+      } else if (id === 'language-server-ssd-write-burn') {
+        buttons.push(
+          mkBtn(t('hostPerf.btnCopyInspectProc'), true, () => {
+            copyTextToClipboard(formatInspectProcCmd(ev.pid));
+          })
+        );
+        if (!ev.ipcLikely) {
+          buttons.push(
+            mkBtn(
+              t('hostPerf.btnHandoffSession'),
+              false,
+              () => {
+                void runHandoffNewSession();
+              },
+              busy
+            )
+          );
+        }
+      } else if (id === 'host-ssd-write-storm') {
+        buttons.push(
+          mkBtn(t('hostPerf.btnCopyInspectProc'), false, () => {
+            copyTextToClipboard(formatInspectProcCmd(ev.topPid || ev.pid));
+          })
+        );
       }
 
       if (buttons.length === 0) return null;
@@ -2396,14 +2608,52 @@ export const HostPerfView = defineComponent({
       const curves = state?.report?.hookOverhead?.sessionCurves?.conversations || [];
       const spanSec = state?.report?.window?.spanSec;
       const topSpenders = state?.report?.topSpenders || {};
-      const procs =
-        Array.isArray(topSpenders.byCpuDelta) && topSpenders.byCpuDelta.length > 0
-          ? topSpenders.byCpuDelta
-          : Array.isArray(topSpenders.byRamDelta) && topSpenders.byRamDelta.length > 0
+      const latestSpenders = state?.report?.latestSpenders || {};
+      let procs = [];
+      let isLiveWriteFallback = false;
+      if (spendSortMode === 'write') {
+        if (Array.isArray(topSpenders.byWriteDelta) && topSpenders.byWriteDelta.length > 0) {
+          procs = topSpenders.byWriteDelta;
+        } else {
+          isLiveWriteFallback = true;
+          const liveCandidates =
+            Array.isArray(latestSpenders.byWriteRate) && latestSpenders.byWriteRate.length > 0
+              ? latestSpenders.byWriteRate
+              : Array.isArray(state?.snapshot?.topWrite) && state.snapshot.topWrite.length > 0
+                ? state.snapshot.topWrite
+                : Array.isArray(state?.snapshot?.watched)
+                  ? state.snapshot.watched
+                  : [];
+          procs = liveCandidates
+            .filter(
+              (p) =>
+                p &&
+                (Number(p.writeMbPerSec || 0) > 0 || Number(p.writeMb || 0) > 0)
+            )
+            .slice()
+            .sort(
+              (a, b) =>
+                (Number(b.writeMbPerSec) || 0) - (Number(a.writeMbPerSec) || 0) ||
+                (Number(b.writeMb) || 0) - (Number(a.writeMb) || 0)
+            );
+        }
+      } else if (spendSortMode === 'ram') {
+        procs =
+          Array.isArray(topSpenders.byRamDelta) && topSpenders.byRamDelta.length > 0
             ? topSpenders.byRamDelta
-            : Array.isArray(topSpenders.byIoDelta)
-              ? topSpenders.byIoDelta
+            : Array.isArray(topSpenders.byCpuDelta)
+              ? topSpenders.byCpuDelta
               : [];
+      } else {
+        procs =
+          Array.isArray(topSpenders.byCpuDelta) && topSpenders.byCpuDelta.length > 0
+            ? topSpenders.byCpuDelta
+            : Array.isArray(topSpenders.byRamDelta) && topSpenders.byRamDelta.length > 0
+              ? topSpenders.byRamDelta
+              : Array.isArray(topSpenders.byIoDelta)
+                ? topSpenders.byIoDelta
+                : [];
+      }
 
       const hookSig =
         hooks && Number(hooks.totalCalls || 0) > 0
@@ -2422,14 +2672,16 @@ export const HostPerfView = defineComponent({
           : '--';
       const procsSig = procs
         .slice(0, 8)
-        .map(
-          (p) =>
-            `${p?.name || 'proc'}:${p?.pid ?? '?'}:${fmtSigned(p?.deltaCpuSec, 's', 1)}:${fmtSigned(p?.deltaRamMb, 'M', 0)}:${fmtSigned(p?.deltaIoMb, 'M', 1)}`
+        .map((p) =>
+          isLiveWriteFallback
+            ? `${p?.name || 'proc'}:${p?.pid ?? '?'}:${Number(p?.oneCorePct || 0).toFixed(1)}:${Number(p?.ramMb || 0).toFixed(0)}:${Number(p?.writeMbPerSec || 0).toFixed(2)}:${Number(p?.writeMb || 0).toFixed(0)}`
+            : `${p?.name || 'proc'}:${p?.pid ?? '?'}:${fmtSigned(p?.deltaCpuSec, 's', 1)}:${fmtSigned(p?.deltaRamMb, 'M', 0)}:${fmtSigned(spendSortMode === 'write' ? p?.deltaWriteMb : p?.deltaIoMb, 'M', 1)}`
         )
         .join(',');
-      const sig = `${locale}|${hookSig}|${curvesSig}|${spanSig}|${procsSig}`;
+      const sig = `${locale}|${spendSortMode}|${isLiveWriteFallback ? 1 : 0}|${hookSig}|${curvesSig}|${spanSig}|${procsSig}`;
       if (sig === lastSpendSig) return;
       lastSpendSig = sig;
+      patchText(thIo, spendSortMode === 'write' ? t('hostPerf.spendColWrite') : t('hostPerf.spendColIo'));
 
       if (hooks && Number(hooks.totalCalls || 0) > 0) {
         const budget =
@@ -2472,9 +2724,14 @@ export const HostPerfView = defineComponent({
       }
 
       if (Number.isFinite(Number(spanSec)) && Number(spanSec) > 0) {
-        patchText(spendSpanEl, `${Math.round(Number(spanSec))}s`);
+        patchText(
+          spendSpanEl,
+          isLiveWriteFallback
+            ? `${t('hostPerf.spendLiveWriteTag')} · ${Math.round(Number(spanSec))}s`
+            : `${Math.round(Number(spanSec))}s`
+        );
       } else {
-        patchText(spendSpanEl, '--');
+        patchText(spendSpanEl, isLiveWriteFallback && procs.length > 0 ? t('hostPerf.spendLiveWriteTag') : '--');
       }
 
       clearElement(spendTbody);
@@ -2484,12 +2741,23 @@ export const HostPerfView = defineComponent({
         );
       } else {
         for (const p of procs.slice(0, 8)) {
+          const cpuCell = isLiveWriteFallback
+            ? `${Number(p.oneCorePct || 0).toFixed(1)}%`
+            : fmtSigned(p.deltaCpuSec, 's', 1);
+          const ramCell = isLiveWriteFallback
+            ? fmtMbShort(Number(p.ramMb || 0))
+            : fmtSigned(p.deltaRamMb, 'M', 0);
+          const ioCell = isLiveWriteFallback
+            ? `${Number(p.writeMbPerSec || 0).toFixed(1)} MB/s (${fmtMbShort(Number(p.writeMb || 0))})`
+            : spendSortMode === 'write'
+              ? fmtSigned(p.deltaWriteMb, 'M', 1)
+              : fmtSigned(p.deltaIoMb, 'M', 1);
           spendTbody.appendChild(
             h('tr', {}, [
               h('td', { className: 'text-mono', text: `${p.name || 'proc'} (${p.pid ?? '?'})` }),
-              h('td', { className: 'num text-mono', text: fmtSigned(p.deltaCpuSec, 's', 1) }),
-              h('td', { className: 'num text-mono', text: fmtSigned(p.deltaRamMb, 'M', 0) }),
-              h('td', { className: 'num text-mono', text: fmtSigned(p.deltaIoMb, 'M', 1) }),
+              h('td', { className: 'num text-mono', text: cpuCell }),
+              h('td', { className: 'num text-mono', text: ramCell }),
+              h('td', { className: 'num text-mono', text: ioCell }),
             ])
           );
         }
@@ -2802,7 +3070,12 @@ export const HostPerfView = defineComponent({
       patchText(thProc, t('hostPerf.spendColProc'));
       patchText(thCpu, t('hostPerf.spendColCpu'));
       patchText(thRam, t('hostPerf.spendColRam'));
-      patchText(thIo, t('hostPerf.spendColIo'));
+      patchText(thIo, spendSortMode === 'write' ? t('hostPerf.spendColWrite') : t('hostPerf.spendColIo'));
+      spendSortControl.setProps({
+        modelValue: spendSortMode,
+        options: getSpendSortOptions(),
+        ariaLabel: t('hostPerf.spendSortAria'),
+      });
       patchText(presetTitleEl, t('hostPerf.presetTitle'));
       patchText(activeDefensesTitleEl, t('hostPerf.activeDefensesTitle'));
       patchText(guardTitleEl, t('hostPerf.guardTitle'));
@@ -3271,6 +3544,94 @@ export const HostPerfView = defineComponent({
           } else {
             scheduleNextAutoRefresh();
           }
+        }
+      }
+    }
+
+    async function runAuditTaskLogs() {
+      if (isDestroyed || isAnyMutationBusy()) return;
+      isRunningAction = true;
+      activeAction = { kind: 'audit_task_logs', labelKey: 'hostPerf.busyAuditTaskLogs' };
+      clearAutoRefreshTimer();
+      refreshActionUiState();
+      try {
+        const { activeId } = getActiveConversationInfo();
+        const res = await callSidecarApi('/api/host-perf/action', {
+          method: 'POST',
+          cdpTimeoutMs: 25000,
+          body: {
+            kind: 'audit_task_logs',
+            currentConversationId: activeId || undefined,
+          },
+        });
+        if (isDestroyed) return;
+        const r = res?.result || {};
+        const count = Number(r.eligibleCount ?? r.candidateCount ?? 0);
+        const mb = Number(r.reclaimableMb || 0).toFixed(1);
+        const skipped = Number(r.skippedActiveCount || 0);
+        showUiToast({
+          message:
+            count > 0
+              ? t('hostPerf.actAuditTaskLogsDone', { count, mb, skipped })
+              : t('hostPerf.actAuditTaskLogsEmpty'),
+          tone: count > 0 ? 'info' : 'ok',
+        });
+      } catch (err) {
+        if (!isDestroyed) {
+          showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        }
+      } finally {
+        activeAction = null;
+        isRunningAction = false;
+        if (!isDestroyed) {
+          refreshActionUiState();
+          scheduleNextAutoRefresh();
+        }
+      }
+    }
+
+    async function runCleanStaleTaskLogs() {
+      if (isDestroyed || isAnyMutationBusy()) return;
+      isRunningAction = true;
+      activeAction = { kind: 'clean_stale_task_logs', labelKey: 'hostPerf.busyCleanTaskLogs' };
+      clearAutoRefreshTimer();
+      refreshActionUiState();
+      try {
+        const { activeId } = getActiveConversationInfo();
+        const res = await callSidecarApi('/api/host-perf/action', {
+          method: 'POST',
+          cdpTimeoutMs: 25000,
+          body: {
+            kind: 'clean_stale_task_logs',
+            confirm: true,
+            currentConversationId: activeId || undefined,
+          },
+        });
+        if (isDestroyed) return;
+        const r = res?.result || {};
+        const deleted = Array.isArray(r.removed)
+          ? r.removed.length
+          : Number(r.deletedCount || 0);
+        showUiToast({
+          message: t('hostPerf.actCleanTaskLogsDone', {
+            deleted,
+            mb: Number(r.freedMb || 0).toFixed(1),
+          }),
+          tone: 'ok',
+        });
+        if (!applyActionStatePatch(res?.statePatch)) {
+          await refreshStateOnly(false);
+        }
+      } catch (err) {
+        if (!isDestroyed) {
+          showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        }
+      } finally {
+        activeAction = null;
+        isRunningAction = false;
+        if (!isDestroyed) {
+          refreshActionUiState();
+          scheduleNextAutoRefresh();
         }
       }
     }

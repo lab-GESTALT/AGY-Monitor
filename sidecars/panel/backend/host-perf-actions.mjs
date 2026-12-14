@@ -53,10 +53,12 @@ import {
 } from './host-perf-core/lock/resource-lock.mjs';
 import {
   applyControlledRemediation as defaultApplyControlledRemediation,
+  cleanStaleTaskLogs as defaultCleanStaleTaskLogs,
   ensureWorkspaceVscodeSettings,
   reapOrphanHeadlessBrowsers,
   rotateMagpieUsageJsonl,
 } from './host-perf-core/remediate/fixer.mjs';
+import { collectBrainTelemetry } from './host-perf-core/monitor/fs-collector.mjs';
 import { cleanAntigravityCache as defaultCleanAntigravityCache } from './host-perf-core/remediate/cache-cleaner.mjs';
 
 const HOST_LEDGER_FILE = 'host-snapshots.jsonl';
@@ -249,7 +251,13 @@ function querySubagentCandidatesFast({
   const agyDir = path.join(homeDir, '.gemini', 'antigravity');
   const dbPath = path.join(agyDir, 'conversation_summaries.db');
   const annotationsDir = path.join(agyDir, 'annotations');
-  const empty = { sqliteAvailable: false, totalConversations: 0, killedIds: [], staleIdleIds: [] };
+  const empty = {
+    sqliteAvailable: false,
+    totalConversations: 0,
+    killedIds: [],
+    staleIdleIds: [],
+    runningIds: [],
+  };
 
   if (!fs.existsSync(dbPath) || (!sqliteModule && !isSqliteHeaderReadyFast(dbPath))) {
     return empty;
@@ -333,19 +341,23 @@ function querySubagentCandidatesFast({
 
   const killedItems = [];
   const staleIdleItems = [];
+  const runningIds = [];
   for (const r of rows) {
     const id = String(r?.conversation_id || '').trim();
     if (!STRICT_UUID_RE.test(id)) continue;
+    const killed = Boolean(Number(r?.killed) || r?.killed === true);
+    const statusStr = String(r?.status || '');
+    const isRunning = !killed && statusStr.includes('RUNNING');
+    if (isRunning) {
+      runningIds.push(id);
+      continue;
+    }
+
     const parentId = String(r?.parent_conversation_id || '').trim();
     const depth = Number(r?.nesting_depth || 0);
     const source = Number(r?.source || 0);
     const isChild = Boolean(parentId) || depth > 0 || source === 16;
     if (!isChild) continue;
-
-    const killed = Boolean(Number(r?.killed) || r?.killed === true);
-    const statusStr = String(r?.status || '');
-    const isRunning = !killed && statusStr.includes('RUNNING');
-    if (isRunning) continue;
 
     const lastModMs = parseIsoMsFast(r?.last_modified_time);
     const ageHours = lastModMs > 0 ? Math.max(0, round1((nowMs - lastModMs) / 3_600_000)) : 999;
@@ -370,6 +382,7 @@ function querySubagentCandidatesFast({
     totalConversations: rows.length,
     killedIds: killedItems.map((e) => e.id),
     staleIdleIds: staleIdleItems.map((e) => e.id),
+    runningIds,
   };
 }
 
@@ -985,6 +998,8 @@ export function createHostPerfController(customDeps = {}) {
     customDeps.applyControlledRemediation || defaultApplyControlledRemediation;
   const cleanAntigravityCache =
     customDeps.cleanAntigravityCache || defaultCleanAntigravityCache;
+  const cleanStaleTaskLogs =
+    customDeps.cleanStaleTaskLogs || defaultCleanStaleTaskLogs;
   const callConversationService =
     customDeps.callConversationService || defaultCallConversationService;
   const workerPool = customDeps.workerPool || defaultWorkerPool;
@@ -2021,6 +2036,156 @@ export function createHostPerfController(customDeps = {}) {
               releasedCount: releasedIds.length,
               failedCount,
               releasedIds,
+              statePatch,
+            },
+          };
+        });
+      }
+      case 'audit_task_logs': {
+        const minMb = Number.isFinite(Number(body?.minMb)) ? Math.max(1, Number(body.minMb)) : 2;
+        const minAgeHours = Number.isFinite(Number(body?.minAgeHours))
+          ? Math.max(24, Number(body.minAgeHours))
+          : 24;
+        const activeAudit = querySubagentCandidatesFast({
+          homeDir,
+          sqliteModule: customDeps.sqliteModule,
+        });
+        const excludeIds = new Set(activeAudit.runningIds || []);
+        const currentConvId = String(body?.currentConversationId || env?.ANTIGRAVITY_CONVERSATION_ID || '').trim();
+        if (currentConvId) excludeIds.add(currentConvId);
+        if (Array.isArray(body?.excludeConversationIds)) {
+          for (const rawId of body.excludeConversationIds) {
+            const cleanId = String(rawId || '').trim();
+            if (cleanId) excludeIds.add(cleanId);
+          }
+        }
+        const excludeConversationIds = [...excludeIds];
+        const result =
+          !hasInjectedFixer &&
+          customDeps.useWorkerThread !== false &&
+          !customDeps.cleanStaleTaskLogs &&
+          typeof Worker === 'function'
+            ? await execWorkerTask({
+                task: 'audit-task-logs',
+                homeDir,
+                minMb,
+                minAgeHours,
+                excludeConversationIds,
+              })
+            : cleanStaleTaskLogs({
+                homeDir,
+                dryRun: true,
+                confirmClean: false,
+                minMb,
+                minAgeHours,
+                excludeConversationIds,
+              });
+        return {
+          status: 200,
+          payload: {
+            ok: true,
+            kind,
+            result,
+          },
+        };
+      }
+      case 'clean_stale_task_logs': {
+        if (body?.confirm !== true) {
+          return {
+            status: 400,
+            payload: {
+              ok: false,
+              kind,
+              error: 'Explicit confirm=true is required to clean stale task logs',
+            },
+          };
+        }
+        return runExclusiveMutation(kind, async () => {
+          const minMb = Number.isFinite(Number(body?.minMb)) ? Math.max(1, Number(body.minMb)) : 2;
+          const minAgeHours = Number.isFinite(Number(body?.minAgeHours))
+            ? Math.max(24, Number(body.minAgeHours))
+            : 24;
+          const activeAudit = querySubagentCandidatesFast({
+            homeDir,
+            sqliteModule: customDeps.sqliteModule,
+          });
+          const excludeIds = new Set(activeAudit.runningIds || []);
+          const currentConvId = String(body?.currentConversationId || env?.ANTIGRAVITY_CONVERSATION_ID || '').trim();
+          if (currentConvId) excludeIds.add(currentConvId);
+          if (Array.isArray(body?.excludeConversationIds)) {
+            for (const rawId of body.excludeConversationIds) {
+              const cleanId = String(rawId || '').trim();
+              if (cleanId) excludeIds.add(cleanId);
+            }
+          }
+          const excludeConversationIds = [...excludeIds];
+          const result =
+            !hasInjectedFixer &&
+            customDeps.useWorkerThread !== false &&
+            !customDeps.cleanStaleTaskLogs &&
+            typeof Worker === 'function'
+              ? await execWorkerTask({
+                  task: 'clean-stale-task-logs',
+                  homeDir,
+                  minMb,
+                  minAgeHours,
+                  excludeConversationIds,
+                })
+              : cleanStaleTaskLogs({
+                  homeDir,
+                  dryRun: false,
+                  confirmClean: true,
+                  minMb,
+                  minAgeHours,
+                  excludeConversationIds,
+                });
+          const statePatch = patchCachedSnapshot((snap) => {
+            if (!snap.filesystem?.brain) return;
+            if (!customDeps.cleanStaleTaskLogs) {
+              const refreshedBrain = collectBrainTelemetry(homeDir);
+              snap.filesystem = {
+                ...snap.filesystem,
+                brain: {
+                  ...snap.filesystem.brain,
+                  taskLogs: refreshedBrain.taskLogs,
+                },
+              };
+            } else if (snap.filesystem.brain.taskLogs) {
+              const prevTl = snap.filesystem.brain.taskLogs;
+              const delCount = Array.isArray(result?.removed)
+                ? result.removed.length
+                : Number(result?.deletedCount || 0);
+              const delMb = Number(result?.freedMb || 0);
+              const nextStale = Math.max(0, Number(prevTl.staleOversizedCount || 0) - delCount);
+              const nextOversized = Math.max(
+                Number(prevTl.activeOversizedCount || 0),
+                Number(prevTl.oversizedCount || 0) - delCount
+              );
+              snap.filesystem = {
+                ...snap.filesystem,
+                brain: {
+                  ...snap.filesystem.brain,
+                  taskLogs: {
+                    ...prevTl,
+                    totalFiles: Math.max(0, Number(prevTl.totalFiles || 0) - delCount),
+                    totalMb: Math.max(0, round1((Number(prevTl.totalMb) || 0) - delMb)),
+                    oversizedCount: nextOversized,
+                    staleOversizedCount: nextStale,
+                    reclaimableStaleMb:
+                      nextStale === 0
+                        ? 0
+                        : Math.max(0, round1((Number(prevTl.reclaimableStaleMb) || 0) - delMb)),
+                  },
+                },
+              };
+            }
+          }, repoRoot);
+          return {
+            status: 200,
+            payload: {
+              ok: true,
+              kind,
+              result,
               statePatch,
             },
           };

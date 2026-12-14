@@ -44,7 +44,7 @@ const driftWatchTimer = setInterval(() => {
   } catch {
     // Ignore transient file stat errors while files are being overwritten
   }
-}, 3000);
+}, 15000);
 driftWatchTimer.unref?.();
 
 async function gracefulStop() {

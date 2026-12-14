@@ -266,7 +266,17 @@ test('HostPerfView tab wiring, i18n parity, emoji-free assets, and release pack 
   assert.equal(normalizeLanguageSetting('en-US'), 'en-US');
   assert.equal(normalizeLanguageSetting('auto'), 'auto');
 
-  const infoTopics = ['overview', 'memory', 'quickActions', 'findings', 'workers', 'maintenance', 'spend', 'guard'];
+  const infoTopics = [
+    'overview',
+    'memory',
+    'ssdWriteBurn',
+    'quickActions',
+    'findings',
+    'workers',
+    'maintenance',
+    'spend',
+    'guard',
+  ];
   for (const topic of infoTopics) {
     for (const part of ['title', 'how', 'why', 'safety']) {
       const key = `hostPerf.info.${topic}.${part}`;
@@ -981,9 +991,11 @@ test('HostPerfView new i18n keys, CSS idle pill, action-tier findings, Magpie gu
 
   // 1. Card 2 Swap & MemComp chip visibility and calculation (pagefile 768M, max MemComp 420M)
   const memFooterChips = view.el.querySelectorAll('.host-perf-mem-footer .host-perf-foot-chip');
-  assert.equal(memFooterChips.length, 3);
+  assert.equal(memFooterChips.length, 5);
   const swapChip = memFooterChips[2];
   assert.equal(swapChip.hasAttribute('hidden'), false);
+  assert.equal(memFooterChips[3].hasAttribute('hidden'), true);
+  assert.equal(memFooterChips[4].hasAttribute('hidden'), true);
   assert.equal(swapChip.textContent, '分页 768M · 压缩内存 420M');
 
   setI18nLanguage('en-US');
@@ -2131,5 +2143,413 @@ test('HostPerfView structural memoization skips unchanged DOM rebuilds while pre
   await flushMicrotasks();
   const inlineBtnsAfterBusy = findingsStack.querySelectorAll('button');
   assert.equal(inlineBtnsAfterBusy.every((b) => !b.hasAttribute('disabled')), true);
+});
+
+test('POST /api/host-perf/action audit_task_logs and clean_stale_task_logs enforce confirm gate, active exclusion, and statePatch sync', async () => {
+  const dir = makeTempDir();
+  try {
+    const fakeHome = path.join(dir, 'home-task-logs');
+    const dataDir = path.join(fakeHome, 'data');
+    const lockDir = path.join(fakeHome, 'locks');
+    const repoRoot = path.join(fakeHome, 'repo');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.mkdirSync(lockDir, { recursive: true });
+    fs.mkdirSync(repoRoot, { recursive: true });
+
+    const staleCid = '11111111-1111-4111-8111-111111111111';
+    const activeCid = '22222222-2222-4222-8222-222222222222';
+    const staleTasksDir = path.join(
+      fakeHome,
+      '.gemini',
+      'antigravity',
+      'brain',
+      staleCid,
+      '.system_generated',
+      'tasks'
+    );
+    const activeTasksDir = path.join(
+      fakeHome,
+      '.gemini',
+      'antigravity',
+      'brain',
+      activeCid,
+      '.system_generated',
+      'tasks'
+    );
+    const staleLogsDir = path.join(
+      fakeHome,
+      '.gemini',
+      'antigravity',
+      'brain',
+      staleCid,
+      '.system_generated',
+      'logs'
+    );
+    const convDir = path.join(fakeHome, '.gemini', 'antigravity', 'conversations');
+    fs.mkdirSync(staleTasksDir, { recursive: true });
+    fs.mkdirSync(activeTasksDir, { recursive: true });
+    fs.mkdirSync(staleLogsDir, { recursive: true });
+    fs.mkdirSync(convDir, { recursive: true });
+
+    const staleLogPath = path.join(staleTasksDir, 'task-99.log');
+    const activeLogPath = path.join(activeTasksDir, 'task-100.log');
+    const transcriptPath = path.join(staleLogsDir, 'transcript.jsonl');
+    const convDbPath = path.join(convDir, `${staleCid}.db`);
+
+    fs.writeFileSync(staleLogPath, Buffer.alloc(3 * 1024 * 1024, 0x61));
+    fs.writeFileSync(activeLogPath, Buffer.alloc(3 * 1024 * 1024, 0x62));
+    fs.writeFileSync(transcriptPath, '{"step":1}\n', 'utf8');
+    fs.writeFileSync(convDbPath, 'SQLite format 3\0dummy', 'utf8');
+
+    const oldDate = new Date(Date.now() - 48 * 3600 * 1000);
+    fs.utimesSync(staleLogPath, oldDate, oldDate);
+    fs.utimesSync(activeLogPath, oldDate, oldDate);
+
+    const ctrl = createHostPerfController({
+      homeDir: fakeHome,
+      dataDir,
+      lockDir,
+      defaultRepoRoot: repoRoot,
+      useWorkerThread: false,
+      collectHostSnapshot: () => ({
+        schemaVersion: 1,
+        capturedAt: new Date().toISOString(),
+        platform: 'win32',
+        sampleSec: 1,
+        logicalCores: 16,
+        memory: { freeRamMb: 12000, totalRamMb: 32768, usedPct: 63.4 },
+        disk: { physicalWriteMbPerSec: 1.5, physicalWriteIops: 40, physicalReadMbPerSec: 1, physicalReadIops: 20 },
+        watched: [
+          { pid: 7001, name: 'language_server_windows_x64', oneCorePct: 2, ramMb: 300, writeMb: 2048, writeMbPerSec: 0.4, writeOpsPerSec: 5 },
+        ],
+        topCpu: [],
+        topRam: [],
+        topWrite: [
+          { pid: 7001, name: 'language_server_windows_x64', oneCorePct: 2, ramMb: 300, writeMb: 2048, writeMbPerSec: 0.4, writeOpsPerSec: 5 },
+        ],
+        filesystem: {
+          brain: {
+            installed: true,
+            conversationCount: 2,
+            taskLogs: {
+              totalFiles: 2,
+              totalMb: 6,
+              oversizedCount: 2,
+              activeOversizedCount: 0,
+              staleOversizedCount: 2,
+              reclaimableStaleMb: 6,
+              largest: { file: 'task-99.log', sizeMb: 3, isActive: false },
+              topFiles: [],
+            },
+          },
+          workers: { antigravity: { installed: true, sqliteAvailable: false, killedCount: 0 } },
+        },
+      }),
+    });
+
+    await ctrl.executeAction('host_perf_snapshot', { force: true, record: false });
+
+    const auditRes = await ctrl.executeAction('host_perf_action', {
+      kind: 'audit_task_logs',
+      currentConversationId: activeCid,
+    });
+    assert.equal(auditRes.status, 200);
+    const auditBody = JSON.parse(auditRes.body);
+    assert.equal(auditBody.ok, true);
+    assert.equal(auditBody.result.dryRun, true);
+    assert.equal(auditBody.result.eligibleCount, 1);
+    assert.equal(auditBody.result.skippedActiveCount, 1);
+    assert.equal(fs.existsSync(staleLogPath), true);
+    assert.equal(fs.existsSync(activeLogPath), true);
+
+    const blockedRes = await ctrl.executeAction('host_perf_action', {
+      kind: 'clean_stale_task_logs',
+      currentConversationId: activeCid,
+    });
+    assert.equal(blockedRes.status, 400);
+    assert.equal(fs.existsSync(staleLogPath), true);
+
+    const cleanRes = await ctrl.executeAction('host_perf_action', {
+      kind: 'clean_stale_task_logs',
+      confirm: true,
+      currentConversationId: activeCid,
+    });
+    assert.equal(cleanRes.status, 200);
+    const cleanBody = JSON.parse(cleanRes.body);
+    assert.equal(cleanBody.ok, true);
+    assert.equal(cleanBody.result.removed.length, 1);
+    assert.equal(fs.existsSync(staleLogPath), false, 'stale >= 2 MB >= 24h task log should be deleted');
+    assert.equal(fs.existsSync(activeLogPath), true, 'current active conversation task log must be preserved');
+    assert.equal(fs.existsSync(transcriptPath), true, 'transcript.jsonl must never be touched');
+    assert.equal(fs.existsSync(convDbPath), true, 'conversations/*.db must never be touched');
+    assert.equal(cleanBody.statePatch.snapshot.filesystem.brain.taskLogs.totalFiles, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('HostPerfView renders SSD write-burn footer, task-log actions, ipcLikely copy, and Spend Disk Write sort', async (t) => {
+  const actionsPosted = [];
+  const statePayload = {
+    snapshot: {
+      capturedAt: '2026-12-14T18:00:00.000Z',
+      memory: { freeRamMb: 11264, totalRamMb: 32768, usedPct: 65.6 },
+      gpu: { usedVramMb: 2048, totalVramMb: 16384 },
+      disk: {
+        physicalWriteMbPerSec: 12.4,
+        physicalWriteIops: 240,
+        physicalReadMbPerSec: 2.1,
+        physicalReadIops: 45,
+      },
+      antigravityRender: {
+        rendererCount: 2,
+        rendererTotalRamMb: 780,
+        gpuProcessRamMb: 240,
+        totalDedicatedVramMb: 180,
+        diskCacheMb: 310,
+      },
+      watched: [
+        {
+          pid: 52312,
+          name: 'language_server_windows_x64',
+          oneCorePct: 8.5,
+          ramMb: 512,
+          writeMb: 31744,
+          writeMbPerSec: 6.8,
+          writeOpsPerSec: 42,
+        },
+      ],
+      topWrite: [
+        {
+          pid: 52312,
+          name: 'language_server_windows_x64',
+          oneCorePct: 8.5,
+          ramMb: 512,
+          writeMb: 31744,
+          writeMbPerSec: 6.8,
+          writeOpsPerSec: 42,
+        },
+      ],
+      topRam: [{ pid: 52312, name: 'language_server_windows_x64', ramMb: 512 }],
+      filesystem: {
+        brain: {
+          installed: true,
+          conversationCount: 18,
+          taskLogs: {
+            totalFiles: 40,
+            totalMb: 42.5,
+            oversizedCount: 3,
+            activeOversizedCount: 0,
+            staleOversizedCount: 2,
+            reclaimableStaleMb: 18.4,
+            largest: { file: 'task-273.log', sizeMb: 12.4, isActive: false },
+            topFiles: [],
+          },
+        },
+        workers: {
+          antigravity: { installed: true, sqliteAvailable: true, killedCount: 0, staleIdleCount: 0, samples: [] },
+          orca: { available: false, liveCount: 0, unreleasedCount: 0, releasedCount: 0 },
+        },
+      },
+    },
+    hooks: { totalCalls: 12, p50Ms: 0.4, p95Ms: 1.1, p99Ms: 2.0 },
+    locks: { active: [], stale: [] },
+    report: {
+      window: { spanSec: 0 },
+      hookOverhead: { sessionCurves: { conversations: [] } },
+      topSpenders: { byCpuDelta: [], byRamDelta: [], byIoDelta: [], byWriteDelta: [] },
+      latestSpenders: {
+        byWriteRate: [
+          {
+            pid: 52312,
+            name: 'language_server_windows_x64',
+            oneCorePct: 8.5,
+            ramMb: 512,
+            writeMb: 31744,
+            writeMbPerSec: 6.8,
+          },
+        ],
+      },
+    },
+    workers: {
+      antigravity: { installed: true, sqliteAvailable: true, killedCount: 0, staleIdleCount: 0, samples: [] },
+      orca: { available: false, liveCount: 0, unreleasedCount: 0, releasedCount: 0 },
+    },
+    config: {
+      configPath: 'config.json',
+      config: {
+        testConcurrency: 4,
+        playwrightWorkers: 2,
+        criticalLowRamGb: 3.5,
+        checkCrossHostLocks: true,
+        guardSsdWriteAmp: true,
+        rgMaxColumns: 500,
+        taskLogWarnMb: 2,
+      },
+    },
+    analysis: {
+      status: 'warning',
+      findings: [
+        {
+          id: 'language-server-ssd-write-burn',
+          severity: 'info',
+          evidence: {
+            processName: 'language_server_windows_x64',
+            pid: 52312,
+            writeMbPerSec: 6.8,
+            writeOpsPerSec: 42,
+            writeMb: 31744,
+            physicalWriteMbPerSec: 0.3,
+            ipcLikely: true,
+          },
+        },
+        {
+          id: 'antigravity-task-log-write-amplification',
+          severity: 'warning',
+          evidence: {
+            oversizedCount: 3,
+            activeOversizedCount: 0,
+            staleOversizedCount: 2,
+            reclaimableStaleMb: 18.4,
+            largestFile: 'task-273.log',
+            largestMb: 12.4,
+            totalMb: 42.5,
+          },
+        },
+      ],
+    },
+  };
+
+  const { document } = setupHostPerfDomEnv(t, {
+    fetchImpl: async (url, init = {}) => {
+      const sUrl = String(url);
+      if (sUrl.includes('/api/host-perf/snapshot')) {
+        return { ok: true, status: 200, json: async () => ({ cached: false, analysis: statePayload.analysis }) };
+      }
+      if (sUrl.includes('/api/host-perf/action')) {
+        const body = init?.body ? JSON.parse(init.body) : {};
+        actionsPosted.push(body);
+        if (body.kind === 'audit_task_logs') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              kind: 'audit_task_logs',
+              result: { eligibleCount: 2, reclaimableMb: 18.4, skippedActiveCount: 1 },
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            kind: body.kind,
+            result: { removed: ['~/.gemini/antigravity/brain/a/.system_generated/tasks/task-1.log', '~/.gemini/antigravity/brain/a/.system_generated/tasks/task-2.log'], freedMb: 18.4 },
+            statePatch: statePayload,
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => statePayload };
+    },
+  });
+
+  const { i18nStore, setI18nLanguage } = await import('../src/i18n/index.js');
+  const prevLang = i18nStore.getState().language;
+  const { uiStore } = await import('../src/store/uiStore.js');
+  const prevUiState = { ...uiStore.getState() };
+
+  setI18nLanguage('zh-CN');
+  uiStore.setState({ activeView: 'host_perf', monitorVisible: true }, { sync: true });
+
+  const { HostPerfView } = await import('../src/views/HostPerfView.js');
+  const view = HostPerfView();
+  t.after(() => {
+    view.destroy();
+    setI18nLanguage(prevLang);
+    uiStore.setState(prevUiState, { sync: true });
+  });
+  document.body.appendChild(view.el);
+  await flushMicrotasks();
+
+  const memFooter = view.el.querySelector('.host-perf-mem-footer');
+  assert.match(memFooter.textContent, /LS 写入 6\.8 MB\/s/);
+  assert.match(memFooter.textContent, /磁盘写 12\.4 MB\/s/);
+  assert.match(memFooter.textContent, /超大 task 日志：3 个/);
+
+  const findingsStack = view.el.querySelector('.host-perf-detail-panel .host-perf-stack');
+  assert.match(findingsStack.textContent, /检测到超大 Antigravity task 日志/);
+  assert.match(findingsStack.textContent, /物理盘写较低/);
+
+  const previewBtn = findingsStack
+    .querySelectorAll('button')
+    .find((b) => b.textContent.includes('预览过期 task 日志'));
+  assert.ok(previewBtn, 'should render task-log preview button');
+  previewBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+  await flushMicrotasks();
+  assert.equal(actionsPosted[0]?.kind, 'audit_task_logs');
+
+  const cleanBtn = findingsStack
+    .querySelectorAll('button')
+    .find((b) => b.textContent.includes('清理过期 task 日志'));
+  assert.ok(cleanBtn, 'should render armed clean stale task-logs button');
+  cleanBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(actionsPosted.length, 1, 'first click must only arm confirmation');
+  assert.match(cleanBtn.textContent, /再次点击确认清理/);
+  cleanBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+  await flushMicrotasks();
+  assert.equal(actionsPosted[1]?.kind, 'clean_stale_task_logs');
+  assert.equal(actionsPosted[1]?.confirm, true);
+
+  // Switch Spend process table to Disk Write mode and verify single-snapshot live fallback renders
+  const spendControls = view.el.querySelector('.host-perf-spend-controls');
+  const writeTabBtn = spendControls
+    .querySelectorAll('button')
+    .find((b) => b.textContent.includes('磁盘写'));
+  assert.ok(writeTabBtn, 'should expose Disk Write sort toggle in Spend tab');
+  writeTabBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+  await flushMicrotasks();
+  const spendTbody = view.el.querySelector('.host-perf-table tbody');
+  assert.match(spendTbody.textContent, /language_server_windows_x64/);
+  assert.match(spendTbody.textContent, /6\.8 MB\/s/);
+});
+
+test('window-bridge-lease throttles unchanged disk rewrites inside the 15s heartbeat window', async () => {
+  const dir = makeTempDir();
+  try {
+    const leaseFile = path.join(dir, 'window-bridge-lease.json');
+    const { createWindowBridgeController } = await import('../backend/window-bridge.mjs');
+    const ctrl = createWindowBridgeController({
+      leaseFilePath: leaseFile,
+      getSettingsFn: () => ({ enableWindowOverlay: true, windowMountMode: 'dual' }),
+      getBundleVersionFn: () => 'v-lease-throttle-1',
+      readAssetFn: async () => '',
+      autoConfigureIdeArgv: false,
+      handleApiRequest: async () => ({
+        status: 200,
+        contentType: 'application/json',
+        body: '{}',
+      }),
+    });
+    try {
+      await ctrl.syncAllWindows();
+      const firstRaw = fs.readFileSync(leaseFile, 'utf8');
+      const firstTs = JSON.parse(firstRaw).updatedAtMs;
+      await new Promise((r) => setTimeout(r, 30));
+      await ctrl.syncAllWindows();
+      const secondRaw = fs.readFileSync(leaseFile, 'utf8');
+      const secondTs = JSON.parse(secondRaw).updatedAtMs;
+      assert.equal(
+        secondTs,
+        firstTs,
+        'repeated unchanged syncAllWindows within 15s heartbeat must skip rewriting window-bridge-lease.json'
+      );
+    } finally {
+      await ctrl.stop();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 

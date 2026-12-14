@@ -53,7 +53,7 @@ export async function startBridgeDaemon() {
     } catch {
       // 忽略文件覆盖期间瞬态 stat 异常
     }
-  }, 3000);
+  }, 15000);
   driftWatchTimer.unref?.();
 
   function reconcilePersistedPort() {
@@ -104,7 +104,7 @@ export async function startBridgeDaemon() {
 
   if (envPinnedPort === null) {
     setStandalonePortListener(scheduleStandaloneReconcile);
-    watchFile(SETTINGS_FILE, { interval: 1000, persistent: false }, reconcilePersistedPort);
+    watchFile(SETTINGS_FILE, { interval: 5000, persistent: false }, reconcilePersistedPort);
     reconcilePersistedPort();
   } else {
     scheduleStandaloneReconcile(envPinnedPort);

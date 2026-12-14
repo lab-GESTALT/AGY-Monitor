@@ -55,10 +55,26 @@ export const DEFAULT_THRESHOLDS = Object.freeze({
   runawayBgCpuOneCorePct: 100,
   runawayBgCpuMinSec: 300,
   magpieReadMbPerSec: 15,
+  languageServerWriteMbPerSecWarn: 5,
+  languageServerWriteMbPerSecCritical: 20,
+  languageServerCumulativeWriteMbWarn: 5_000,
+  hostPhysicalWriteMbPerSecWarn: 25,
+  hostPhysicalWriteMbPerSecCritical: 80,
+  runawayProcessWriteMbPerSecWarn: 15,
+  runawayProcessWriteMbPerSecCritical: 50,
+  taskLogWarnMb: 2,
+  taskLogCriticalMb: 10,
+  taskLogTotalWarnMb: 50,
+  taskLogActiveWindowSec: 300,
 });
 
 export const WATCHED_PROCESS_REGEX_PS =
-  '^(Antigravity|language_server|dwm|magpie|chrome|chrome-headless-shell|node|msedgewebview2|GWCtlSrv|everything|GameViewer|codex|ChatGPT|Memory Compression|Orca|ffmpeg|python|alma-server|Alma|ollama|vmmem|vmmemWSL)$';
+  '^(Antigravity(?:[-_][a-z0-9_]+)?|language_server(?:_[a-z0-9_]+)?|dwm|magpie|chrome|chrome-headless-shell|node|msedgewebview2|GWCtlSrv|everything|GameViewer|codex|ChatGPT|Memory Compression|Orca|ffmpeg|python|alma-server|Alma|ollama|vmmem|vmmemWSL)$';
+
+export function isLanguageServerName(name) {
+  const lowerName = String(name || '').toLowerCase();
+  return lowerName === 'language_server' || lowerName.startsWith('language_server_');
+}
 
 const SECRET_ASSIGN_RE =
   /((?:--)?(?:token|secret|apikey|api_key|api-key|password|passwd|authorization|access_token|refresh_token))([=:]\s*|\s+)([^\s"']+)/gi;

@@ -10,6 +10,12 @@ export function formatSnapshotReport(snapshot, analysis) {
     );
   }
 
+  if (snapshot.disk) {
+    lines.push(
+      `物理磁盘 I/O: 写 ${snapshot.disk.physicalWriteMbPerSec} MB/s (${snapshot.disk.physicalWriteIops} IOPS) | 读 ${snapshot.disk.physicalReadMbPerSec} MB/s (${snapshot.disk.physicalReadIops} IOPS)`
+    );
+  }
+
   const agyRender = snapshot.antigravityRender;
   if (agyRender && (agyRender.processCount > 0 || agyRender.diskCacheMb > 0)) {
     lines.push(
@@ -32,9 +38,13 @@ export function formatSnapshotReport(snapshot, analysis) {
     const orca = snapshot.filesystem.orca;
     const magpie = snapshot.filesystem.magpie;
     const largest = brain?.largestConversation;
+    const taskLogs = brain?.taskLogs;
     lines.push(
       `宿主状态: Antigravity 会话=${brain?.conversationCount ?? 0}` +
         (largest ? ` (最大 ${largest.sizeMb} MB/${largest.files} 文件)` : '') +
+        (taskLogs && taskLogs.totalFiles > 0
+          ? ` | task 日志=${taskLogs.totalFiles} 个 (${taskLogs.totalMb} MB，超大 ${taskLogs.oversizedCount} 个)`
+          : '') +
         ` | Codex DB=${codex?.threadHistoryMb ?? 0} MB / logs=${codex?.logsDbMb ?? 0} MB / WAL=${codex?.codexWalMb ?? 0} MB` +
         ` | Orca 最大阻塞=${orca?.maxStallMs ?? 0} ms` +
         ` | Magpie usage.jsonl=${magpie?.usageJsonlMb ?? 0} MB (preset=${magpie?.preset ?? 'n/a'})`
@@ -66,6 +76,18 @@ export function formatSnapshotReport(snapshot, analysis) {
     for (const p of topIo) {
       lines.push(
         `  - ${p.name} (PID ${p.pid}): 总计 ${p.totalIoMb} MB (读 ${p.readMb} MB / 写 ${p.writeMb} MB) | 页错误 ${p.pageFaults}`
+      );
+    }
+  }
+
+  const topWriteRate = (analysis?.topSpenders?.byWriteRate || []).filter(
+    (p) => Number(p.writeMbPerSec) >= 0.1
+  );
+  if (topWriteRate.length > 0) {
+    lines.push('实时写入速率 Top 6:');
+    for (const p of topWriteRate) {
+      lines.push(
+        `  - ${p.name} (PID ${p.pid}): 实时写 ${p.writeMbPerSec} MB/s | 累计写 ${p.writeMb} MB${p.writeOpsPerSec !== null && p.writeOpsPerSec !== undefined ? ` | 写操作 ${p.writeOpsPerSec}/s` : ''}`
       );
     }
   }

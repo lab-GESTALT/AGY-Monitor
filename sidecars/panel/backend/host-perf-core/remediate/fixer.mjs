@@ -4,10 +4,26 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { round1, toArray, sanitizePath, sanitizeCommandLine } from '../monitor/schema.mjs';
-import { parseJsoncObject } from '../monitor/fs-collector.mjs';
+import { ANTIGRAVITY_PRODUCT_DIRS, parseJsoncObject } from '../monitor/fs-collector.mjs';
 import { resolveLockDir, purgeStaleLocks } from '../lock/resource-lock.mjs';
 
 const MIB = 1024 * 1024;
+const SAFE_TASK_CONV_ID_RE = /^[a-zA-Z0-9_-]{8,80}$/;
+const STRICT_TASK_LOG_RE = /^task-[a-zA-Z0-9_-]+\.log$/i;
+
+function isStrictlyInsidePath(candidate, parentDir) {
+  const rel = path.relative(path.resolve(parentDir), path.resolve(candidate));
+  return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function lstatNonSymlinkDir(dirPath) {
+  try {
+    const st = fs.lstatSync(dirPath);
+    return !st.isSymbolicLink() && st.isDirectory() ? st : null;
+  } catch {
+    return null;
+  }
+}
 
 export const RECOMMENDED_VSCODE_SETTINGS = Object.freeze({
   'files.watcherExclude': Object.freeze({
@@ -254,6 +270,210 @@ export function reapOrphanHeadlessBrowsers({
   };
 }
 
+export function cleanStaleTaskLogs({
+  homeDir = os.homedir(),
+  minMb = 2,
+  minAgeHours = 24,
+  dryRun = false,
+  confirmClean = false,
+  excludeConversationIds = null,
+  nowMs = Date.now(),
+} = {}) {
+  const effectiveMinMb = Math.max(0.5, Number.isFinite(Number(minMb)) ? Number(minMb) : 2);
+  const effectiveMinAgeHours = Math.max(
+    1,
+    Number.isFinite(Number(minAgeHours)) ? Number(minAgeHours) : 24
+  );
+  const minBytes = effectiveMinMb * MIB;
+  const staleCutoffMs = nowMs - effectiveMinAgeHours * 60 * 60 * 1000;
+  const excluded = new Set();
+  if (excludeConversationIds) {
+    for (const id of excludeConversationIds) {
+      const clean = String(id || '').trim().toLowerCase();
+      if (clean) excluded.add(clean);
+    }
+  }
+
+  const eligible = [];
+  const skippedActiveSamples = [];
+  let skippedActiveCount = 0;
+
+  for (let p = 0; p < ANTIGRAVITY_PRODUCT_DIRS.length; p += 1) {
+    const product = ANTIGRAVITY_PRODUCT_DIRS[p];
+    const brainRoot = path.join(homeDir, '.gemini', product, 'brain');
+    if (!lstatNonSymlinkDir(brainRoot)) continue;
+
+    let convEntries;
+    try {
+      convEntries = fs.readdirSync(brainRoot, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (let i = 0; i < convEntries.length; i += 1) {
+      const conv = convEntries[i];
+      if (!conv || !SAFE_TASK_CONV_ID_RE.test(conv.name)) continue;
+      const convDir = path.join(brainRoot, conv.name);
+      if (!isStrictlyInsidePath(convDir, brainRoot) || !lstatNonSymlinkDir(convDir)) continue;
+
+      const sysGenDir = path.join(convDir, '.system_generated');
+      if (!isStrictlyInsidePath(sysGenDir, convDir) || !lstatNonSymlinkDir(sysGenDir)) continue;
+
+      const tasksDir = path.join(sysGenDir, 'tasks');
+      if (!isStrictlyInsidePath(tasksDir, sysGenDir) || !lstatNonSymlinkDir(tasksDir)) continue;
+
+      let taskEntries;
+      try {
+        taskEntries = fs.readdirSync(tasksDir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+
+      const convExcluded = excluded.has(conv.name.toLowerCase());
+      for (let j = 0; j < taskEntries.length; j += 1) {
+        const entry = taskEntries[j];
+        if (!entry || !STRICT_TASK_LOG_RE.test(entry.name)) continue;
+        const fullPath = path.join(tasksDir, entry.name);
+        if (!isStrictlyInsidePath(fullPath, tasksDir)) continue;
+
+        let st;
+        try {
+          st = fs.lstatSync(fullPath);
+        } catch {
+          continue;
+        }
+        if (st.isSymbolicLink() || !st.isFile()) continue;
+        if (st.size < minBytes) continue;
+
+        const sizeMb = round1(st.size / MIB);
+        const ageHours = round1(Math.max(0, (nowMs - st.mtimeMs) / (60 * 60 * 1000)));
+        const item = {
+          product,
+          conversationId: conv.name,
+          file: entry.name,
+          fullPath,
+          path: sanitizePath(fullPath, homeDir),
+          bytes: st.size,
+          sizeMb,
+          ageHours,
+          mtimeIso: new Date(st.mtimeMs).toISOString(),
+        };
+
+        if (convExcluded || st.mtimeMs > staleCutoffMs) {
+          skippedActiveCount += 1;
+          if (skippedActiveSamples.length < 10) {
+            skippedActiveSamples.push({
+              product: item.product,
+              conversationId: item.conversationId,
+              file: item.file,
+              path: item.path,
+              sizeMb: item.sizeMb,
+              ageHours: item.ageHours,
+              reason: convExcluded ? 'active-conversation' : 'recent-mtime',
+            });
+          }
+          continue;
+        }
+
+        eligible.push(item);
+      }
+    }
+  }
+
+  eligible.sort((a, b) => b.bytes - a.bytes || a.path.localeCompare(b.path));
+  const reclaimableBytes = eligible.reduce((sum, item) => sum + item.bytes, 0);
+  const reclaimableMb = round1(reclaimableBytes / MIB);
+  const publicFound = eligible.map(({ fullPath: _raw, ...rest }) => rest);
+
+  if (eligible.length === 0) {
+    return {
+      step: 'clean-stale-task-logs',
+      status: 'none-found',
+      dryRun,
+      minMb: effectiveMinMb,
+      minAgeHours: effectiveMinAgeHours,
+      found: [],
+      eligibleCount: 0,
+      reclaimableMb: 0,
+      skippedActiveCount,
+      skippedActiveSamples,
+      removed: [],
+      freedMb: 0,
+      failed: [],
+    };
+  }
+
+  if (dryRun) {
+    return {
+      step: 'clean-stale-task-logs',
+      status: 'dry-run',
+      dryRun: true,
+      minMb: effectiveMinMb,
+      minAgeHours: effectiveMinAgeHours,
+      found: publicFound,
+      eligibleCount: eligible.length,
+      reclaimableMb,
+      skippedActiveCount,
+      skippedActiveSamples,
+      removed: [],
+      freedMb: 0,
+      failed: [],
+    };
+  }
+
+  if (!confirmClean) {
+    return {
+      step: 'clean-stale-task-logs',
+      status: 'confirmation-required',
+      dryRun: false,
+      minMb: effectiveMinMb,
+      minAgeHours: effectiveMinAgeHours,
+      found: publicFound,
+      eligibleCount: eligible.length,
+      reclaimableMb,
+      skippedActiveCount,
+      skippedActiveSamples,
+      removed: [],
+      freedMb: 0,
+      failed: [],
+      hint: 'Pass --confirm-clean-task-logs after inspecting discovered files to remove stale oversized task-*.log files.',
+    };
+  }
+
+  const removed = [];
+  const failed = [];
+  let freedBytes = 0;
+  for (let i = 0; i < eligible.length; i += 1) {
+    const item = eligible[i];
+    try {
+      fs.unlinkSync(item.fullPath);
+      removed.push(item.path);
+      freedBytes += item.bytes;
+    } catch (err) {
+      failed.push({
+        path: item.path,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  return {
+    step: 'clean-stale-task-logs',
+    status: failed.length > 0 ? 'partial-error' : 'cleaned',
+    dryRun: false,
+    minMb: effectiveMinMb,
+    minAgeHours: effectiveMinAgeHours,
+    found: publicFound,
+    eligibleCount: eligible.length,
+    reclaimableMb,
+    skippedActiveCount,
+    skippedActiveSamples,
+    removed,
+    freedMb: round1(freedBytes / MIB),
+    failed,
+  };
+}
+
 export function collectHostManualDiagnostics({
   platform = process.platform,
   execFileSync = nodeExecFileSync,
@@ -330,6 +550,10 @@ export function applyControlledRemediation({
   magpieMaxMb = 20,
   dryRun = false,
   confirmKillBrowsers = false,
+  confirmCleanTaskLogs = false,
+  taskLogMinMb = 2,
+  taskLogMinAgeHours = 24,
+  excludeConversationIds = null,
   platform = process.platform,
   execFileSync = nodeExecFileSync,
 } = {}) {
@@ -350,13 +574,22 @@ export function applyControlledRemediation({
     homeDir,
     execFileSync,
   });
+  const taskLogsStep = cleanStaleTaskLogs({
+    homeDir,
+    minMb: taskLogMinMb,
+    minAgeHours: taskLogMinAgeHours,
+    dryRun,
+    confirmClean: confirmCleanTaskLogs,
+    excludeConversationIds,
+  });
   const diagnostics = collectHostManualDiagnostics({ platform, execFileSync });
 
   return {
     ok: true,
     dryRun,
     confirmKillBrowsers,
-    actions: [vscodeStep, magpieStep, lockStep, browserStep],
+    confirmCleanTaskLogs,
+    actions: [vscodeStep, magpieStep, lockStep, browserStep, taskLogsStep],
     diagnostics,
   };
 }
@@ -383,6 +616,13 @@ export function formatRemediationReport(result) {
     } else if (action.step === 'reap-headless-chromium') {
       lines.push(
         `  - [headless-chromium] 状态=${action.status} | 发现=${action.found.length} | 已终止=${action.terminated.length}`
+      );
+      if (action.hint) {
+        lines.push(`    提示: ${action.hint}`);
+      }
+    } else if (action.step === 'clean-stale-task-logs') {
+      lines.push(
+        `  - [stale-task-logs] 状态=${action.status} | 可清理=${action.eligibleCount} (${action.reclaimableMb} MB) | 已删除=${action.removed.length} (释放 ${action.freedMb} MB) | 跳过活跃=${action.skippedActiveCount}`
       );
       if (action.hint) {
         lines.push(`    提示: ${action.hint}`);

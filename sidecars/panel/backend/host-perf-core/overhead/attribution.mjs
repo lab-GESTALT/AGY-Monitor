@@ -380,6 +380,10 @@ export function buildOverheadReport({
     byIoDelta: [...aggregated]
       .sort((a, b) => b.deltaIoMb - a.deltaIoMb)
       .slice(0, 6),
+    byWriteDelta: [...aggregated]
+      .filter((p) => p.deltaWriteMb > 0)
+      .sort((a, b) => b.deltaWriteMb - a.deltaWriteMb)
+      .slice(0, 6),
   };
 
   const latestSnap = recentSnapshots[recentSnapshots.length - 1] || null;
@@ -414,12 +418,14 @@ export function buildOverheadReport({
     deterioratingTrends.push({
       id: 'high-io-burn',
       severity: topIoProc.deltaIoMb >= 1024 ? 'critical' : 'warning',
-      summary: `进程 ${topIoProc.name} (PID ${topIoProc.pid}) 在时间窗内产生 ${topIoProc.deltaIoMb} MB 磁盘 I/O（${topIoRateMbPerSec} MB/s）`,
+      summary: `进程 ${topIoProc.name} (PID ${topIoProc.pid}) 在时间窗内产生 ${topIoProc.deltaIoMb} MB 磁盘 I/O（读 ${topIoProc.deltaReadMb} MB / 写 ${topIoProc.deltaWriteMb} MB，${topIoRateMbPerSec} MB/s）`,
       action: '核查该进程是否存在未轮转日志、全目录扫描或跨宿主 SQLite 写放大。',
       evidence: {
         pid: topIoProc.pid,
         name: topIoProc.name,
         deltaIoMb: topIoProc.deltaIoMb,
+        deltaReadMb: topIoProc.deltaReadMb,
+        deltaWriteMb: topIoProc.deltaWriteMb,
         rateMbPerSec: topIoRateMbPerSec,
       },
     });
@@ -528,7 +534,7 @@ export function buildOverheadReport({
           }
         : null,
     topSpenders,
-    latestSpenders: latestAnalysis?.topSpenders || { byCpu: [], byRam: [], byIo: [] },
+    latestSpenders: latestAnalysis?.topSpenders || { byCpu: [], byRam: [], byIo: [], byWriteRate: [] },
     latestFindings: latestAnalysis?.findings || [],
     deterioratingTrends,
     hookOverhead,

@@ -5246,8 +5246,34 @@ html[data-standalone="true"] .app-shell {
   color: var(--text-secondary);
 }
 
+.host-perf-foot-chip.is-warn {
+  color: var(--metric-warn);
+  font-weight: 600;
+}
+
+.host-perf-foot-chip.is-danger {
+  color: var(--metric-danger);
+  font-weight: 600;
+}
+
 .host-perf-foot-chip[hidden] {
   display: none !important;
+}
+
+.host-perf-ssd-chip-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.host-perf-spend-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: auto;
 }
 
 .host-perf-top-ram-line {

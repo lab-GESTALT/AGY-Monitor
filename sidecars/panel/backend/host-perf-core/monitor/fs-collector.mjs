@@ -6,8 +6,17 @@ import { collectWorkerAudit } from './worker-audit.mjs';
 
 const MIB = 1024 * 1024;
 const MAX_DIR_DEPTH = 3;
-const MAX_ENTRIES_PER_DIR = 5000;
-const DIR_CACHE_TTL_MS = 30_000;
+const MAX_ENTRIES_PER_DIR = 3000;
+const BRAIN_FULL_SCAN_CONV_LIMIT = 24;
+const DIR_CACHE_TTL_MS = 180_000;
+const CACHE_DIR_TTL_MS = 300_000;
+const TASK_LOGS_RECENT_WINDOW_MS = 60 * 60 * 1000;
+const TASK_LOGS_ACTIVE_RECHECK_MS = 3_000;
+const TASK_LOGS_ACTIVE_WINDOW_SEC = 300;
+const TASK_LOGS_WARN_BYTES = 2 * MIB;
+const TASK_LOGS_STALE_AGE_MS = 24 * 60 * 60 * 1000;
+const TASK_LOG_FILE_RE = /^task-[^/\\]+\.log$/i;
+const MAX_TASK_LOGS_PER_DIR = 512;
 const WORKSPACE_CHILD_TTL_MS = 15_000;
 const ORCA_FULL_PARSE_LIMIT_BYTES = 4 * MIB;
 const ORCA_TAIL_READ_BYTES = 512 * 1024;
@@ -15,9 +24,17 @@ const MAGPIE_YML_BOUNDED_BYTES = 64 * 1024;
 const MAX_SETTINGS_PARSE_BYTES = 2 * MIB;
 
 const MAX_DIR_TREE_CACHE = 1024;
+const MAX_TASK_LOGS_CACHE = 1024;
 const MAX_SMALL_CACHE = 64;
 
+export const ANTIGRAVITY_PRODUCT_DIRS = Object.freeze([
+  'antigravity',
+  'antigravity-ide',
+  'antigravity-cli',
+]);
+
 const DIR_TREE_CACHE = new Map();
+const TASK_LOGS_DIR_CACHE = new Map();
 const CODEX_LOCKS_CACHE = new Map();
 const ORCA_HANG_CACHE = new Map();
 const MAGPIE_PLUGINS_CACHE = new Map();
@@ -96,12 +113,15 @@ function fileSizeMb(filePath) {
   return st && st.isFile() ? round1(st.size / MIB) : 0;
 }
 
-function isDirTreeCacheValid(cached, nowMs) {
-  if (nowMs - cached.cachedAtMs > DIR_CACHE_TTL_MS) return false;
+function isDirTreeCacheValid(cached, nowMs, ttlMs = DIR_CACHE_TTL_MS) {
+  if (nowMs - cached.cachedAtMs > ttlMs) return false;
   for (let i = 0; i < cached.dirMtimes.length; i += 1) {
     const [dirPath, mtimeMs] = cached.dirMtimes[i];
     const st = statOrNull(dirPath);
     if (!st || !st.isDirectory() || st.mtimeMs !== mtimeMs) {
+      return false;
+    }
+    if (Math.abs(cached.cachedAtMs - mtimeMs) < 50) {
       return false;
     }
   }
@@ -114,7 +134,12 @@ function isDirTreeCacheValid(cached, nowMs) {
   return true;
 }
 
-function scanDirStats(rootDir, maxDepth = MAX_DIR_DEPTH, maxEntries = MAX_ENTRIES_PER_DIR) {
+function scanDirStats(
+  rootDir,
+  maxDepth = MAX_DIR_DEPTH,
+  maxEntries = MAX_ENTRIES_PER_DIR,
+  ttlMs = DIR_CACHE_TTL_MS
+) {
   const resolvedRoot = path.resolve(rootDir);
   const rootStat = statOrNull(resolvedRoot);
   if (!rootStat || !rootStat.isDirectory()) {
@@ -124,7 +149,7 @@ function scanDirStats(rootDir, maxDepth = MAX_DIR_DEPTH, maxEntries = MAX_ENTRIE
   const cacheKey = `${resolvedRoot}\0${maxDepth}\0${maxEntries}`;
   const nowMs = Date.now();
   const cached = DIR_TREE_CACHE.get(cacheKey);
-  if (cached && isDirTreeCacheValid(cached, nowMs)) {
+  if (cached && isDirTreeCacheValid(cached, nowMs, ttlMs)) {
     return cached.result;
   }
 
@@ -138,7 +163,7 @@ function scanDirStats(rootDir, maxDepth = MAX_DIR_DEPTH, maxEntries = MAX_ENTRIE
 
   while (stack.length > 0) {
     const { dir, depth, isRoot } = stack.pop();
-    if (!isRoot && dirMtimes.length < 64) {
+    if (!isRoot && dirMtimes.length < 32) {
       const dst = statOrNull(dir);
       if (!dst) continue;
       dirMtimes.push([dir, dst.mtimeMs]);
@@ -155,14 +180,12 @@ function scanDirStats(rootDir, maxDepth = MAX_DIR_DEPTH, maxEntries = MAX_ENTRIE
       if (visited > maxEntries) {
         truncated = true;
         const res = { files, sizeMb: round1(bytes / MIB), truncated };
-        if (dirMtimes.length <= 64) {
-          setBounded(
-            DIR_TREE_CACHE,
-            cacheKey,
-            { cachedAtMs: nowMs, dirMtimes, sampleFile, result: res },
-            MAX_DIR_TREE_CACHE
-          );
-        }
+        setBounded(
+          DIR_TREE_CACHE,
+          cacheKey,
+          { cachedAtMs: nowMs, dirMtimes, sampleFile, result: res },
+          MAX_DIR_TREE_CACHE
+        );
         return res;
       }
       const full = path.join(dir, entry.name);
@@ -186,14 +209,12 @@ function scanDirStats(rootDir, maxDepth = MAX_DIR_DEPTH, maxEntries = MAX_ENTRIE
   }
 
   const result = { files, sizeMb: round1(bytes / MIB), truncated };
-  if (dirMtimes.length <= 64) {
-    setBounded(
-      DIR_TREE_CACHE,
-      cacheKey,
-      { cachedAtMs: nowMs, dirMtimes, sampleFile, result },
-      MAX_DIR_TREE_CACHE
-    );
-  }
+  setBounded(
+    DIR_TREE_CACHE,
+    cacheKey,
+    { cachedAtMs: nowMs, dirMtimes, sampleFile, result },
+    MAX_DIR_TREE_CACHE
+  );
   return result;
 }
 
@@ -438,16 +459,125 @@ export function collectMagpieTelemetry(homeDir = os.homedir()) {
   };
 }
 
-export function collectBrainTelemetry(homeDir = os.homedir()) {
-  const brainDir = path.join(homeDir, '.gemini', 'antigravity', 'brain');
-  const brainStat = statOrNull(brainDir);
-  if (!brainStat || !brainStat.isDirectory()) {
+function scanTaskLogsDirCached(tasksDir, product, conversationId, nowMs) {
+  const resolved = path.resolve(tasksDir);
+  const dirStat = statOrNull(resolved);
+  if (!dirStat || !dirStat.isDirectory()) {
+    TASK_LOGS_DIR_CACHE.delete(resolved);
+    return [];
+  }
+
+  const cached = TASK_LOGS_DIR_CACHE.get(resolved);
+  if (cached && cached.dirMtimeMs === dirStat.mtimeMs) {
+    if (!cached.hasRecentFiles) {
+      if (nowMs - cached.cachedAtMs <= DIR_CACHE_TTL_MS) {
+        return cached.files;
+      }
+    } else if (nowMs - cached.lastActiveStatMs < TASK_LOGS_ACTIVE_RECHECK_MS) {
+      return cached.files;
+    } else {
+      // NTFS in-place O_TRUNC rewrites update file mtime/size without changing parent dir mtime.
+      let hasRecent = false;
+      const updated = [];
+      for (let i = 0; i < cached.files.length; i += 1) {
+        const item = cached.files[i];
+        if (nowMs - item.mtimeMs <= TASK_LOGS_RECENT_WINDOW_MS) {
+          const st = statOrNull(item.fullPath);
+          if (!st || !st.isFile()) continue;
+          const fresh = {
+            ...item,
+            bytes: st.size,
+            mtimeMs: st.mtimeMs,
+          };
+          if (nowMs - fresh.mtimeMs <= TASK_LOGS_RECENT_WINDOW_MS) hasRecent = true;
+          updated.push(fresh);
+        } else {
+          updated.push(item);
+        }
+      }
+      cached.files = updated;
+      cached.hasRecentFiles = hasRecent;
+      cached.lastActiveStatMs = nowMs;
+      return updated;
+    }
+  }
+
+  let entries;
+  try {
+    entries = fs.readdirSync(resolved, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const files = [];
+  let hasRecentFiles = false;
+  const limit = Math.min(entries.length, MAX_TASK_LOGS_PER_DIR);
+  for (let i = 0; i < limit; i += 1) {
+    const entry = entries[i];
+    if (!entry || !TASK_LOG_FILE_RE.test(entry.name)) continue;
+    if (entry.isSymbolicLink && entry.isSymbolicLink()) continue;
+    if (entry.isFile && !entry.isFile()) continue;
+    const fullPath = path.join(resolved, entry.name);
+    const st = statOrNull(fullPath);
+    if (!st || !st.isFile()) continue;
+    if (nowMs - st.mtimeMs <= TASK_LOGS_RECENT_WINDOW_MS) {
+      hasRecentFiles = true;
+    }
+    files.push({
+      product,
+      conversationId,
+      file: entry.name,
+      fullPath,
+      bytes: st.size,
+      mtimeMs: st.mtimeMs,
+    });
+  }
+
+  setBounded(
+    TASK_LOGS_DIR_CACHE,
+    resolved,
+    {
+      dirMtimeMs: dirStat.mtimeMs,
+      cachedAtMs: nowMs,
+      lastActiveStatMs: nowMs,
+      hasRecentFiles,
+      files,
+    },
+    MAX_TASK_LOGS_CACHE
+  );
+  return files;
+}
+
+export function collectBrainTelemetry(homeDir = os.homedir(), { nowMs = Date.now() } = {}) {
+  const primaryBrainDir = path.join(homeDir, '.gemini', 'antigravity', 'brain');
+  const primaryStat = statOrNull(primaryBrainDir);
+  const existingProductBrains = [];
+  for (let p = 0; p < ANTIGRAVITY_PRODUCT_DIRS.length; p += 1) {
+    const product = ANTIGRAVITY_PRODUCT_DIRS[p];
+    const bDir = path.join(homeDir, '.gemini', product, 'brain');
+    const bStat = product === 'antigravity' ? primaryStat : statOrNull(bDir);
+    if (bStat && bStat.isDirectory()) {
+      existingProductBrains.push({ product, brainDir: bDir });
+    }
+  }
+
+  if (existingProductBrains.length === 0) {
     return {
       installed: false,
       conversationCount: 0,
       largestConversation: null,
       largestTranscript: null,
       recentTranscripts: [],
+      taskLogs: {
+        totalFiles: 0,
+        totalMb: 0,
+        oversizedCount: 0,
+        activeOversizedCount: 0,
+        staleOversizedCount: 0,
+        reclaimableStaleMb: 0,
+        largest: null,
+        topFiles: [],
+      },
     };
   }
 
@@ -455,44 +585,95 @@ export function collectBrainTelemetry(homeDir = os.homedir()) {
   let largestConversation = null;
   let largestTranscript = null;
   const transcripts = [];
+  const allTaskLogs = [];
+  const primaryConvs = [];
+  const activeCutoffMs = nowMs - TASK_LOGS_ACTIVE_WINDOW_SEC * 1000;
+  const staleCutoffMs = nowMs - TASK_LOGS_STALE_AGE_MS;
 
-  try {
-    const entries = fs.readdirSync(brainDir, { withFileTypes: true });
+  for (let p = 0; p < existingProductBrains.length; p += 1) {
+    const { product, brainDir } = existingProductBrains[p];
+    const isPrimary = product === 'antigravity';
+    let entries;
+    try {
+      entries = fs.readdirSync(brainDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
     for (let i = 0; i < entries.length; i += 1) {
       const d = entries[i];
       if (!d.isDirectory()) continue;
-      conversationCount += 1;
-
       const convDir = path.join(brainDir, d.name);
-      const stats = scanDirStats(convDir, MAX_DIR_DEPTH, MAX_ENTRIES_PER_DIR);
-      if (!largestConversation || stats.sizeMb > largestConversation.sizeMb) {
-        largestConversation = { id: d.name, files: stats.files, sizeMb: stats.sizeMb };
+
+      const tasksDir = path.join(convDir, '.system_generated', 'tasks');
+      const taskItems = scanTaskLogsDirCached(tasksDir, product, d.name, nowMs);
+      let convTaskBytes = 0;
+      let convLatestTaskMtime = 0;
+      for (let t = 0; t < taskItems.length; t += 1) {
+        const ti = taskItems[t];
+        allTaskLogs.push(ti);
+        convTaskBytes += ti.bytes;
+        if (ti.mtimeMs > convLatestTaskMtime) convLatestTaskMtime = ti.mtimeMs;
       }
 
-      const transcriptPath = path.join(convDir, '.system_generated', 'logs', 'transcript.jsonl');
-      const st = statOrNull(transcriptPath);
-      if (st && st.isFile()) {
-        const item = {
-          id: d.name,
-          bytes: st.size,
-          sizeMb: round1(st.size / MIB),
-          mtimeMs: st.mtimeMs,
-          mtimeIso: new Date(st.mtimeMs).toISOString(),
-        };
-        transcripts.push(item);
-        if (!largestTranscript || item.bytes > largestTranscript.bytes) {
-          largestTranscript = { id: item.id, sizeMb: item.sizeMb, bytes: item.bytes };
+      if (isPrimary) {
+        conversationCount += 1;
+        const transcriptPath = path.join(convDir, '.system_generated', 'logs', 'transcript.jsonl');
+        const st = statOrNull(transcriptPath);
+        let transcriptBytes = 0;
+        let latestMtimeMs = convLatestTaskMtime;
+        if (st && st.isFile()) {
+          transcriptBytes = st.size;
+          if (st.mtimeMs > latestMtimeMs) latestMtimeMs = st.mtimeMs;
+          const item = {
+            id: d.name,
+            bytes: st.size,
+            sizeMb: round1(st.size / MIB),
+            mtimeMs: st.mtimeMs,
+            mtimeIso: new Date(st.mtimeMs).toISOString(),
+          };
+          transcripts.push(item);
+          if (!largestTranscript || item.bytes > largestTranscript.bytes) {
+            largestTranscript = { id: item.id, sizeMb: item.sizeMb, bytes: item.bytes };
+          }
+        } else if (latestMtimeMs === 0) {
+          const cst = statOrNull(convDir);
+          if (cst) latestMtimeMs = cst.mtimeMs;
         }
+        primaryConvs.push({
+          id: d.name,
+          convDir,
+          transcriptBytes,
+          latestMtimeMs,
+          taskBytes: convTaskBytes,
+          taskCount: taskItems.length,
+        });
       }
     }
-  } catch {
-    return {
-      installed: true,
-      conversationCount: 0,
-      largestConversation: null,
-      largestTranscript: null,
-      recentTranscripts: [],
+  }
+
+  let deepScanTargets = primaryConvs;
+  if (primaryConvs.length > BRAIN_FULL_SCAN_CONV_LIMIT) {
+    const selectedIds = new Set();
+    const pickTop = (comparator, count) => {
+      const sorted = primaryConvs.slice().sort(comparator);
+      for (let i = 0; i < sorted.length && i < count; i += 1) {
+        selectedIds.add(sorted[i].id);
+      }
     };
+    pickTop((a, b) => b.transcriptBytes - a.transcriptBytes, 12);
+    pickTop((a, b) => b.latestMtimeMs - a.latestMtimeMs, 12);
+    pickTop((a, b) => b.taskBytes - a.taskBytes, 8);
+    pickTop((a, b) => b.taskCount - a.taskCount, 4);
+    deepScanTargets = primaryConvs.filter((c) => selectedIds.has(c.id));
+  }
+
+  for (let i = 0; i < deepScanTargets.length; i += 1) {
+    const conv = deepScanTargets[i];
+    const stats = scanDirStats(conv.convDir, MAX_DIR_DEPTH, MAX_ENTRIES_PER_DIR);
+    if (!largestConversation || stats.sizeMb > largestConversation.sizeMb) {
+      largestConversation = { id: conv.id, files: stats.files, sizeMb: stats.sizeMb };
+    }
   }
 
   transcripts.sort((a, b) => b.mtimeMs - a.mtimeMs);
@@ -503,12 +684,59 @@ export function collectBrainTelemetry(homeDir = os.homedir()) {
     mtimeIso,
   }));
 
+  let totalTaskBytes = 0;
+  let oversizedCount = 0;
+  let activeOversizedCount = 0;
+  let staleOversizedCount = 0;
+  let reclaimableStaleBytes = 0;
+  for (let i = 0; i < allTaskLogs.length; i += 1) {
+    const item = allTaskLogs[i];
+    totalTaskBytes += item.bytes;
+    if (item.bytes >= TASK_LOGS_WARN_BYTES) {
+      oversizedCount += 1;
+      if (item.mtimeMs >= activeCutoffMs) {
+        activeOversizedCount += 1;
+      } else if (item.mtimeMs <= staleCutoffMs) {
+        staleOversizedCount += 1;
+        reclaimableStaleBytes += item.bytes;
+      }
+    }
+  }
+
+  allTaskLogs.sort((a, b) => b.bytes - a.bytes || b.mtimeMs - a.mtimeMs);
+  const formatTaskLogEntry = (item) => {
+    const ageSec = Math.max(0, Math.round((nowMs - item.mtimeMs) / 1000));
+    return {
+      product: item.product,
+      conversationId: item.conversationId,
+      file: item.file,
+      path: sanitizePath(item.fullPath, homeDir),
+      bytes: item.bytes,
+      sizeMb: round1(item.bytes / MIB),
+      mtimeIso: new Date(item.mtimeMs).toISOString(),
+      ageSec,
+      isActive: item.mtimeMs >= activeCutoffMs,
+    };
+  };
+  const topFiles = allTaskLogs.slice(0, 5).map(formatTaskLogEntry);
+  const largest = topFiles.length > 0 ? topFiles[0] : null;
+
   return {
     installed: true,
     conversationCount,
     largestConversation,
     largestTranscript,
     recentTranscripts,
+    taskLogs: {
+      totalFiles: allTaskLogs.length,
+      totalMb: round1(totalTaskBytes / MIB),
+      oversizedCount,
+      activeOversizedCount,
+      staleOversizedCount,
+      reclaimableStaleMb: round1(reclaimableStaleBytes / MIB),
+      largest,
+      topFiles,
+    },
   };
 }
 
@@ -653,7 +881,7 @@ export function collectAntigravityCacheTelemetry(
     const dirPath = path.join(baseDir, name);
     const stDir = statOrNull(dirPath);
     if (!stDir || !stDir.isDirectory()) continue;
-    const st = scanDirStats(dirPath, 4, 10_000);
+    const st = scanDirStats(dirPath, 4, 10_000, CACHE_DIR_TTL_MS);
     breakdown[name] = { files: st.files, sizeMb: st.sizeMb, truncated: st.truncated };
     totalMb = round1(totalMb + st.sizeMb);
     totalFiles += st.files;
@@ -675,7 +903,7 @@ export function collectAntigravityCacheTelemetry(
           const partCacheDir = path.join(partitionsDir, part.name, ANTIGRAVITY_CACHE_SUBDIRS[j]);
           const partStat = statOrNull(partCacheDir);
           if (!partStat || !partStat.isDirectory()) continue;
-          const st = scanDirStats(partCacheDir, 4, 10_000);
+          const st = scanDirStats(partCacheDir, 4, 10_000, CACHE_DIR_TTL_MS);
           partitionCacheMb = round1(partitionCacheMb + st.sizeMb);
           partitionCacheFiles += st.files;
         }

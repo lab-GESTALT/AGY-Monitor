@@ -2105,6 +2105,36 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
   'hostPerf.f.runaway-background-cpu-burn.action': '先复制只读排查命令确认该外部后台进程是否陷入死循环或卡在轮询，确认无关键任务后再手动重启或限流（绝不自动强杀外部应用）。',
   'hostPerf.f.magpie-background-io-burn.guiTitle': 'Magpie GUI 窗口高 CPU 占用 (PID {pid}：单核 {oneCorePct}%，实时读 {readMbPerSec} MB/s，累计 {readMb} MB)',
   'hostPerf.f.magpie-background-io-burn.guiAction': '关闭或重启当前 Magpie GUI 窗口以释放前台渲染与轮询 CPU 占用；日常无需打开界面时可仅保留托盘进程，下方可复制只读排查命令。',
+  'hostPerf.ssdWriteLine': 'LS 写入 {lsRate} MB/s (累计 {lsTotal})',
+  'hostPerf.ssdWriteLineWithDisk': 'LS 写入 {lsRate} MB/s ({lsTotal}) · 磁盘写 {diskRate} MB/s',
+  'hostPerf.taskLogsLine': '超大 task 日志：{count} 个（最大 {maxMb} MB，可清过期 {staleMb} MB）',
+  'hostPerf.spendSortAria': '选择进程开支排序维度',
+  'hostPerf.spendSortCpu': 'CPU',
+  'hostPerf.spendSortRam': '内存',
+  'hostPerf.spendSortWrite': '磁盘写',
+  'hostPerf.spendColWrite': '写入增量/速率',
+  'hostPerf.spendLiveWriteTag': '实时',
+  'hostPerf.btnAuditTaskLogs': '预览过期 task 日志',
+  'hostPerf.btnCleanTaskLogs': '清理过期 task 日志 ({count})',
+  'hostPerf.btnCleanTaskLogsConfirm': '再次点击确认清理 ({count} 个，约 {mb} MB)',
+  'hostPerf.busyAuditTaskLogs': '预览过期 task 日志',
+  'hostPerf.busyCleanTaskLogs': '清理过期超大 task 日志',
+  'hostPerf.actAuditTaskLogsDone': '预览发现 {count} 个可安全清理的过期超大 task 日志，预计释放约 {mb} MB（跳过活跃 {skipped} 个）',
+  'hostPerf.actAuditTaskLogsEmpty': '当前没有超过 24 小时且 >= 2 MB 的过期 task 日志需要清理',
+  'hostPerf.actCleanTaskLogsDone': '已安全清理 {deleted} 个过期 task 日志，释放约 {mb} MB',
+  'hostPerf.defSsdGuard': 'rg 自动限列宽 <= {cols}，拦截无界递归/流式刷盘，task 日志 >= {warnMb} MB 告警',
+  'hostPerf.info.ssdWriteBurn.title': 'SSD 写放大监控 · LogProgress 重写与 IPC 消误报',
+  'hostPerf.info.ssdWriteBurn.how': '并行采集 language_server* 实时写入速率、Windows PhysicalDisk(_Total) 真实物理磁盘写速率/IOPS，以及多端 brain/.system_generated/tasks/task-*.log 文件体积。',
+  'hostPerf.info.ssdWriteBurn.why': 'Antigravity 后台任务日志（task-*.log）在新输出到达时会每秒按 O_TRUNC 全量重写整份文件，形成 O(T^2) 写放大；conversations/*.db 的 32 KB WAL 页也会放大高频写入。同时 Chromium Renderer 的 WriteTransferCount 包含大量 Mojo 命名管道 IPC，不等于真实 SSD 写入，需与物理磁盘指标对照区分。',
+  'hostPerf.info.ssdWriteBurn.safety': '本面板默认零写入预览；清理过期 task-*.log 需二次确认且强制满足白名单路径、>= 2 MB、距今 >= 24 小时且非运行中会话，绝不触碰任何 conversations/*.db、transcript 或活跃任务。',
+  'hostPerf.f.antigravity-task-log-write-amplification.title': '检测到超大 Antigravity task 日志（{oversizedCount} 个 >= 2 MB，活跃 {activeOversizedCount} 个；最大 {largestFile} 达 {largestMb} MB，总计 {totalMb} MB）',
+  'hostPerf.f.antigravity-task-log-write-amplification.action': '大体积 task-*.log 在持续输出时会每秒全量重写放大 SSD 写入。先终止仍在刷屏的后台任务并给 rg/守护进程限流或重定向；已结束超 24 小时的历史大日志可先预览再二次确认清理。',
+  'hostPerf.f.language-server-ssd-write-burn.title': 'Antigravity language_server 高频写盘（{processName} PID {pid}：实时 {writeMbPerSec} MB/s，{writeOpsPerSec} ops/s，累计 {writeMb} MB；物理盘写 {physicalWriteMbPerSec} MB/s）',
+  'hostPerf.f.language-server-ssd-write-burn.action': '高写入通常来自持续流式输出的后台 task-*.log 重写或 32 KB SQLite WAL 频繁落盘；先检查并终止刷屏后台任务，必要时交接开新会话降低单库写入放大。',
+  'hostPerf.f.language-server-ssd-write-burn.ipcTitle': 'language_server 进程 I/O 计数偏高但物理盘写较低（{processName} PID {pid}：进程 {writeMbPerSec} MB/s，物理盘 {physicalWriteMbPerSec} MB/s）',
+  'hostPerf.f.language-server-ssd-write-burn.ipcAction': '大部分传输可能来自本地命名管道 IPC 而非真实落盘；可复制只读排查命令确认是否存在持续输出的大体积 task-*.log。',
+  'hostPerf.f.host-ssd-write-storm.title': '宿主机物理磁盘写入激增（物理盘 {physicalWriteMbPerSec} MB/s，{physicalWriteIops} IOPS；首要写入进程 {topProcessName} PID {topPid} 达 {topWriteMbPerSec} MB/s）',
+  'hostPerf.f.host-ssd-write-storm.action': '先复制只读排查命令确认该写入是否来自合法构建/下载，或存在异常刷日志/构建循环，避免持续消耗 SSD 写入寿命。',
 });
 return { I18N_MESSAGES_ZH_CN };
 })();
@@ -2894,6 +2924,36 @@ const I18N_MESSAGES_EN_US = Object.freeze({
   'hostPerf.f.runaway-background-cpu-burn.action': 'Copy the read-only inspect command to check whether this external process is stuck in a loop before manually restarting it (external user apps are never auto-killed).',
   'hostPerf.f.magpie-background-io-burn.guiTitle': 'Magpie GUI window high CPU load (PID {pid}: {oneCorePct}% core, {readMbPerSec} MB/s live, {readMb} MB read)',
   'hostPerf.f.magpie-background-io-burn.guiAction': 'Close or restart the Magpie GUI window to stop foreground polling/rendering CPU burn; keep only the tray process when idle or copy the read-only inspect command below.',
+  'hostPerf.ssdWriteLine': 'LS Write {lsRate} MB/s ({lsTotal} total)',
+  'hostPerf.ssdWriteLineWithDisk': 'LS Write {lsRate} MB/s ({lsTotal}) · Disk {diskRate} MB/s',
+  'hostPerf.taskLogsLine': 'Oversized task logs: {count} (max {maxMb} MB, stale reclaimable {staleMb} MB)',
+  'hostPerf.spendSortAria': 'Select process spend sort metric',
+  'hostPerf.spendSortCpu': 'CPU',
+  'hostPerf.spendSortRam': 'RAM',
+  'hostPerf.spendSortWrite': 'Disk Write',
+  'hostPerf.spendColWrite': 'Write Delta/Rate',
+  'hostPerf.spendLiveWriteTag': 'live',
+  'hostPerf.btnAuditTaskLogs': 'Preview Stale Task Logs',
+  'hostPerf.btnCleanTaskLogs': 'Clean Stale Task Logs ({count})',
+  'hostPerf.btnCleanTaskLogsConfirm': 'Click again to clean ({count} files, ~{mb} MB)',
+  'hostPerf.busyAuditTaskLogs': 'Previewing Stale Task Logs',
+  'hostPerf.busyCleanTaskLogs': 'Cleaning Stale Oversized Task Logs',
+  'hostPerf.actAuditTaskLogsDone': 'Found {count} stale oversized task logs ready to clean (~{mb} MB; skipped {skipped} active)',
+  'hostPerf.actAuditTaskLogsEmpty': 'No stale (>= 24h, >= 2 MB) task logs need cleanup',
+  'hostPerf.actCleanTaskLogsDone': 'Safely cleaned {deleted} stale task logs, freed ~{mb} MB',
+  'hostPerf.defSsdGuard': 'Auto-cap rg <= {cols} cols, gate unbounded grep/tail/daemons, warn task logs >= {warnMb} MB',
+  'hostPerf.info.ssdWriteBurn.title': 'SSD Write-Amp Telemetry · LogProgress Rewrites & IPC Disambiguation',
+  'hostPerf.info.ssdWriteBurn.how': 'Tracks language_server* live write rate, Windows PhysicalDisk(_Total) physical write MB/s and IOPS, and multi-product brain/.system_generated/tasks/task-*.log file sizes.',
+  'hostPerf.info.ssdWriteBurn.why': 'Antigravity LogProgress rewrites the entire task-*.log via O_TRUNC every 1s on new output (O(T^2) write amplification), and 32 KB SQLite WAL pages amplify active writes. Meanwhile Chromium Renderer WriteTransferCount includes Mojo named-pipe IPC rather than real NVMe writes, so physical disk counters disambiguate real SSD wear.',
+  'hostPerf.info.ssdWriteBurn.safety': 'Previews are read-only. Cleaning stale task-*.log requires two-click confirmation and enforces strict allowlist, >= 2 MB, >= 24h age, and non-active session exclusion — never touching conversations/*.db, transcripts, or running tasks.',
+  'hostPerf.f.antigravity-task-log-write-amplification.title': 'Oversized Antigravity task logs detected ({oversizedCount} >= 2 MB, {activeOversizedCount} active; largest {largestFile} is {largestMb} MB, total {totalMb} MB)',
+  'hostPerf.f.antigravity-task-log-write-amplification.action': 'Large task-*.log files trigger 1 Hz full-file rewrites on new output. Stop noisy background tasks and bound rg/daemon stdout; preview and confirm cleanup for stale (> 24h) oversized logs below.',
+  'hostPerf.f.language-server-ssd-write-burn.title': 'Antigravity language_server heavy disk writes ({processName} PID {pid}: {writeMbPerSec} MB/s live, {writeOpsPerSec} ops/s, {writeMb} MB total; physical disk {physicalWriteMbPerSec} MB/s)',
+  'hostPerf.f.language-server-ssd-write-burn.action': 'Heavy writes typically come from streaming task-*.log rewrites or 32 KB SQLite WAL flushes; stop noisy background tasks and hand off to a fresh session if needed.',
+  'hostPerf.f.language-server-ssd-write-burn.ipcTitle': 'High language_server process write counter with low physical disk writes ({processName} PID {pid}: {writeMbPerSec} MB/s proc vs {physicalWriteMbPerSec} MB/s physical)',
+  'hostPerf.f.language-server-ssd-write-burn.ipcAction': 'Most transfer is likely local named-pipe IPC rather than physical SSD writes; copy the inspect command to check for streaming task-*.log files.',
+  'hostPerf.f.host-ssd-write-storm.title': 'Host physical SSD write storm ({physicalWriteMbPerSec} MB/s, {physicalWriteIops} IOPS; top writer {topProcessName} PID {topPid} at {topWriteMbPerSec} MB/s)',
+  'hostPerf.f.host-ssd-write-storm.action': 'Copy the read-only inspect command to verify whether this write rate is an expected build/download or a runaway log loop burning SSD endurance.',
 });
 return { I18N_MESSAGES_EN_US };
 })();
@@ -25171,11 +25231,13 @@ const PREVENTION_PRESETS = Object.freeze({
 });
 
 const FINDING_ACTION_TIER = Object.freeze({
+  'antigravity-task-log-write-amplification': 0,
   'killed-orphan-subagents-bloat': 0,
   'orca-unreleased-workers': 0,
   'headless-chromium-leak': 0,
   'missing-workspace-watcher-excludes': 0,
   'magpie-background-io-burn': 0,
+  'language-server-ssd-write-burn': 1,
   'antigravity-brain-conversation-bloat': 1,
   'external-memory-pressure-spike': 1,
   'low-free-ram': 1,
@@ -25184,6 +25246,7 @@ const FINDING_ACTION_TIER = Object.freeze({
   'antigravity-gpu-vram-bloat': 1,
   'antigravity-sidecar-io-storm': 1,
   'memory-compression-swap-thrash': 1,
+  'host-ssd-write-storm': 2,
   'codex-storage-wal-contention': 2,
   'orca-main-thread-stall': 2,
   'parent-workspace-watcher-churn': 2,
@@ -25297,6 +25360,14 @@ function getPresetOptions() {
   ];
 }
 
+function getSpendSortOptions() {
+  return [
+    { value: 'cpu', label: t('hostPerf.spendSortCpu') },
+    { value: 'ram', label: t('hostPerf.spendSortRam') },
+    { value: 'write', label: t('hostPerf.spendSortWrite') },
+  ];
+}
+
 function detectMatchingPreset(cfg) {
   if (!cfg || typeof cfg !== 'object') return 'standard';
   for (const [key, preset] of Object.entries(PREVENTION_PRESETS)) {
@@ -25369,20 +25440,44 @@ function localizeFinding(f) {
     orphanParentCount: ev.orphanParentCount ?? 0,
     swarmEventFiles: ev.swarmEventFiles ?? 0,
     unreleasedCount: ev.unreleasedCount ?? 0,
+    oversizedCount: ev.oversizedCount ?? 0,
+    activeOversizedCount: ev.activeOversizedCount ?? 0,
+    staleOversizedCount: ev.staleOversizedCount ?? 0,
+    reclaimableStaleMb: ev.reclaimableStaleMb ?? 0,
+    totalMb: ev.totalMb ?? 0,
+    totalFiles: ev.totalFiles ?? 0,
+    largestFile: ev.largestFile ?? 'task-*.log',
+    largestMb: ev.largestMb ?? 0,
+    writeMbPerSec: ev.writeMbPerSec ?? ev.topWriteMbPerSec ?? 0,
+    writeMb: ev.writeMb ?? 0,
+    writeOpsPerSec: ev.writeOpsPerSec ?? 0,
+    physicalWriteMbPerSec: ev.physicalWriteMbPerSec ?? '--',
+    physicalWriteIops: ev.physicalWriteIops ?? '--',
+    topProcessName: ev.topProcessName ?? ev.processName ?? 'process',
+    topPid: ev.topPid ?? ev.pid ?? 0,
+    topWriteMbPerSec: ev.topWriteMbPerSec ?? 0,
   };
   const isMagpieGuiCpu = id === 'magpie-background-io-burn' && ev.mode === 'gui-cpu';
+  const isLsIpcLikely = id === 'language-server-ssd-write-burn' && ev.ipcLikely === true;
   const baseTitleKey = `hostPerf.f.${id}.title`;
   const baseActionKey = `hostPerf.f.${id}.action`;
+  const primaryTitleKey = isMagpieGuiCpu
+    ? 'hostPerf.f.magpie-background-io-burn.guiTitle'
+    : isLsIpcLikely
+      ? 'hostPerf.f.language-server-ssd-write-burn.ipcTitle'
+      : baseTitleKey;
+  const primaryActionKey = isMagpieGuiCpu
+    ? 'hostPerf.f.magpie-background-io-burn.guiAction'
+    : isLsIpcLikely
+      ? 'hostPerf.f.language-server-ssd-write-burn.ipcAction'
+      : baseActionKey;
+  const fallbackTitleKey = isMagpieGuiCpu || isLsIpcLikely ? baseTitleKey : '';
+  const fallbackActionKey = isMagpieGuiCpu || isLsIpcLikely ? baseActionKey : '';
   return {
-    title: resolveLocalizedKey(
-      isMagpieGuiCpu ? 'hostPerf.f.magpie-background-io-burn.guiTitle' : baseTitleKey,
-      isMagpieGuiCpu ? baseTitleKey : '',
-      vars,
-      f.summary || f.title || id
-    ),
+    title: resolveLocalizedKey(primaryTitleKey, fallbackTitleKey, vars, f.summary || f.title || id),
     action: resolveLocalizedKey(
-      isMagpieGuiCpu ? 'hostPerf.f.magpie-background-io-burn.guiAction' : baseActionKey,
-      isMagpieGuiCpu ? baseActionKey : '',
+      primaryActionKey,
+      fallbackActionKey,
       vars,
       f.action || f.recommendation || ''
     ),
@@ -25408,6 +25503,7 @@ const HostPerfView = defineComponent({
     let activeSubTab = 'health';
     let activeMaintTab = 'workers';
     let activePreset = 'standard';
+    let spendSortMode = 'cpu';
     let autoRefreshEnabled = loadAutoRefreshPreference();
     let recordEnabled = true;
     let workspaceRepo = '';
@@ -25884,10 +25980,19 @@ const HostPerfView = defineComponent({
     const gpuVramLineEl = h('span', { className: 'host-perf-foot-chip text-mono', text: '--' });
     const diskCacheLineEl = h('span', { className: 'host-perf-foot-chip text-mono', text: '--' });
     const swapCompLineEl = h('span', { className: 'host-perf-foot-chip text-mono', hidden: true });
+    const ssdWriteInfoBadge = createInfoBadge('ssdWriteBurn');
+    const ssdWriteLineEl = h('span', { className: 'host-perf-foot-chip text-mono', hidden: true });
+    const ssdWriteGroupEl = h('span', { className: 'host-perf-ssd-chip-group', hidden: true }, [
+      ssdWriteLineEl,
+      ssdWriteInfoBadge.el,
+    ]);
+    const taskLogsLineEl = h('span', { className: 'host-perf-foot-chip text-mono', hidden: true });
     const memFooterEl = h('div', { className: 'host-perf-mem-footer' }, [
       gpuVramLineEl,
       diskCacheLineEl,
       swapCompLineEl,
+      ssdWriteGroupEl,
+      taskLogsLineEl,
     ]);
     const topRamLineEl = h('div', { className: 'host-perf-top-ram-line text-mono', hidden: true });
 
@@ -26158,6 +26263,17 @@ const HostPerfView = defineComponent({
     const curvesListEl = h('div', { className: 'host-perf-stack' });
     const spendTableTitleEl = h('span', { className: 'host-perf-sub-heading', text: t('hostPerf.spendTableTitle') });
     const spendSpanEl = h('span', { className: 'panel-meta text-mono', text: '--' });
+    const spendSortControl = SegmentedControl({
+      modelValue: spendSortMode,
+      options: getSpendSortOptions(),
+      ariaLabel: t('hostPerf.spendSortAria'),
+      onUpdateModelValue: (nextMode) => {
+        markUserInteraction();
+        spendSortMode = nextMode;
+        patchText(thIo, nextMode === 'write' ? t('hostPerf.spendColWrite') : t('hostPerf.spendColIo'));
+        renderSpendTab(latestState);
+      },
+    });
 
     const thProc = h('th', { scope: 'col', text: t('hostPerf.spendColProc') });
     const thCpu = h('th', { scope: 'col', className: 'num', text: t('hostPerf.spendColCpu') });
@@ -26180,7 +26296,10 @@ const HostPerfView = defineComponent({
       hooksSummaryEl,
       h('div', { className: 'host-perf-sub-header' }, [curvesTitleEl]),
       curvesListEl,
-      h('div', { className: 'host-perf-sub-header' }, [spendTableTitleEl, spendSpanEl]),
+      h('div', { className: 'host-perf-sub-header' }, [
+        spendTableTitleEl,
+        h('div', { className: 'host-perf-spend-controls' }, [spendSortControl.el, spendSpanEl]),
+      ]),
       spendTableWrap,
     ]);
 
@@ -26400,6 +26519,9 @@ const HostPerfView = defineComponent({
         c.conversationDbWarnMb ?? 50,
         c.criticalLowRamGb ?? 3.5,
         c.checkCrossHostLocks !== false ? 1 : 0,
+        c.guardSsdWriteAmp !== false ? 1 : 0,
+        c.rgMaxColumns ?? 500,
+        c.taskLogWarnMb ?? 2,
       ].join('|');
       if (sig === lastDefensesSig) return;
       lastDefensesSig = sig;
@@ -26415,6 +26537,14 @@ const HostPerfView = defineComponent({
         }),
         t('hostPerf.defRamGate', { ram: c.criticalLowRamGb ?? 3.5, lockState }),
       ];
+      if (c.guardSsdWriteAmp !== false) {
+        items.push(
+          t('hostPerf.defSsdGuard', {
+            cols: c.rgMaxColumns ?? 500,
+            warnMb: c.taskLogWarnMb ?? 2,
+          })
+        );
+      }
       for (const text of items) {
         activeDefensesListEl.appendChild(
           h('div', { className: 'host-perf-defense-item' }, [
@@ -26619,6 +26749,73 @@ const HostPerfView = defineComponent({
         patchAttr(swapCompLineEl, 'hidden', false);
       } else {
         patchAttr(swapCompLineEl, 'hidden', true);
+      }
+
+      const lsProcs = [
+        ...(Array.isArray(snap?.watched) ? snap.watched : []),
+        ...(Array.isArray(snap?.topWrite) ? snap.topWrite : []),
+      ].filter((p) => {
+        const lower = String(p?.name || '').toLowerCase();
+        return lower === 'language_server' || lower.startsWith('language_server_');
+      });
+      const lsSeenPids = new Set();
+      let lsWriteRate = 0;
+      let lsWriteTotalMb = 0;
+      for (const lp of lsProcs) {
+        const lpid = Number(lp?.pid || 0);
+        if (lpid > 0 && lsSeenPids.has(lpid)) continue;
+        if (lpid > 0) lsSeenPids.add(lpid);
+        lsWriteRate += Math.max(0, Number(lp?.writeMbPerSec) || 0);
+        lsWriteTotalMb += Math.max(0, Number(lp?.writeMb) || 0);
+      }
+      const diskWriteRate =
+        snap?.disk && Number.isFinite(Number(snap.disk.physicalWriteMbPerSec))
+          ? Number(snap.disk.physicalWriteMbPerSec)
+          : null;
+      if (lsSeenPids.size > 0 || diskWriteRate !== null) {
+        const lsTotalLabel = fmtMbShort(lsWriteTotalMb);
+        const ssdText =
+          diskWriteRate !== null
+            ? t('hostPerf.ssdWriteLineWithDisk', {
+                lsRate: lsWriteRate.toFixed(1),
+                lsTotal: lsTotalLabel,
+                diskRate: diskWriteRate.toFixed(1),
+              })
+            : t('hostPerf.ssdWriteLine', {
+                lsRate: lsWriteRate.toFixed(1),
+                lsTotal: lsTotalLabel,
+              });
+        const ssdDanger =
+          lsWriteRate >= 20 || (diskWriteRate !== null && diskWriteRate >= 80);
+        const ssdWarn =
+          !ssdDanger && (lsWriteRate >= 5 || (diskWriteRate !== null && diskWriteRate >= 25));
+        patchText(ssdWriteLineEl, ssdText);
+        patchClasses(ssdWriteLineEl, { 'is-danger': ssdDanger, 'is-warn': ssdWarn });
+        patchAttr(ssdWriteLineEl, 'hidden', false);
+        patchAttr(ssdWriteGroupEl, 'hidden', false);
+      } else {
+        patchAttr(ssdWriteLineEl, 'hidden', true);
+        patchAttr(ssdWriteGroupEl, 'hidden', true);
+      }
+
+      const taskLogs = snap?.filesystem?.brain?.taskLogs || null;
+      if (
+        taskLogs &&
+        (Number(taskLogs.oversizedCount || 0) > 0 || Number(taskLogs.totalMb || 0) >= 50)
+      ) {
+        const tlDanger = Number(taskLogs.activeOversizedCount || 0) > 0;
+        patchText(
+          taskLogsLineEl,
+          t('hostPerf.taskLogsLine', {
+            count: Number(taskLogs.oversizedCount || 0),
+            maxMb: Number(taskLogs.largest?.sizeMb || 0).toFixed(1),
+            staleMb: Number(taskLogs.reclaimableStaleMb || 0).toFixed(1),
+          })
+        );
+        patchClasses(taskLogsLineEl, { 'is-danger': tlDanger, 'is-warn': !tlDanger });
+        patchAttr(taskLogsLineEl, 'hidden', false);
+      } else {
+        patchAttr(taskLogsLineEl, 'hidden', true);
       }
 
       const topRamRows = (Array.isArray(snap?.topRam) ? snap.topRam : [])
@@ -27109,6 +27306,81 @@ const HostPerfView = defineComponent({
             copyTextToClipboard(formatInspectProcCmd(ev.pid));
           })
         );
+      } else if (id === 'antigravity-task-log-write-amplification') {
+        buttons.push(
+          mkBtn(
+            t('hostPerf.btnAuditTaskLogs'),
+            true,
+            () => {
+              void runAuditTaskLogs();
+            },
+            busy
+          )
+        );
+        const staleCount = Number(ev.staleOversizedCount || 0);
+        const staleMb = Number(ev.reclaimableStaleMb || 0).toFixed(1);
+        if (staleCount > 0) {
+          let cleanArmed = false;
+          let cleanTimer = null;
+          const cleanBtn = mkBtn(
+            t('hostPerf.btnCleanTaskLogs', { count: staleCount }),
+            false,
+            () => {
+              if (!cleanArmed) {
+                cleanArmed = true;
+                patchText(
+                  cleanBtn,
+                  t('hostPerf.btnCleanTaskLogsConfirm', { count: staleCount, mb: staleMb })
+                );
+                patchClasses(cleanBtn, { 'is-armed': true });
+                cleanTimer = setTimeout(() => {
+                  inlineArmTimers.delete(cleanTimer);
+                  cleanTimer = null;
+                  cleanArmed = false;
+                  patchText(cleanBtn, t('hostPerf.btnCleanTaskLogs', { count: staleCount }));
+                  patchClasses(cleanBtn, { 'is-armed': false });
+                }, 4000);
+                inlineArmTimers.add(cleanTimer);
+                return;
+              }
+              if (cleanTimer) {
+                clearTimeout(cleanTimer);
+                inlineArmTimers.delete(cleanTimer);
+                cleanTimer = null;
+              }
+              cleanArmed = false;
+              patchText(cleanBtn, t('hostPerf.btnCleanTaskLogs', { count: staleCount }));
+              patchClasses(cleanBtn, { 'is-armed': false });
+              void runCleanStaleTaskLogs();
+            },
+            busy
+          );
+          buttons.push(cleanBtn);
+        }
+      } else if (id === 'language-server-ssd-write-burn') {
+        buttons.push(
+          mkBtn(t('hostPerf.btnCopyInspectProc'), true, () => {
+            copyTextToClipboard(formatInspectProcCmd(ev.pid));
+          })
+        );
+        if (!ev.ipcLikely) {
+          buttons.push(
+            mkBtn(
+              t('hostPerf.btnHandoffSession'),
+              false,
+              () => {
+                void runHandoffNewSession();
+              },
+              busy
+            )
+          );
+        }
+      } else if (id === 'host-ssd-write-storm') {
+        buttons.push(
+          mkBtn(t('hostPerf.btnCopyInspectProc'), false, () => {
+            copyTextToClipboard(formatInspectProcCmd(ev.topPid || ev.pid));
+          })
+        );
       }
 
       if (buttons.length === 0) return null;
@@ -27485,14 +27757,52 @@ const HostPerfView = defineComponent({
       const curves = state?.report?.hookOverhead?.sessionCurves?.conversations || [];
       const spanSec = state?.report?.window?.spanSec;
       const topSpenders = state?.report?.topSpenders || {};
-      const procs =
-        Array.isArray(topSpenders.byCpuDelta) && topSpenders.byCpuDelta.length > 0
-          ? topSpenders.byCpuDelta
-          : Array.isArray(topSpenders.byRamDelta) && topSpenders.byRamDelta.length > 0
+      const latestSpenders = state?.report?.latestSpenders || {};
+      let procs = [];
+      let isLiveWriteFallback = false;
+      if (spendSortMode === 'write') {
+        if (Array.isArray(topSpenders.byWriteDelta) && topSpenders.byWriteDelta.length > 0) {
+          procs = topSpenders.byWriteDelta;
+        } else {
+          isLiveWriteFallback = true;
+          const liveCandidates =
+            Array.isArray(latestSpenders.byWriteRate) && latestSpenders.byWriteRate.length > 0
+              ? latestSpenders.byWriteRate
+              : Array.isArray(state?.snapshot?.topWrite) && state.snapshot.topWrite.length > 0
+                ? state.snapshot.topWrite
+                : Array.isArray(state?.snapshot?.watched)
+                  ? state.snapshot.watched
+                  : [];
+          procs = liveCandidates
+            .filter(
+              (p) =>
+                p &&
+                (Number(p.writeMbPerSec || 0) > 0 || Number(p.writeMb || 0) > 0)
+            )
+            .slice()
+            .sort(
+              (a, b) =>
+                (Number(b.writeMbPerSec) || 0) - (Number(a.writeMbPerSec) || 0) ||
+                (Number(b.writeMb) || 0) - (Number(a.writeMb) || 0)
+            );
+        }
+      } else if (spendSortMode === 'ram') {
+        procs =
+          Array.isArray(topSpenders.byRamDelta) && topSpenders.byRamDelta.length > 0
             ? topSpenders.byRamDelta
-            : Array.isArray(topSpenders.byIoDelta)
-              ? topSpenders.byIoDelta
+            : Array.isArray(topSpenders.byCpuDelta)
+              ? topSpenders.byCpuDelta
               : [];
+      } else {
+        procs =
+          Array.isArray(topSpenders.byCpuDelta) && topSpenders.byCpuDelta.length > 0
+            ? topSpenders.byCpuDelta
+            : Array.isArray(topSpenders.byRamDelta) && topSpenders.byRamDelta.length > 0
+              ? topSpenders.byRamDelta
+              : Array.isArray(topSpenders.byIoDelta)
+                ? topSpenders.byIoDelta
+                : [];
+      }
 
       const hookSig =
         hooks && Number(hooks.totalCalls || 0) > 0
@@ -27511,14 +27821,16 @@ const HostPerfView = defineComponent({
           : '--';
       const procsSig = procs
         .slice(0, 8)
-        .map(
-          (p) =>
-            `${p?.name || 'proc'}:${p?.pid ?? '?'}:${fmtSigned(p?.deltaCpuSec, 's', 1)}:${fmtSigned(p?.deltaRamMb, 'M', 0)}:${fmtSigned(p?.deltaIoMb, 'M', 1)}`
+        .map((p) =>
+          isLiveWriteFallback
+            ? `${p?.name || 'proc'}:${p?.pid ?? '?'}:${Number(p?.oneCorePct || 0).toFixed(1)}:${Number(p?.ramMb || 0).toFixed(0)}:${Number(p?.writeMbPerSec || 0).toFixed(2)}:${Number(p?.writeMb || 0).toFixed(0)}`
+            : `${p?.name || 'proc'}:${p?.pid ?? '?'}:${fmtSigned(p?.deltaCpuSec, 's', 1)}:${fmtSigned(p?.deltaRamMb, 'M', 0)}:${fmtSigned(spendSortMode === 'write' ? p?.deltaWriteMb : p?.deltaIoMb, 'M', 1)}`
         )
         .join(',');
-      const sig = `${locale}|${hookSig}|${curvesSig}|${spanSig}|${procsSig}`;
+      const sig = `${locale}|${spendSortMode}|${isLiveWriteFallback ? 1 : 0}|${hookSig}|${curvesSig}|${spanSig}|${procsSig}`;
       if (sig === lastSpendSig) return;
       lastSpendSig = sig;
+      patchText(thIo, spendSortMode === 'write' ? t('hostPerf.spendColWrite') : t('hostPerf.spendColIo'));
 
       if (hooks && Number(hooks.totalCalls || 0) > 0) {
         const budget =
@@ -27561,9 +27873,14 @@ const HostPerfView = defineComponent({
       }
 
       if (Number.isFinite(Number(spanSec)) && Number(spanSec) > 0) {
-        patchText(spendSpanEl, `${Math.round(Number(spanSec))}s`);
+        patchText(
+          spendSpanEl,
+          isLiveWriteFallback
+            ? `${t('hostPerf.spendLiveWriteTag')} · ${Math.round(Number(spanSec))}s`
+            : `${Math.round(Number(spanSec))}s`
+        );
       } else {
-        patchText(spendSpanEl, '--');
+        patchText(spendSpanEl, isLiveWriteFallback && procs.length > 0 ? t('hostPerf.spendLiveWriteTag') : '--');
       }
 
       clearElement(spendTbody);
@@ -27573,12 +27890,23 @@ const HostPerfView = defineComponent({
         );
       } else {
         for (const p of procs.slice(0, 8)) {
+          const cpuCell = isLiveWriteFallback
+            ? `${Number(p.oneCorePct || 0).toFixed(1)}%`
+            : fmtSigned(p.deltaCpuSec, 's', 1);
+          const ramCell = isLiveWriteFallback
+            ? fmtMbShort(Number(p.ramMb || 0))
+            : fmtSigned(p.deltaRamMb, 'M', 0);
+          const ioCell = isLiveWriteFallback
+            ? `${Number(p.writeMbPerSec || 0).toFixed(1)} MB/s (${fmtMbShort(Number(p.writeMb || 0))})`
+            : spendSortMode === 'write'
+              ? fmtSigned(p.deltaWriteMb, 'M', 1)
+              : fmtSigned(p.deltaIoMb, 'M', 1);
           spendTbody.appendChild(
             h('tr', {}, [
               h('td', { className: 'text-mono', text: `${p.name || 'proc'} (${p.pid ?? '?'})` }),
-              h('td', { className: 'num text-mono', text: fmtSigned(p.deltaCpuSec, 's', 1) }),
-              h('td', { className: 'num text-mono', text: fmtSigned(p.deltaRamMb, 'M', 0) }),
-              h('td', { className: 'num text-mono', text: fmtSigned(p.deltaIoMb, 'M', 1) }),
+              h('td', { className: 'num text-mono', text: cpuCell }),
+              h('td', { className: 'num text-mono', text: ramCell }),
+              h('td', { className: 'num text-mono', text: ioCell }),
             ])
           );
         }
@@ -27891,7 +28219,12 @@ const HostPerfView = defineComponent({
       patchText(thProc, t('hostPerf.spendColProc'));
       patchText(thCpu, t('hostPerf.spendColCpu'));
       patchText(thRam, t('hostPerf.spendColRam'));
-      patchText(thIo, t('hostPerf.spendColIo'));
+      patchText(thIo, spendSortMode === 'write' ? t('hostPerf.spendColWrite') : t('hostPerf.spendColIo'));
+      spendSortControl.setProps({
+        modelValue: spendSortMode,
+        options: getSpendSortOptions(),
+        ariaLabel: t('hostPerf.spendSortAria'),
+      });
       patchText(presetTitleEl, t('hostPerf.presetTitle'));
       patchText(activeDefensesTitleEl, t('hostPerf.activeDefensesTitle'));
       patchText(guardTitleEl, t('hostPerf.guardTitle'));
@@ -28360,6 +28693,94 @@ const HostPerfView = defineComponent({
           } else {
             scheduleNextAutoRefresh();
           }
+        }
+      }
+    }
+
+    async function runAuditTaskLogs() {
+      if (isDestroyed || isAnyMutationBusy()) return;
+      isRunningAction = true;
+      activeAction = { kind: 'audit_task_logs', labelKey: 'hostPerf.busyAuditTaskLogs' };
+      clearAutoRefreshTimer();
+      refreshActionUiState();
+      try {
+        const { activeId } = getActiveConversationInfo();
+        const res = await callSidecarApi('/api/host-perf/action', {
+          method: 'POST',
+          cdpTimeoutMs: 25000,
+          body: {
+            kind: 'audit_task_logs',
+            currentConversationId: activeId || undefined,
+          },
+        });
+        if (isDestroyed) return;
+        const r = res?.result || {};
+        const count = Number(r.eligibleCount ?? r.candidateCount ?? 0);
+        const mb = Number(r.reclaimableMb || 0).toFixed(1);
+        const skipped = Number(r.skippedActiveCount || 0);
+        showUiToast({
+          message:
+            count > 0
+              ? t('hostPerf.actAuditTaskLogsDone', { count, mb, skipped })
+              : t('hostPerf.actAuditTaskLogsEmpty'),
+          tone: count > 0 ? 'info' : 'ok',
+        });
+      } catch (err) {
+        if (!isDestroyed) {
+          showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        }
+      } finally {
+        activeAction = null;
+        isRunningAction = false;
+        if (!isDestroyed) {
+          refreshActionUiState();
+          scheduleNextAutoRefresh();
+        }
+      }
+    }
+
+    async function runCleanStaleTaskLogs() {
+      if (isDestroyed || isAnyMutationBusy()) return;
+      isRunningAction = true;
+      activeAction = { kind: 'clean_stale_task_logs', labelKey: 'hostPerf.busyCleanTaskLogs' };
+      clearAutoRefreshTimer();
+      refreshActionUiState();
+      try {
+        const { activeId } = getActiveConversationInfo();
+        const res = await callSidecarApi('/api/host-perf/action', {
+          method: 'POST',
+          cdpTimeoutMs: 25000,
+          body: {
+            kind: 'clean_stale_task_logs',
+            confirm: true,
+            currentConversationId: activeId || undefined,
+          },
+        });
+        if (isDestroyed) return;
+        const r = res?.result || {};
+        const deleted = Array.isArray(r.removed)
+          ? r.removed.length
+          : Number(r.deletedCount || 0);
+        showUiToast({
+          message: t('hostPerf.actCleanTaskLogsDone', {
+            deleted,
+            mb: Number(r.freedMb || 0).toFixed(1),
+          }),
+          tone: 'ok',
+        });
+        if (!applyActionStatePatch(res?.statePatch)) {
+          await refreshStateOnly(false);
+        }
+      } catch (err) {
+        if (!isDestroyed) {
+          showUiToast({ message: `${t('hostPerf.errPrefix')}: ${err.message}`, tone: 'warn' });
+        }
+      } finally {
+        activeAction = null;
+        isRunningAction = false;
+        if (!isDestroyed) {
+          refreshActionUiState();
+          scheduleNextAutoRefresh();
         }
       }
     }

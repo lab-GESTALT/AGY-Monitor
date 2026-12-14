@@ -25,6 +25,11 @@ export const DEFAULT_GUARD_CONFIG = Object.freeze({
   conversationDbWarnMb: 50,
   conversationDbCriticalMb: 100,
   checkCrossHostLocks: true,
+  guardSsdWriteAmp: true,
+  rgMaxColumns: 500,
+  taskLogWarnMb: 2,
+  taskLogCriticalMb: 10,
+  taskLogActiveWindowSec: 300,
   allowCommands: Object.freeze([]),
   disableSelfMetrics: false,
 });
@@ -80,6 +85,17 @@ export function normalizeGuardConfig(parsed) {
   const pctCrit =
     pctCritRaw > pctWarn ? pctCritRaw : Math.min(99, Math.max(DEFAULT_GUARD_CONFIG.highRamUsedPctCritical, pctWarn + 5));
 
+  const taskLogWarn = positiveFinite(parsed.taskLogWarnMb, DEFAULT_GUARD_CONFIG.taskLogWarnMb, 512);
+  const taskLogCritRaw = positiveFinite(
+    parsed.taskLogCriticalMb,
+    DEFAULT_GUARD_CONFIG.taskLogCriticalMb,
+    2048
+  );
+  const taskLogCrit =
+    taskLogCritRaw > taskLogWarn
+      ? taskLogCritRaw
+      : Math.min(2048, Math.max(DEFAULT_GUARD_CONFIG.taskLogCriticalMb, taskLogWarn * 2));
+
   return Object.freeze({
     sessionLowRamGb: positiveFinite(parsed.sessionLowRamGb, DEFAULT_GUARD_CONFIG.sessionLowRamGb, 512),
     criticalLowRamGb: positiveFinite(parsed.criticalLowRamGb, DEFAULT_GUARD_CONFIG.criticalLowRamGb, 512),
@@ -121,6 +137,19 @@ export function normalizeGuardConfig(parsed) {
       typeof parsed.checkCrossHostLocks === 'boolean'
         ? parsed.checkCrossHostLocks
         : DEFAULT_GUARD_CONFIG.checkCrossHostLocks,
+    guardSsdWriteAmp:
+      typeof parsed.guardSsdWriteAmp === 'boolean'
+        ? parsed.guardSsdWriteAmp
+        : DEFAULT_GUARD_CONFIG.guardSsdWriteAmp,
+    rgMaxColumns: boundedInt(parsed.rgMaxColumns, DEFAULT_GUARD_CONFIG.rgMaxColumns, 120, 4096),
+    taskLogWarnMb: taskLogWarn,
+    taskLogCriticalMb: taskLogCrit,
+    taskLogActiveWindowSec: boundedInt(
+      parsed.taskLogActiveWindowSec,
+      DEFAULT_GUARD_CONFIG.taskLogActiveWindowSec,
+      30,
+      3600
+    ),
     allowCommands: normalizeAllowCommands(parsed.allowCommands),
     disableSelfMetrics:
       typeof parsed.disableSelfMetrics === 'boolean'
@@ -228,8 +257,17 @@ export function saveGuardConfig(patch, customDeps = {}) {
   mkdirSync(path.dirname(configPath), { recursive: true });
   const tmpPath = `${configPath}.${process.pid}.tmp`;
   if (typeof renameSync === 'function' && !customDeps.writeFileSync) {
-    writeFileSync(tmpPath, serialized, 'utf8');
-    renameSync(tmpPath, configPath);
+    try {
+      writeFileSync(tmpPath, serialized, 'utf8');
+      renameSync(tmpPath, configPath);
+    } catch (err) {
+      try {
+        rmSync(tmpPath, { force: true });
+      } catch {
+        // ignore orphan temp cleanup failure
+      }
+      throw err;
+    }
   } else {
     writeFileSync(configPath, serialized, 'utf8');
   }

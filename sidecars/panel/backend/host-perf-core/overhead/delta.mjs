@@ -63,7 +63,7 @@ export function indexProcesses(snapshot) {
     if (cached) return cached;
   }
   const map = new Map();
-  const lists = [snapshot?.watched, snapshot?.topCpu, snapshot?.topRam];
+  const lists = [snapshot?.watched, snapshot?.topCpu, snapshot?.topRam, snapshot?.topWrite];
   for (let l = 0; l < lists.length; l += 1) {
     const list = lists[l];
     if (!Array.isArray(list)) continue;
@@ -129,6 +129,8 @@ export function computeSnapshotDelta(prevRecord, currRecord, precomputed = null)
 
   const prevBrainMb = num(prev?.filesystem?.brain?.largestConversation?.sizeMb);
   const currBrainMb = num(curr?.filesystem?.brain?.largestConversation?.sizeMb);
+  const prevTaskLogsMb = num(prev?.filesystem?.brain?.taskLogs?.totalMb);
+  const currTaskLogsMb = num(curr?.filesystem?.brain?.taskLogs?.totalMb);
   const prevMagpieMb = num(prev?.filesystem?.magpie?.usageJsonlMb);
   const currMagpieMb = num(curr?.filesystem?.magpie?.usageJsonlMb);
   const prevCodexMb =
@@ -180,6 +182,7 @@ export function computeSnapshotDelta(prevRecord, currRecord, precomputed = null)
       deltaVramMb,
       deltaGpuUtilPct,
       deltaBrainConvMb: round1(currBrainMb - prevBrainMb),
+      deltaTaskLogsMb: round1(currTaskLogsMb - prevTaskLogsMb),
       deltaMagpieUsageMb: round1(currMagpieMb - prevMagpieMb),
       deltaCodexDbMb: round1(currCodexMb - prevCodexMb),
     },

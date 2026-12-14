@@ -1239,7 +1239,10 @@ export function createWindowBridgeController(options) {
       ((platform === 'win32' || platform === 'darwin' || platform === 'linux') &&
         options?.existsHostFn === undefined)
   );
+  const LEASE_STALE_MS = 30_000;
+  const LEASE_HEARTBEAT_MS = 15_000;
   let lastPersistedLeaseSig = '';
+  let lastLeaseWriteAtMs = 0;
   let lastBridgeStatus = {
     state: 'pending',
     enabled: true,
@@ -1752,24 +1755,31 @@ export function createWindowBridgeController(options) {
       updatedAtMs: Date.now(),
     };
     if (leasedBySelf && leaseFilePath) {
-      const sig = `${nextState}:${lastBridgeStatus.aliveCount}:${lastBridgeStatus.targets}:${lastBridgeStatus.argvUpdatedThisBoot ? 1 : 0}:${lastBridgeStatus.launcherConfigured ? 1 : 0}:${lastBridgeStatus.hasReadOnlyShortcuts ? 1 : 0}:${lastBridgeStatus.canRelaunch ? 1 : 0}`;
+      const effectivePort = bridgePort > 0 ? bridgePort : Number(prevLease?.bridgePort || 0) || 0;
+      const effectiveToken = bridgeToken || String(prevLease?.bridgeToken || '');
+      const sig = `${bundleVersion}:${effectivePort}:${effectiveToken}:${nextState}:${lastBridgeStatus.aliveCount}:${lastBridgeStatus.targets}:${lastBridgeStatus.argvUpdatedThisBoot ? 1 : 0}:${lastBridgeStatus.launcherConfigured ? 1 : 0}:${lastBridgeStatus.hasReadOnlyShortcuts ? 1 : 0}:${lastBridgeStatus.canRelaunch ? 1 : 0}`;
       if (sig !== lastPersistedLeaseSig) {
-        lastPersistedLeaseSig = sig;
-        saveJson(leaseFilePath, {
-          pid: process.pid,
-          bundleVersion,
-          bridgePort: bridgePort > 0 ? bridgePort : Number(prevLease?.bridgePort || 0) || undefined,
-          bridgeToken: bridgeToken || String(prevLease?.bridgeToken || '') || undefined,
-          syncState: lastBridgeStatus.state,
-          aliveCount: lastBridgeStatus.aliveCount,
-          targets: lastBridgeStatus.targets,
-          argvUpdatedThisBoot: lastBridgeStatus.argvUpdatedThisBoot,
-          argvConfigured: lastBridgeStatus.argvConfigured,
-          launcherConfigured: lastBridgeStatus.launcherConfigured,
-          hasReadOnlyShortcuts: lastBridgeStatus.hasReadOnlyShortcuts,
-          canRelaunch: lastBridgeStatus.canRelaunch,
-          updatedAtMs: Date.now(),
-        });
+        const writeNowMs = Date.now();
+        if (
+          saveJson(leaseFilePath, {
+            pid: process.pid,
+            bundleVersion,
+            bridgePort: effectivePort || undefined,
+            bridgeToken: effectiveToken || undefined,
+            syncState: lastBridgeStatus.state,
+            aliveCount: lastBridgeStatus.aliveCount,
+            targets: lastBridgeStatus.targets,
+            argvUpdatedThisBoot: lastBridgeStatus.argvUpdatedThisBoot,
+            argvConfigured: lastBridgeStatus.argvConfigured,
+            launcherConfigured: lastBridgeStatus.launcherConfigured,
+            hasReadOnlyShortcuts: lastBridgeStatus.hasReadOnlyShortcuts,
+            canRelaunch: lastBridgeStatus.canRelaunch,
+            updatedAtMs: writeNowMs,
+          })
+        ) {
+          lastPersistedLeaseSig = sig;
+          lastLeaseWriteAtMs = writeNowMs;
+        }
       }
     }
   }
@@ -1828,7 +1838,7 @@ export function createWindowBridgeController(options) {
       currentLease = lease;
       const leasePid = Number(lease?.pid || 0);
       const leaseAgeMs = Date.now() - Number(lease?.updatedAtMs || 0);
-      if (leasePid > 0 && leasePid !== process.pid && leaseAgeMs >= 0 && leaseAgeMs < 9000 && isPidAlive(leasePid)) {
+      if (leasePid > 0 && leasePid !== process.pid && leaseAgeMs >= 0 && leaseAgeMs < LEASE_STALE_MS && isPidAlive(leasePid)) {
         const leaseCmp = compareBundleVersions(lease?.bundleVersion, bundleVersion);
         if (leaseCmp > 0 && hasDiskVersionDrifted()) {
           onVersionDrift?.();
@@ -1861,22 +1871,37 @@ export function createWindowBridgeController(options) {
       }
       leasedBySelf = true;
       const mergedLauncherConfigured = Boolean(argvConfigured || launcherConfigured);
-      lastPersistedLeaseSig = `${lastBridgeStatus.state}:${lastBridgeStatus.aliveCount}:${lastBridgeStatus.targets}:${Boolean(argvUpdatedThisBoot) ? 1 : 0}:${mergedLauncherConfigured ? 1 : 0}:${Boolean(hasReadOnlyShortcuts) ? 1 : 0}:${Boolean(canRelaunch) ? 1 : 0}`;
-      saveJson(leaseFilePath, {
-        pid: process.pid,
-        bundleVersion,
-        bridgePort: bridgePort > 0 ? bridgePort : Number(lease?.bridgePort || 0) || undefined,
-        bridgeToken: bridgeToken || String(lease?.bridgeToken || '') || undefined,
-        syncState: lastBridgeStatus.state,
-        aliveCount: lastBridgeStatus.aliveCount,
-        targets: lastBridgeStatus.targets,
-        argvUpdatedThisBoot: Boolean(argvUpdatedThisBoot),
-        argvConfigured: mergedLauncherConfigured,
-        launcherConfigured: mergedLauncherConfigured,
-        hasReadOnlyShortcuts: Boolean(hasReadOnlyShortcuts),
-        canRelaunch: Boolean(canRelaunch),
-        updatedAtMs: Date.now(),
-      });
+      const effectivePort = bridgePort > 0 ? bridgePort : Number(lease?.bridgePort || 0) || 0;
+      const effectiveToken = bridgeToken || String(lease?.bridgeToken || '');
+      const nextLeaseSig = `${bundleVersion}:${effectivePort}:${effectiveToken}:${lastBridgeStatus.state}:${lastBridgeStatus.aliveCount}:${lastBridgeStatus.targets}:${Boolean(argvUpdatedThisBoot) ? 1 : 0}:${mergedLauncherConfigured ? 1 : 0}:${Boolean(hasReadOnlyShortcuts) ? 1 : 0}:${Boolean(canRelaunch) ? 1 : 0}`;
+      const writeNowMs = Date.now();
+      const shouldPersistLease =
+        !lease ||
+        leasePid !== process.pid ||
+        nextLeaseSig !== lastPersistedLeaseSig ||
+        writeNowMs - lastLeaseWriteAtMs >= LEASE_HEARTBEAT_MS;
+      if (shouldPersistLease) {
+        if (
+          saveJson(leaseFilePath, {
+            pid: process.pid,
+            bundleVersion,
+            bridgePort: effectivePort || undefined,
+            bridgeToken: effectiveToken || undefined,
+            syncState: lastBridgeStatus.state,
+            aliveCount: lastBridgeStatus.aliveCount,
+            targets: lastBridgeStatus.targets,
+            argvUpdatedThisBoot: Boolean(argvUpdatedThisBoot),
+            argvConfigured: mergedLauncherConfigured,
+            launcherConfigured: mergedLauncherConfigured,
+            hasReadOnlyShortcuts: Boolean(hasReadOnlyShortcuts),
+            canRelaunch: Boolean(canRelaunch),
+            updatedAtMs: writeNowMs,
+          })
+        ) {
+          lastPersistedLeaseSig = nextLeaseSig;
+          lastLeaseWriteAtMs = writeNowMs;
+        }
+      }
     }
 
     const shouldCheckLaunchers =

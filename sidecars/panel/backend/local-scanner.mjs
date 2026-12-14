@@ -61,10 +61,15 @@ const TRANSCRIPT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 const ACP_APP_DATA_PATH_RE = /(?:^|[\\/])antigravity-acp(?:[\\/]|$)/i;
 const T3_ANTIGRAVITY_SETUP_RE = /(?:^|\/)t3-antigravity-setup-[^/]+(?:\/|$)/i;
 
+const convDirListingMemo = new Map();
 const brainDirListingMemo = new Map();
+const transcriptPathLookupMemo = new Map();
 const annDirListingMemo = new Map();
 const swarmManifestNegMemo = new Map();
 const SWARM_NEG_RECHECK_MS = 10_000;
+const MAX_TRANSCRIPT_PATH_LOOKUP_ENTRIES = 4096;
+const MAX_SWARM_MANIFEST_NEG_ENTRIES = 4096;
+const MAX_TRANSCRIPT_BACKFILL_BYTES = 16 * 1024 * 1024;
 let knownBrainCascadeSet = null;
 let knownBrainCascadeSetRootsKey = '';
 
@@ -99,21 +104,41 @@ function sameSubagentRefs(a, b) {
  */
 function discoverLocalConversationFiles({ force = false } = {}) {
   const map = new Map();
+  const nowMs = Date.now();
   for (const dir of getConversationDirs({ force })) {
     if (!dir) continue;
     try {
-      const names = readdirSync(dir);
-      for (let i = 0; i < names.length; i++) {
-        const name = String(names[i] || '');
-        const m = CONV_FILE_RE.exec(name);
-        if (!m) continue;
-        const cascadeId = m[1].toLowerCase();
+      const dirSt = statSync(dir, { throwIfNoEntry: false });
+      const dirMtimeMs = dirSt ? Math.floor(dirSt.mtimeMs || 0) : 0;
+      const isRacy = dirMtimeMs > 0 && Math.abs(nowMs - dirMtimeMs) < 50;
+      let cachedConv =
+        !force && !isRacy && dirMtimeMs > 0 ? convDirListingMemo.get(dir) : null;
+      if (!cachedConv || cachedConv.mtimeMs !== dirMtimeMs) {
+        const items = [];
+        const names = readdirSync(dir);
+        for (let i = 0; i < names.length; i++) {
+          const name = String(names[i] || '');
+          const m = CONV_FILE_RE.exec(name);
+          if (!m) continue;
+          items.push({
+            cascadeId: m[1].toLowerCase(),
+            fullPath: join(dir, name),
+          });
+        }
+        cachedConv = { mtimeMs: dirMtimeMs, items };
+        if (dirMtimeMs > 0 && !isRacy) {
+          convDirListingMemo.set(dir, cachedConv);
+        }
+      }
+      const items = cachedConv.items;
+      for (let i = 0; i < items.length; i++) {
+        const { cascadeId, fullPath } = items[i];
         let list = map.get(cascadeId);
         if (!list) {
           list = [];
           map.set(cascadeId, list);
         }
-        list.push(join(dir, name));
+        list.push(fullPath);
       }
     } catch {
       // 忽略目录读取异常
@@ -128,7 +153,9 @@ function discoverLocalConversationFiles({ force = false } = {}) {
       const dirSt = statSync(dir, { throwIfNoEntry: false });
       if (!dirSt) continue;
       const dirMtimeMs = Math.floor(dirSt.mtimeMs || 0);
-      let cachedListing = !force && dirMtimeMs > 0 ? brainDirListingMemo.get(dir) : null;
+      const isBrainDirRacy = Math.abs(nowMs - dirMtimeMs) < 50;
+      let cachedListing =
+        !force && !isBrainDirRacy && dirMtimeMs > 0 ? brainDirListingMemo.get(dir) : null;
       if (!cachedListing || cachedListing.mtimeMs !== dirMtimeMs) {
         const uuidItems = [];
         for (const rawName of readdirSync(dir)) {
@@ -142,7 +169,7 @@ function discoverLocalConversationFiles({ force = false } = {}) {
           });
         }
         cachedListing = { mtimeMs: dirMtimeMs, uuidItems };
-        if (dirMtimeMs > 0) {
+        if (dirMtimeMs > 0 && !isBrainDirRacy) {
           brainDirListingMemo.set(dir, cachedListing);
         }
       }
@@ -150,7 +177,31 @@ function discoverLocalConversationFiles({ force = false } = {}) {
       for (let i = 0; i < uuidItems.length; i++) {
         const { cascadeId, logsDir } = uuidItems[i];
         nextBrainUuidSet.add(cascadeId);
-        const transcriptPath = resolveTranscriptPathInLogsDir(logsDir);
+        let transcriptPath = '';
+        const logsDirSt = statSync(logsDir, { throwIfNoEntry: false });
+        const logsDirMtimeMs = logsDirSt ? Math.floor(logsDirSt.mtimeMs || 0) : 0;
+        const isLogsDirRacy = logsDirMtimeMs > 0 && Math.abs(nowMs - logsDirMtimeMs) < 50;
+        const cachedTp =
+          !force && !isLogsDirRacy && logsDirMtimeMs > 0
+            ? transcriptPathLookupMemo.get(logsDir)
+            : null;
+        if (cachedTp && cachedTp.mtimeMs === logsDirMtimeMs) {
+          transcriptPath = cachedTp.path;
+        } else {
+          transcriptPath = resolveTranscriptPathInLogsDir(logsDir) || '';
+          if (logsDirMtimeMs > 0 && !isLogsDirRacy) {
+            if (
+              transcriptPathLookupMemo.size >= MAX_TRANSCRIPT_PATH_LOOKUP_ENTRIES &&
+              !transcriptPathLookupMemo.has(logsDir)
+            ) {
+              const oldestKey = transcriptPathLookupMemo.keys().next().value;
+              if (oldestKey !== undefined) transcriptPathLookupMemo.delete(oldestKey);
+            }
+            transcriptPathLookupMemo.set(logsDir, { mtimeMs: logsDirMtimeMs, path: transcriptPath });
+          } else {
+            transcriptPathLookupMemo.delete(logsDir);
+          }
+        }
         if (!transcriptPath) continue;
         let list = map.get(cascadeId);
         if (!list) {
@@ -639,7 +690,9 @@ export function collectAuthoritativeLiveCascadeIds(endpoint = null) {
   localSummaryMemo.rootsKey = '';
   localSummaryMemo.sig = '';
   localSummaryMemo.byRootsKey.clear();
+  convDirListingMemo.clear();
   brainDirListingMemo.clear();
+  transcriptPathLookupMemo.clear();
   annDirListingMemo.clear();
   swarmManifestNegMemo.clear();
   const diskConvMap = discoverLocalConversationFiles();
@@ -701,7 +754,9 @@ export function clearScannerRuntimeMemos(endpointId = null) {
   transcriptTailMemo.clear();
   swarmManifestMemo.clear();
   swarmManifestNegMemo.clear();
+  convDirListingMemo.clear();
   brainDirListingMemo.clear();
+  transcriptPathLookupMemo.clear();
   annDirListingMemo.clear();
   sqliteFullReadAtMemo.clear();
   knownBrainCascadeSet = null;
@@ -1107,7 +1162,15 @@ function enrichSqliteStepsFromTranscriptIfNeeded(cidLower, sqliteSteps) {
     return { firstUserTitle: '' };
   }
   const transcriptPath = findTranscriptPath(cidLower);
-  if (!transcriptPath || !existsSync(transcriptPath)) {
+  if (!transcriptPath) {
+    return { firstUserTitle: '' };
+  }
+  const transcriptStat = statSync(transcriptPath, { throwIfNoEntry: false });
+  if (
+    !transcriptStat ||
+    !transcriptStat.isFile() ||
+    transcriptStat.size > MAX_TRANSCRIPT_BACKFILL_BYTES
+  ) {
     return { firstUserTitle: '' };
   }
   let raw = '';
@@ -2518,7 +2581,10 @@ export async function enumerateAndSyncConversations({
     }
     const val = readSwarmManifestForCascade(key);
     if (!val && conv && cached) {
-      if (swarmManifestNegMemo.size >= MAX_TRANSCRIPT_MEMO_ENTRIES && !swarmManifestNegMemo.has(key)) {
+      if (
+        swarmManifestNegMemo.size >= MAX_SWARM_MANIFEST_NEG_ENTRIES &&
+        !swarmManifestNegMemo.has(key)
+      ) {
         const oldestKey = swarmManifestNegMemo.keys().next().value;
         if (oldestKey !== undefined) swarmManifestNegMemo.delete(oldestKey);
       }

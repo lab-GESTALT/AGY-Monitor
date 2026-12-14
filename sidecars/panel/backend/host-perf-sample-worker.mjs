@@ -11,6 +11,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { collectHostSnapshot } from './host-perf-core/monitor/host-collector.mjs';
 import {
   applyControlledRemediation,
+  cleanStaleTaskLogs,
   reapOrphanHeadlessBrowsers,
 } from './host-perf-core/remediate/fixer.mjs';
 import { cleanAntigravityCache } from './host-perf-core/remediate/cache-cleaner.mjs';
@@ -65,6 +66,26 @@ function executeWorkerTask(rawPayload = {}) {
       confirmKill: true,
       platform: payload.platform,
       homeDir: payload.homeDir,
+    });
+  }
+  if (task === 'audit-task-logs') {
+    return cleanStaleTaskLogs({
+      homeDir: payload.homeDir,
+      dryRun: true,
+      confirmClean: false,
+      minMb: payload.minMb,
+      minAgeHours: payload.minAgeHours,
+      excludeConversationIds: payload.excludeConversationIds,
+    });
+  }
+  if (task === 'clean-stale-task-logs') {
+    return cleanStaleTaskLogs({
+      homeDir: payload.homeDir,
+      dryRun: false,
+      confirmClean: true,
+      minMb: payload.minMb,
+      minAgeHours: payload.minAgeHours,
+      excludeConversationIds: payload.excludeConversationIds,
     });
   }
   throw new Error(`Unsupported host perf worker task: ${task}`);

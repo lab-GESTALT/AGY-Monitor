@@ -4,6 +4,7 @@ import {
   DEFAULT_THRESHOLDS,
   round1,
   classifyAntigravityRoleLower,
+  isLanguageServerName,
   summarizeAntigravityRender,
 } from './schema.mjs';
 
@@ -12,7 +13,6 @@ const RUNAWAY_BG_CPU_EXCLUDED = new Set([
   'system',
   'memory compression',
   'antigravity',
-  'language_server',
   'dwm',
   'magpie',
   'gwctlsrv',
@@ -95,6 +95,31 @@ function pushTopSpender(state, p) {
       'totalIoMb'
     );
   }
+
+  const writeMbPerSec =
+    typeof p.writeMbPerSec === 'number' && Number.isFinite(p.writeMbPerSec) ? p.writeMbPerSec : 0;
+  if (writeMbPerSec > 0 || writeMb > 0) {
+    const byWriteRate = state.byWriteRate;
+    const score = writeMbPerSec > 0 ? writeMbPerSec : writeMb / 100_000;
+    if (byWriteRate.length < 6 || score > byWriteRate[5]._score) {
+      insertTop6(
+        byWriteRate,
+        {
+          pid: p.pid,
+          name: p.name,
+          writeMbPerSec,
+          writeMb,
+          readMb,
+          writeOpsPerSec:
+            typeof p.writeOpsPerSec === 'number' && Number.isFinite(p.writeOpsPerSec)
+              ? p.writeOpsPerSec
+              : null,
+          _score: score,
+        },
+        '_score'
+      );
+    }
+  }
 }
 
 function isBetterMagpie(candidate, best, candidateCmdLower, bestCmdLower) {
@@ -116,6 +141,7 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
   const watched = Array.isArray(snapshot?.watched) ? snapshot.watched : [];
   const topCpu = Array.isArray(snapshot?.topCpu) ? snapshot.topCpu : [];
   const topRam = Array.isArray(snapshot?.topRam) ? snapshot.topRam : [];
+  const topWrite = Array.isArray(snapshot?.topWrite) ? snapshot.topWrite : [];
   const displays = Array.isArray(snapshot?.displays) ? snapshot.displays : [];
 
   const freeRamMb = snapshot?.memory?.freeRamMb;
@@ -126,6 +152,7 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
     byCpu: [],
     byRam: [],
     byIo: [],
+    byWriteRate: [],
   };
 
   let agyGpu = null;
@@ -135,6 +162,8 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
   let hasLiveWriteRate = false;
   let maxRendererWriteMbPerSecRaw = 0;
   let topSidecar = null;
+  let topLangServer = null;
+  let topNonAgyWriter = null;
   let dwm = null;
   let gw = null;
   let compressionRamMb = 0;
@@ -179,6 +208,16 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
           topSidecar = p;
         }
       }
+    } else if (isLanguageServerName(pname)) {
+      const candRate = Number(p.writeMbPerSec ?? -1);
+      const bestRate = Number(topLangServer?.writeMbPerSec ?? -1);
+      if (
+        !topLangServer ||
+        candRate > bestRate ||
+        (candRate === bestRate && (Number(p.writeMb) || 0) > (Number(topLangServer.writeMb) || 0))
+      ) {
+        topLangServer = p;
+      }
     } else if (pname === 'dwm') {
       if (!dwm) dwm = p;
     } else if (pname === 'gwctlsrv') {
@@ -199,7 +238,7 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
       needExtRam &&
       typeof p.pid === 'number' &&
       pname !== 'antigravity' &&
-      pname !== 'language_server' &&
+      !isLanguageServerName(pname) &&
       pname !== 'memory compression'
     ) {
       if (!topExtWatched || (Number(p.ramMb) || 0) > (Number(topExtWatched.ramMb) || 0)) {
@@ -210,6 +249,7 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
     if (
       typeof p.pid === 'number' &&
       !RUNAWAY_BG_CPU_EXCLUDED.has(pname) &&
+      !isLanguageServerName(pname) &&
       Number(p.oneCorePct) >= thresholds.runawayBgCpuOneCorePct &&
       Number(p.cpuSec) >= thresholds.runawayBgCpuMinSec
     ) {
@@ -237,6 +277,7 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
 
     if (
       !RUNAWAY_BG_CPU_EXCLUDED.has(pname) &&
+      !isLanguageServerName(pname) &&
       Number(p.oneCorePct) >= thresholds.runawayBgCpuOneCorePct &&
       Number(p.cpuSec) >= thresholds.runawayBgCpuMinSec
     ) {
@@ -262,11 +303,52 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
       needExtRam &&
       typeof p.pid === 'number' &&
       pname !== 'antigravity' &&
-      pname !== 'language_server'
+      !isLanguageServerName(pname)
     ) {
       if (!topExtTopRam || (Number(p.ramMb) || 0) > (Number(topExtTopRam.ramMb) || 0)) {
         topExtTopRam = p;
       }
+    }
+  }
+
+  const considerNonAgyWriter = (p) => {
+    if (!p || typeof p.pid !== 'number') return;
+    const pname = lower(p.name);
+    if (!pname || pname === 'antigravity' || isLanguageServerName(pname) || pname === 'system') {
+      return;
+    }
+    const rate = Number(p.writeMbPerSec) || 0;
+    if (rate <= 0) return;
+    if (
+      !topNonAgyWriter ||
+      rate > (Number(topNonAgyWriter.writeMbPerSec) || 0) ||
+      (rate === (Number(topNonAgyWriter.writeMbPerSec) || 0) &&
+        (Number(p.writeMb) || 0) > (Number(topNonAgyWriter.writeMb) || 0))
+    ) {
+      topNonAgyWriter = p;
+    }
+  };
+
+  for (let i = 0; i < watched.length; i += 1) {
+    considerNonAgyWriter(watched[i]);
+  }
+  for (let i = 0; i < topWrite.length; i += 1) {
+    const p = topWrite[i];
+    if (!p) continue;
+    pushTopSpender(topSpendersState, p);
+    const pname = lower(p.name);
+    if (isLanguageServerName(pname)) {
+      const candRate = Number(p.writeMbPerSec ?? -1);
+      const bestRate = Number(topLangServer?.writeMbPerSec ?? -1);
+      if (
+        !topLangServer ||
+        candRate > bestRate ||
+        (candRate === bestRate && (Number(p.writeMb) || 0) > (Number(topLangServer.writeMb) || 0))
+      ) {
+        topLangServer = p;
+      }
+    } else {
+      considerNonAgyWriter(p);
     }
   }
 
@@ -778,6 +860,144 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
     });
   }
 
+  const physicalDisk = snapshot?.disk && typeof snapshot.disk === 'object' ? snapshot.disk : null;
+  const physicalWriteMbPerSec =
+    physicalDisk && Number.isFinite(Number(physicalDisk.physicalWriteMbPerSec))
+      ? Number(physicalDisk.physicalWriteMbPerSec)
+      : null;
+
+  const taskLogs = snapshot?.filesystem?.brain?.taskLogs || null;
+  const lsLiveWriteMbPerSec =
+    topLangServer &&
+    typeof topLangServer.writeMbPerSec === 'number' &&
+    Number.isFinite(topLangServer.writeMbPerSec)
+      ? topLangServer.writeMbPerSec
+      : null;
+
+  if (taskLogs && taskLogs.largest) {
+    const largest = taskLogs.largest;
+    const totalMb = Number(taskLogs.totalMb) || 0;
+    if (largest.sizeMb >= thresholds.taskLogWarnMb || totalMb >= thresholds.taskLogTotalWarnMb) {
+      const isCrit =
+        (largest.isActive && largest.sizeMb >= thresholds.taskLogCriticalMb) ||
+        (largest.isActive &&
+          largest.sizeMb >= thresholds.taskLogWarnMb &&
+          lsLiveWriteMbPerSec !== null &&
+          lsLiveWriteMbPerSec >= thresholds.languageServerWriteMbPerSecWarn);
+      findings.push({
+        id: 'antigravity-task-log-write-amplification',
+        severity: isCrit ? 'critical' : 'warning',
+        category: 'ssd-wear',
+        summary:
+          `检测到超大 Antigravity task 日志（最大 ${largest.file} 占 ${largest.sizeMb} MB${largest.isActive ? '，活跃增长中' : ''}；共 ${taskLogs.oversizedCount} 个超大日志，总计 ${totalMb} MB，可回收陈旧 ${taskLogs.reclaimableStaleMb ?? 0} MB）`,
+        action: largest.isActive
+          ? 'Antigravity LogProgress 会在后台任务每次输出时每秒全量 O_TRUNC 重写整个 task-*.log（O(T^2) SSD 写放大）；立即通过 manage_task kill 终止高噪后台任务、改用 rg --max-columns=500 并重定向守护进程 stdout。'
+          : '先运行 agy-perf fix --dry-run 预览已结束的陈旧超大 task-*.log，确认后再执行 agy-perf fix --confirm-clean-task-logs 安全清理（绝不触碰活跃任务与 conversations/*.db）。',
+        evidence: {
+          totalFiles: taskLogs.totalFiles,
+          totalMb,
+          oversizedCount: taskLogs.oversizedCount,
+          activeOversizedCount: taskLogs.activeOversizedCount || 0,
+          staleOversizedCount: taskLogs.staleOversizedCount || 0,
+          reclaimableStaleMb: taskLogs.reclaimableStaleMb || 0,
+          maxFileMb: largest.sizeMb,
+          largestFile: largest.file,
+          largestProduct: largest.product,
+          largestConversationId: largest.conversationId,
+          largestIsActive: Boolean(largest.isActive),
+          lsWriteMbPerSec: lsLiveWriteMbPerSec,
+        },
+      });
+    }
+  }
+
+  if (topLangServer) {
+    const lsWriteMb = Number(topLangServer.writeMb) || 0;
+    const lsWriteGb = round1(lsWriteMb / 1024);
+    const lsReadGb = round1((Number(topLangServer.readMb) || 0) / 1024);
+    const lsOneCorePct = Number(topLangServer.oneCorePct) || 0;
+    const lsTriggered =
+      (lsLiveWriteMbPerSec !== null &&
+        lsLiveWriteMbPerSec >= thresholds.languageServerWriteMbPerSecWarn) ||
+      (lsLiveWriteMbPerSec === null &&
+        lsWriteMb >= thresholds.languageServerCumulativeWriteMbWarn &&
+        lsOneCorePct >= 15);
+    if (lsTriggered) {
+      const ipcLikely = physicalWriteMbPerSec !== null && physicalWriteMbPerSec < 1.0;
+      const isCrit =
+        !ipcLikely &&
+        lsLiveWriteMbPerSec !== null &&
+        lsLiveWriteMbPerSec >= thresholds.languageServerWriteMbPerSecCritical;
+      const physNote =
+        physicalWriteMbPerSec !== null
+          ? `，物理盘写 ${physicalWriteMbPerSec} MB/s${ipcLikely ? '（偏向 IPC/缓存写）' : ''}`
+          : '';
+      findings.push({
+        id: 'language-server-ssd-write-burn',
+        severity: isCrit ? 'critical' : 'warning',
+        category: 'ssd-wear',
+        summary: `检测到 ${topLangServer.name} (PID ${topLangServer.pid}) 高频写盘（实时 ${lsLiveWriteMbPerSec ?? 0} MB/s，累计写 ${lsWriteGb} GB${physNote}，单核=${lsOneCorePct}%）`,
+        action:
+          '排查是否触发后台 task-*.log 每秒 O_TRUNC 全量重写或 32 KB SQLite WAL 高频流式落盘：终止高噪后台任务、为 rg 添加 --max-columns=500、重定向守护进程 stdout，并及时清理陈旧超大 task-*.log。',
+        evidence: {
+          processName: String(topLangServer.name || 'language_server'),
+          pid: Number(topLangServer.pid) || 0,
+          writeMbPerSec: lsLiveWriteMbPerSec,
+          writeMb: lsWriteMb,
+          writeGb: lsWriteGb,
+          readGb: lsReadGb,
+          oneCorePct: lsOneCorePct,
+          physicalWriteMbPerSec,
+          ipcLikely,
+          oversizedTaskLogCount: taskLogs?.oversizedCount ?? 0,
+          maxTaskLogMb: taskLogs?.largest?.sizeMb ?? 0,
+        },
+      });
+    }
+  }
+
+  const nonAgyRate = Number(topNonAgyWriter?.writeMbPerSec || 0);
+  const unexplainedPhysWrite =
+    physicalWriteMbPerSec !== null
+      ? physicalWriteMbPerSec - Math.max(0, lsLiveWriteMbPerSec || 0)
+      : 0;
+  const hostWriteStorm =
+    (physicalWriteMbPerSec !== null &&
+      physicalWriteMbPerSec >= thresholds.hostPhysicalWriteMbPerSecWarn &&
+      (unexplainedPhysWrite >= 15 || nonAgyRate >= 15)) ||
+    (topNonAgyWriter &&
+      nonAgyRate >= thresholds.runawayProcessWriteMbPerSecWarn &&
+      (physicalWriteMbPerSec === null || physicalWriteMbPerSec >= 5.0));
+
+  if (hostWriteStorm) {
+    const isCrit =
+      (physicalWriteMbPerSec !== null &&
+        physicalWriteMbPerSec >= thresholds.hostPhysicalWriteMbPerSecCritical) ||
+      (nonAgyRate >= thresholds.runawayProcessWriteMbPerSecCritical &&
+        (physicalWriteMbPerSec === null || physicalWriteMbPerSec >= 10.0));
+    const culpritName = topNonAgyWriter ? String(topNonAgyWriter.name || 'process') : 'PhysicalDisk';
+    const culpritPid = topNonAgyWriter ? Number(topNonAgyWriter.pid) || 0 : 0;
+    const culpritWriteGb = topNonAgyWriter ? round1((Number(topNonAgyWriter.writeMb) || 0) / 1024) : 0;
+    findings.push({
+      id: 'host-ssd-write-storm',
+      severity: isCrit ? 'critical' : 'warning',
+      category: 'ssd-wear',
+      summary: topNonAgyWriter
+        ? `检测到宿主机持续高写盘风暴：${culpritName} (PID ${culpritPid}：实时写 ${nonAgyRate} MB/s，累计写 ${culpritWriteGb} GB${physicalWriteMbPerSec !== null ? `，物理盘写 ${physicalWriteMbPerSec} MB/s` : ''})`
+        : `检测到宿主机物理磁盘高写盘风暴（物理盘写 ${physicalWriteMbPerSec} MB/s，IOPS ${physicalDisk?.physicalWriteIops ?? 0}）`,
+      action:
+        '排查高频写盘进程的打开句柄，确认是否存在未轮转日志、反复整文件重写、失控构建产物或大文件持续写入。',
+      evidence: {
+        processName: culpritName,
+        pid: culpritPid,
+        writeMbPerSec: nonAgyRate,
+        writeGb: culpritWriteGb,
+        physicalWriteMbPerSec,
+        physicalWriteIops: physicalDisk?.physicalWriteIops ?? null,
+      },
+    });
+  }
+
   let hasCritical = false;
   let hasWarning = false;
   for (let i = 0; i < findings.length; i += 1) {
@@ -799,6 +1019,8 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
         ? EXIT_CODES.WARNING
         : EXIT_CODES.HEALTHY;
 
+  const cleanByWriteRate = topSpendersState.byWriteRate.map(({ _score, ...rest }) => rest);
+
   return {
     schemaVersion: SCHEMA_VERSION,
     status,
@@ -808,6 +1030,7 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
       byCpu: topSpendersState.byCpu,
       byRam: topSpendersState.byRam,
       byIo: topSpendersState.byIo,
+      byWriteRate: cleanByWriteRate,
     },
   };
 }

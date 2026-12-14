@@ -84,6 +84,12 @@ function sanitizeProcessRow(row, homeDir) {
       Number.isFinite(Number(row.writeMbPerSec))
         ? round1(Number(row.writeMbPerSec))
         : null,
+    writeOpsPerSec:
+      row?.writeOpsPerSec !== null &&
+      row?.writeOpsPerSec !== undefined &&
+      Number.isFinite(Number(row.writeOpsPerSec))
+        ? round1(Number(row.writeOpsPerSec))
+        : null,
     pageFaults: Number(row?.pageFaults) || 0,
     cmd: sanitizeCommandLine(String(row?.cmd || ''), homeDir),
   };
@@ -101,6 +107,29 @@ function insertTop12(list, item, scoreKey) {
   if (list.length > 12) list.pop();
 }
 
+function insertTop12Write(list, item) {
+  const rate = Number(item.writeMbPerSec) || 0;
+  const total = Number(item.writeMb) || 0;
+  if (list.length === 12) {
+    const lastRate = Number(list[11].writeMbPerSec) || 0;
+    const lastTotal = Number(list[11].writeMb) || 0;
+    if (rate < lastRate || (rate === lastRate && total <= lastTotal)) return;
+  }
+  let pos = list.length;
+  while (pos > 0) {
+    const prevRate = Number(list[pos - 1].writeMbPerSec) || 0;
+    const prevTotal = Number(list[pos - 1].writeMb) || 0;
+    if (rate > prevRate || (rate === prevRate && total > prevTotal)) {
+      pos -= 1;
+    } else {
+      break;
+    }
+  }
+  if (pos >= 12) return;
+  list.splice(pos, 0, item);
+  if (list.length > 12) list.pop();
+}
+
 function buildColdPsScript(safeSample, includeDisplays) {
   const displayLine = includeDisplays
     ? `$displays = @(Get-CimInstance Win32_VideoController -Property Name,CurrentRefreshRate,Status -ErrorAction SilentlyContinue | Select-Object Name,CurrentRefreshRate,Status)`
@@ -111,8 +140,9 @@ function buildColdPsScript(safeSample, includeDisplays) {
     `$os = Get-CimInstance Win32_OperatingSystem -Property FreePhysicalMemory,TotalVisibleMemorySize,FreeVirtualMemory,TotalVirtualMemorySize`,
     `$cores = [Environment]::ProcessorCount`,
     `$p1 = @(Get-Process -ErrorAction SilentlyContinue | Select-Object Id,Name,CPU,WorkingSet64,Handles)`,
-    `$cim1 = @(Get-CimInstance Win32_Process -Property ProcessId,ReadTransferCount,WriteTransferCount -ErrorAction SilentlyContinue)`,
+    `$cim1 = @(Get-CimInstance Win32_Process -Property ProcessId,ReadTransferCount,WriteTransferCount,WriteOperationCount -ErrorAction SilentlyContinue)`,
     `$cm1 = @{}; foreach ($c1 in $cim1) { $cm1[[int]$c1.ProcessId] = $c1 }`,
+    `$pd1 = Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter 'Name=''_Total''' -Property DiskWriteBytesPersec,DiskWritesPersec,DiskReadBytesPersec,DiskReadsPersec -ErrorAction SilentlyContinue | Select-Object -First 1`,
     `Start-Sleep -Seconds ${safeSample}`,
     `$p2 = @(Get-Process -ErrorAction SilentlyContinue | Select-Object Id,Name,CPU,WorkingSet64,PrivateMemorySize64,Handles)`,
     `$sampleTsMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()`,
@@ -134,8 +164,9 @@ function buildColdPsScript(safeSample, includeDisplays) {
     `    }`,
     `  } catch {}`,
     `}`,
-    `$cim = @(Get-CimInstance Win32_Process -Property ProcessId,ReadTransferCount,WriteTransferCount,PageFaults,CommandLine -ErrorAction SilentlyContinue)`,
+    `$cim = @(Get-CimInstance Win32_Process -Property ProcessId,ReadTransferCount,WriteTransferCount,WriteOperationCount,PageFaults,CommandLine -ErrorAction SilentlyContinue)`,
     `$cm = @{}; foreach ($c in $cim) { $cm[[int]$c.ProcessId] = $c }`,
+    `$pd2 = Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter 'Name=''_Total''' -Property DiskWriteBytesPersec,DiskWritesPersec,DiskReadBytesPersec,DiskReadsPersec -ErrorAction SilentlyContinue | Select-Object -First 1`,
     `$raw = [System.Collections.Generic.List[object]]::new($p2.Count)`,
     `$rows = @(foreach ($y in $p2) {`,
     `  $pidInt = [int]$y.Id`,
@@ -148,9 +179,11 @@ function buildColdPsScript(safeSample, includeDisplays) {
     `  $gmem = $gpuPidMap[$pidInt]`,
     `  $ciRead = if ($null -ne $ci -and $null -ne $ci.ReadTransferCount) { [double]$ci.ReadTransferCount } else { 0.0 }`,
     `  $ciWrite = if ($null -ne $ci -and $null -ne $ci.WriteTransferCount) { [double]$ci.WriteTransferCount } else { 0.0 }`,
+    `  $ciWriteOps = if ($null -ne $ci -and $null -ne $ci.WriteOperationCount) { [double]$ci.WriteOperationCount } else { 0.0 }`,
     `  $dRead = if ($null -ne $ci1 -and $null -ne $ci1.ReadTransferCount) { [math]::Max(0.0, $ciRead - [double]$ci1.ReadTransferCount) } else { 0.0 }`,
     `  $dWrite = if ($null -ne $ci1 -and $null -ne $ci1.WriteTransferCount) { [math]::Max(0.0, $ciWrite - [double]$ci1.WriteTransferCount) } else { 0.0 }`,
-    `  $null = $raw.Add(@($pidInt, $yCpu, $ciRead, $ciWrite))`,
+    `  $dWriteOps = if ($null -ne $ci1 -and $null -ne $ci1.WriteOperationCount) { [math]::Max(0.0, $ciWriteOps - [double]$ci1.WriteOperationCount) } else { 0.0 }`,
+    `  $null = $raw.Add(@($pidInt, $yCpu, $ciRead, $ciWrite, $ciWriteOps))`,
     `  [PSCustomObject]@{`,
     `    pid = $pidInt`,
     `    name = [string]$y.Name`,
@@ -166,15 +199,29 @@ function buildColdPsScript(safeSample, includeDisplays) {
     `    writeMb = [math]::Round($ciWrite / 1MB, 1)`,
     `    readMbPerSec = [math]::Round($dRead / 1MB / ${safeSample}.0, 2)`,
     `    writeMbPerSec = [math]::Round($dWrite / 1MB / ${safeSample}.0, 2)`,
+    `    writeOpsPerSec = [math]::Round($dWriteOps / ${safeSample}.0, 1)`,
     `    pageFaults = if ($null -ne $ci -and $null -ne $ci.PageFaults) { [int64]$ci.PageFaults } else { 0 }`,
     `    cmd = if ($null -ne $ci -and $ci.CommandLine) { $ci.CommandLine.Substring(0, [Math]::Min(320, $ci.CommandLine.Length)) } else { '' }`,
     `  }`,
     `})`,
     `$pf = @(Get-CimInstance Win32_PageFileUsage -Property Name,AllocatedBaseSize,CurrentUsage,PeakUsage -ErrorAction SilentlyContinue | Select-Object Name,AllocatedBaseSize,CurrentUsage,PeakUsage)`,
+    `$disk = $null`,
+    `$pdRaw = $null`,
+    `if ($null -ne $pd2) {`,
+    `  $pdRaw = @([double]$pd2.DiskWriteBytesPersec, [double]$pd2.DiskWritesPersec, [double]$pd2.DiskReadBytesPersec, [double]$pd2.DiskReadsPersec)`,
+    `  if ($null -ne $pd1) {`,
+    `    $pdW = [math]::Max(0.0, [double]$pd2.DiskWriteBytesPersec - [double]$pd1.DiskWriteBytesPersec)`,
+    `    $pdWO = [math]::Max(0.0, [double]$pd2.DiskWritesPersec - [double]$pd1.DiskWritesPersec)`,
+    `    $pdR = [math]::Max(0.0, [double]$pd2.DiskReadBytesPersec - [double]$pd1.DiskReadBytesPersec)`,
+    `    $pdRO = [math]::Max(0.0, [double]$pd2.DiskReadsPersec - [double]$pd1.DiskReadsPersec)`,
+    `    $disk = [PSCustomObject]@{ physicalWriteMbPerSec = [math]::Round($pdW / 1MB / ${safeSample}.0, 2); physicalWriteIops = [math]::Round($pdWO / ${safeSample}.0, 1); physicalReadMbPerSec = [math]::Round($pdR / 1MB / ${safeSample}.0, 2); physicalReadIops = [math]::Round($pdRO / ${safeSample}.0, 1) }`,
+    `  }`,
+    `}`,
     displayLine,
     `$watch = @($rows | Where-Object { $_.name -imatch '${WATCHED_PROCESS_REGEX_PS}' } | Sort-Object oneCorePct,ramMb -Descending)`,
     `$topCpu = @($rows | Sort-Object oneCorePct -Descending | Select-Object -First 12)`,
     `$topRam = @($rows | Sort-Object ramMb -Descending | Select-Object -First 12)`,
+    `$topWrite = @($rows | Sort-Object writeMbPerSec,writeMb -Descending | Select-Object -First 12)`,
     `[PSCustomObject]@{`,
     `  sampleTsMs = $sampleTsMs`,
     `  logicalCores = [int]$cores`,
@@ -185,10 +232,13 @@ function buildColdPsScript(safeSample, includeDisplays) {
     `  totalVirtualMb = [math]::Round($os.TotalVirtualMemorySize / 1024, 1)`,
     `  pagefiles = $pf`,
     `  displays = $displays`,
+    `  disk = $disk`,
     `  watched = $watch`,
     `  topCpu = $topCpu`,
     `  topRam = $topRam`,
+    `  topWrite = $topWrite`,
     `  _raw = $raw`,
+    `  _pdRaw = $pdRaw`,
     `} | ConvertTo-Json -Depth 4 -Compress`,
   ].join('\n');
 }
@@ -224,8 +274,10 @@ function buildIncrementalPsScript(includeDisplays) {
     `    }`,
     `  } catch {}`,
     `}`,
-    `$cim = @(Get-CimInstance Win32_Process -Property ProcessId,ReadTransferCount,WriteTransferCount,PageFaults,CommandLine -ErrorAction SilentlyContinue)`,
+    `$cim = @(Get-CimInstance Win32_Process -Property ProcessId,ReadTransferCount,WriteTransferCount,WriteOperationCount,PageFaults,CommandLine -ErrorAction SilentlyContinue)`,
     `$cm = @{}; foreach ($c in $cim) { $cm[[int]$c.ProcessId] = $c }`,
+    `$pd = Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter 'Name=''_Total''' -Property DiskWriteBytesPersec,DiskWritesPersec,DiskReadBytesPersec,DiskReadsPersec -ErrorAction SilentlyContinue | Select-Object -First 1`,
+    `$pdRaw = if ($null -ne $pd) { @([double]$pd.DiskWriteBytesPersec, [double]$pd.DiskWritesPersec, [double]$pd.DiskReadBytesPersec, [double]$pd.DiskReadsPersec) } else { $null }`,
     `$rawRows = [System.Collections.Generic.List[object]]::new($p2.Count)`,
     `foreach ($y in $p2) {`,
     `  $pidInt = [int]$y.Id`,
@@ -240,9 +292,10 @@ function buildIncrementalPsScript(includeDisplays) {
     `  $yH = if ($null -ne $y.Handles) { [int]$y.Handles } else { 0 }`,
     `  $cRead = if ($null -ne $ci -and $null -ne $ci.ReadTransferCount) { [double]$ci.ReadTransferCount } else { 0.0 }`,
     `  $cWrite = if ($null -ne $ci -and $null -ne $ci.WriteTransferCount) { [double]$ci.WriteTransferCount } else { 0.0 }`,
+    `  $cWriteOps = if ($null -ne $ci -and $null -ne $ci.WriteOperationCount) { [double]$ci.WriteOperationCount } else { 0.0 }`,
     `  $cPf = if ($null -ne $ci -and $null -ne $ci.PageFaults) { [int64]$ci.PageFaults } else { 0 }`,
-    `  $cCmd = if ($null -ne $ci -and $ci.CommandLine -and ($yWs -ge 67108864 -or $yCpu -ge 2.0 -or $yName -imatch '${WATCHED_PROCESS_REGEX_PS}')) { $ci.CommandLine.Substring(0, [Math]::Min(320, $ci.CommandLine.Length)) } else { '' }`,
-    `  $null = $rawRows.Add(@($pidInt, $yName, $yCpu, $yWs, $yPm, $gDed, $gShr, $yH, $cRead, $cWrite, $cPf, $cCmd))`,
+    `  $cCmd = if ($null -ne $ci -and $ci.CommandLine -and ($yWs -ge 67108864 -or $yCpu -ge 2.0 -or $cWrite -ge 10485760 -or $yName -imatch '${WATCHED_PROCESS_REGEX_PS}')) { $ci.CommandLine.Substring(0, [Math]::Min(320, $ci.CommandLine.Length)) } else { '' }`,
+    `  $null = $rawRows.Add(@($pidInt, $yName, $yCpu, $yWs, $yPm, $gDed, $gShr, $yH, $cRead, $cWrite, $cPf, $cCmd, $cWriteOps))`,
     `}`,
     `$pf = @(Get-CimInstance Win32_PageFileUsage -Property Name,AllocatedBaseSize,CurrentUsage,PeakUsage -ErrorAction SilentlyContinue | Select-Object Name,AllocatedBaseSize,CurrentUsage,PeakUsage)`,
     displayLine,
@@ -257,6 +310,7 @@ function buildIncrementalPsScript(includeDisplays) {
     `  pagefiles = $pf`,
     `  displays = $displays`,
     `  rawRows = $rawRows`,
+    `  _pdRaw = $pdRaw`,
     `} | ConvertTo-Json -Depth 4 -Compress`,
   ].join('\n');
 }
@@ -339,6 +393,7 @@ export function collectWindowsProcessTelemetry(
     const watchedRaw = [];
     const topCpuRaw = [];
     const topRamRaw = [];
+    const topWriteRaw = [];
 
     for (let i = 0; i < rawRows.length; i += 1) {
       const r = rawRows[i];
@@ -356,12 +411,15 @@ export function collectWindowsProcessTelemetry(
       const write = Number(isTuple ? r[9] : r.write) || 0;
       const pf = Number(isTuple ? r[10] : r.pf) || 0;
       const cmd = String((isTuple ? r[11] : r.cmd) || '');
-      nextProcs.set(pid, { cpu, read, write });
+      const writeOps = Number(isTuple ? r[12] : r.writeOps) || 0;
+      nextProcs.set(pid, { cpu, read, write, writeOps });
 
       const prev = prevProcs.get(pid);
       const dCpu = prev ? Math.max(0, cpu - prev.cpu) : 0;
       const dRead = prev ? Math.max(0, read - prev.read) : 0;
       const dWrite = prev ? Math.max(0, write - prev.write) : 0;
+      const dWriteOps =
+        prev && typeof prev.writeOps === 'number' ? Math.max(0, writeOps - prev.writeOps) : null;
 
       const row = {
         pid,
@@ -378,6 +436,7 @@ export function collectWindowsProcessTelemetry(
         writeMb: round1(write / MIB),
         readMbPerSec: Math.round((dRead / MIB / dtSec) * 100) / 100,
         writeMbPerSec: Math.round((dWrite / MIB / dtSec) * 100) / 100,
+        writeOpsPerSec: dWriteOps !== null ? round1(dWriteOps / dtSec) : null,
         pageFaults: pf,
         cmd,
       };
@@ -387,9 +446,26 @@ export function collectWindowsProcessTelemetry(
       }
       insertTop12(topCpuRaw, row, 'oneCorePct');
       insertTop12(topRamRaw, row, 'ramMb');
+      insertTop12Write(topWriteRaw, row);
     }
 
     watchedRaw.sort((a, b) => b.oneCorePct - a.oneCorePct || b.ramMb - a.ramMb);
+
+    let disk = null;
+    const currPd = Array.isArray(parsed._pdRaw) && parsed._pdRaw.length >= 4 ? parsed._pdRaw : null;
+    const prevPd = prevSample?.disk || null;
+    if (currPd && prevPd) {
+      const dW = Math.max(0, Number(currPd[0]) - Number(prevPd[0]));
+      const dWO = Math.max(0, Number(currPd[1]) - Number(prevPd[1]));
+      const dR = Math.max(0, Number(currPd[2]) - Number(prevPd[2]));
+      const dRO = Math.max(0, Number(currPd[3]) - Number(prevPd[3]));
+      disk = {
+        physicalWriteMbPerSec: Math.round((dW / MIB / dtSec) * 100) / 100,
+        physicalWriteIops: round1(dWO / dtSec),
+        physicalReadMbPerSec: Math.round((dR / MIB / dtSec) * 100) / 100,
+        physicalReadIops: round1(dRO / dtSec),
+      };
+    }
 
     const sanitizedByPid = new Map();
     const getSanitized = (r) => {
@@ -405,6 +481,7 @@ export function collectWindowsProcessTelemetry(
       capturedAtMs: nowMs,
       sampleTsMs,
       procs: nextProcs,
+      disk: currPd,
     };
 
     return {
@@ -416,15 +493,29 @@ export function collectWindowsProcessTelemetry(
       totalVirtualMb: round1(Number(parsed.totalVirtualMb) || 0),
       pagefiles,
       displays,
+      disk,
       watched: watchedRaw.map(getSanitized),
       topCpu: topCpuRaw.map(getSanitized),
       topRam: topRamRaw.map(getSanitized),
+      topWrite: topWriteRaw.map(getSanitized),
     };
   }
 
   const watched = toArray(parsed.watched).map((r) => sanitizeProcessRow(r, homeDir));
   const topCpu = toArray(parsed.topCpu).map((r) => sanitizeProcessRow(r, homeDir));
   const topRam = toArray(parsed.topRam).map((r) => sanitizeProcessRow(r, homeDir));
+  const topWrite = toArray(parsed.topWrite).map((r) => sanitizeProcessRow(r, homeDir));
+  const disk =
+    parsed.disk && typeof parsed.disk === 'object'
+      ? {
+          physicalWriteMbPerSec:
+            Math.round((Number(parsed.disk.physicalWriteMbPerSec) || 0) * 100) / 100,
+          physicalWriteIops: round1(Number(parsed.disk.physicalWriteIops) || 0),
+          physicalReadMbPerSec:
+            Math.round((Number(parsed.disk.physicalReadMbPerSec) || 0) * 100) / 100,
+          physicalReadIops: round1(Number(parsed.disk.physicalReadIops) || 0),
+        }
+      : null;
 
   const nextProcs = new Map();
   if (Array.isArray(parsed._raw)) {
@@ -435,10 +526,11 @@ export function collectWindowsProcessTelemetry(
         cpu: Number(tuple[1]) || 0,
         read: Number(tuple[2]) || 0,
         write: Number(tuple[3]) || 0,
+        writeOps: tuple.length >= 5 ? Number(tuple[4]) || 0 : undefined,
       });
     }
   } else {
-    for (const list of [watched, topCpu, topRam]) {
+    for (const list of [watched, topCpu, topRam, topWrite]) {
       for (let i = 0; i < list.length; i += 1) {
         const r = list[i];
         if (!nextProcs.has(r.pid)) {
@@ -455,6 +547,7 @@ export function collectWindowsProcessTelemetry(
     capturedAtMs: nowMs,
     sampleTsMs,
     procs: nextProcs,
+    disk: Array.isArray(parsed._pdRaw) && parsed._pdRaw.length >= 4 ? parsed._pdRaw : null,
   };
 
   return {
@@ -466,9 +559,11 @@ export function collectWindowsProcessTelemetry(
     totalVirtualMb: round1(Number(parsed.totalVirtualMb) || 0),
     pagefiles,
     displays,
+    disk,
     watched,
     topCpu,
     topRam,
+    topWrite,
   };
 }
 
@@ -517,12 +612,14 @@ export function collectHostSnapshot({
       },
       pagefiles: win.pagefiles,
       displays: win.displays,
+      disk: win.disk,
       gpu,
       antigravityRender: summarizeAntigravityRender(win.watched, filesystem.antigravityCache),
       filesystem,
       watched: win.watched,
       topCpu: win.topCpu,
       topRam: win.topRam,
+      topWrite: win.topWrite,
     };
   }
 
@@ -544,11 +641,13 @@ export function collectHostSnapshot({
     },
     pagefiles: [],
     displays: [],
+    disk: null,
     gpu,
     antigravityRender: summarizeAntigravityRender([], filesystem.antigravityCache),
     filesystem,
     watched: [],
     topCpu: [],
     topRam: [],
+    topWrite: [],
   };
 }

@@ -489,7 +489,7 @@ export function roundMetric(value) {
   return Number.isFinite(value) ? +value.toFixed(1) : null;
 }
 
-const RUNTIME_CODE_VERSION_TTL_MS = 2_000;
+const RUNTIME_CODE_VERSION_TTL_MS = 10_000;
 let cachedRuntimeCodeVersion = '';
 let cachedRuntimeCodeVersionExpiresAt = 0;
 

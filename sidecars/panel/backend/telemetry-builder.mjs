@@ -9,6 +9,7 @@
  * 5. 调用 `aggregateMultiWindowUsage` 完成全量多窗口聚合，并组装精简的前端遥测 JSON。
  */
 
+import { existsSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { LOCAL_ENDPOINT_ID } from '../shared/window-bridge-protocol.mjs';
 import {
@@ -60,6 +61,8 @@ const MAX_CONVERSATION_ASSEMBLY_CACHE = 8;
 const MAX_TELEMETRY_SNAPSHOT_ENDPOINTS = 8;
 const MAX_QUICK_STATS_CACHE = 128;
 const MAX_DYNAMIC_MODEL_MAP_CACHE = 4;
+const CLI_STATUS_SNAPSHOT_RUNNING_HEARTBEAT_MS = 12_000;
+const CLI_STATUS_SNAPSHOT_IDLE_HEARTBEAT_MS = 60_000;
 const inFlightTelemetrySources = new Map();
 const trajectoryModelFacts = new WeakMap();
 let agentStepPrepCache = new WeakMap();
@@ -68,6 +71,8 @@ const lastCompletedTelemetrySnapshotsByEndpoint = new Map();
 let tbFormattedUpstreamMemo = new WeakMap();
 const tbQuickStatsCache = new Map();
 const tbDynamicModelMapCache = [];
+let lastCliStatusSnapshotSig = '';
+let lastCliStatusSnapshotWrittenAtMs = 0;
 
 function tbSafeTokenCount(val) {
   if (typeof val === 'number') {
@@ -2235,7 +2240,21 @@ export async function buildTelemetryPayloadInternal(
 
   if (!isRemote && lsRuntimeEndpoint.addr !== 'test.invalid') {
     try {
-      saveJson(CLI_STATUS_SNAPSHOT_FILE, buildCliStatusSnapshot(finalPayload, Date.now()));
+      const snapNowMs = Date.now();
+      const cliSnap = buildCliStatusSnapshot(finalPayload, snapNowMs);
+      const semanticSig = JSON.stringify({ ...cliSnap, updatedAtMs: 0 });
+      const heartbeatMs =
+        Number(cliSnap?.runningCount || 0) > 0
+          ? CLI_STATUS_SNAPSHOT_RUNNING_HEARTBEAT_MS
+          : CLI_STATUS_SNAPSHOT_IDLE_HEARTBEAT_MS;
+      const shouldPersist =
+        semanticSig !== lastCliStatusSnapshotSig ||
+        snapNowMs - lastCliStatusSnapshotWrittenAtMs >= heartbeatMs ||
+        !existsSync(CLI_STATUS_SNAPSHOT_FILE);
+      if (shouldPersist && saveJson(CLI_STATUS_SNAPSHOT_FILE, cliSnap)) {
+        lastCliStatusSnapshotSig = semanticSig;
+        lastCliStatusSnapshotWrittenAtMs = snapNowMs;
+      }
     } catch {
       // 快照落盘属于旁路辅助能力，任何异常绝不阻断主遥测响应
     }
