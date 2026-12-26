@@ -1614,7 +1614,6 @@ export function createWindowBridgeController(options) {
       ((platform === 'win32' || platform === 'darwin' || platform === 'linux') &&
         options?.existsHostFn === undefined)
   );
-  const LEASE_STALE_MS = 30_000;
   const LEASE_HEARTBEAT_MS = 15_000;
   let lastPersistedLeaseSig = '';
   let lastLeaseWriteAtMs = 0;

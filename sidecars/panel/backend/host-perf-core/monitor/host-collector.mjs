@@ -133,9 +133,8 @@ function insertTop12Write(list, item) {
 function buildDisplayEnumLines(includeDisplays) {
   if (!includeDisplays) return [`$displays = @()`];
   return [
-    `$dispSeen = @{}`,
-    `$displays = @(Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*' -ErrorAction SilentlyContinue | Where-Object { $_.DriverDesc } | ForEach-Object { $dn = [string]$_.DriverDesc; if (-not $dispSeen.ContainsKey($dn)) { $dispSeen[$dn] = $true; [PSCustomObject]@{ Name = $dn; CurrentRefreshRate = $null; Status = 'OK' } } })`,
-    `if ($displays.Count -eq 0) { $displays = @(Get-CimInstance Win32_VideoController -Property Name,CurrentRefreshRate,Status -ErrorAction SilentlyContinue | Select-Object Name,CurrentRefreshRate,Status) }`,
+    `$displays = @(Get-CimInstance Win32_PnPEntity -Filter 'PNPClass=''Display'' AND ConfigManagerErrorCode=0' -Property Name,Status -OperationTimeoutSec 4 -ErrorAction SilentlyContinue | ForEach-Object { [PSCustomObject]@{ Name = [string]$_.Name; CurrentRefreshRate = $null; Status = if ($_.Status) { [string]$_.Status } else { 'OK' } } })`,
+    `if ($displays.Count -eq 0) { $displays = @(Get-CimInstance Win32_VideoController -Filter 'ConfigManagerErrorCode=0 OR ConfigManagerErrorCode IS NULL' -Property Name,CurrentRefreshRate,Status -OperationTimeoutSec 3 -ErrorAction SilentlyContinue | Select-Object Name,CurrentRefreshRate,Status) }`,
   ];
 }
 

@@ -560,6 +560,27 @@ export function computeRuntimeCodeVersion(options = {}) {
       // 忽略目录列举异常
     }
   }
+  const hostPerfCoreDir = join(HERE, 'backend', 'host-perf-core');
+  try {
+    if (existsSync(hostPerfCoreDir)) {
+      for (const subName of readdirSync(hostPerfCoreDir)) {
+        const subAbs = join(hostPerfCoreDir, subName);
+        try {
+          for (const fileName of readdirSync(subAbs)) {
+            if (fileName.endsWith('.mjs') || fileName.endsWith('.js')) {
+              candidates.push(join(subAbs, fileName));
+            }
+          }
+        } catch {
+          if (subName.endsWith('.mjs') || subName.endsWith('.js')) {
+            candidates.push(subAbs);
+          }
+        }
+      }
+    }
+  } catch {
+    // 忽略目录列举异常
+  }
   for (const file of candidates) {
     try {
       const st = statSync(file, { throwIfNoEntry: false });

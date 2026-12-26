@@ -496,13 +496,11 @@ export function collectHostManualDiagnostics({
     const ps = [
       `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)`,
       `$svc = Get-Service -Name GlassWire -ErrorAction SilentlyContinue`,
-      `$cimSvc = Get-CimInstance Win32_Service -Filter 'Name=''GlassWire''' -Property Name,StartMode -ErrorAction SilentlyContinue | Select-Object -First 1`,
-      `$dispSeen = @{}`,
-      `$displays = @(Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*' -ErrorAction SilentlyContinue | Where-Object { $_.DriverDesc } | ForEach-Object { $dn = [string]$_.DriverDesc; if (-not $dispSeen.ContainsKey($dn)) { $dispSeen[$dn] = $true; [PSCustomObject]@{ Name = $dn; CurrentRefreshRate = $null } } })`,
-      `if ($displays.Count -eq 0) { $displays = @(Get-CimInstance Win32_VideoController -Property Name,CurrentRefreshRate -ErrorAction SilentlyContinue | Select-Object Name,CurrentRefreshRate) }`,
+      `$displays = @(Get-CimInstance Win32_PnPEntity -Filter 'PNPClass=''Display'' AND ConfigManagerErrorCode=0' -Property Name -OperationTimeoutSec 4 -ErrorAction SilentlyContinue | ForEach-Object { [PSCustomObject]@{ Name = [string]$_.Name; CurrentRefreshRate = $null } })`,
+      `if ($displays.Count -eq 0) { $displays = @(Get-CimInstance Win32_VideoController -Filter 'ConfigManagerErrorCode=0 OR ConfigManagerErrorCode IS NULL' -Property Name,CurrentRefreshRate -OperationTimeoutSec 3 -ErrorAction SilentlyContinue | Select-Object Name,CurrentRefreshRate) }`,
       `[PSCustomObject]@{`,
       `  glasswireStatus = if ($svc) { [string]$svc.Status } else { 'NotInstalled' }`,
-      `  glasswireStartType = if ($cimSvc) { [string]$cimSvc.StartMode } else { 'n/a' }`,
+      `  glasswireStartType = if ($svc -and $svc.StartType) { [string]$svc.StartType } else { 'n/a' }`,
       `  displays = $displays`,
       `} | ConvertTo-Json -Depth 3 -Compress`,
     ].join('\n');

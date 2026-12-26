@@ -1918,7 +1918,7 @@ export async function buildTelemetryPayloadInternal(
       return subLookupEntries;
     };
 
-    if (qsCacheKey) {
+    if (!forceRefresh && qsCacheKey) {
       const cachedQs = tbQuickStatsCache.get(qsCacheKey);
       if (
         cachedQs &&

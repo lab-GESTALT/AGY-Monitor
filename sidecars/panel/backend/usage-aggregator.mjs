@@ -11,7 +11,6 @@ import { stripShortEffortSuffix } from '../shared/model-name-normalization.mjs';
 import { decodeWorkspaceFileUriToPath } from '../shared/workspace-uri.mjs';
 import {
   MEASUREMENT_VERSION,
-  parseIsoMs,
   speedMetric,
 } from '../trajectory-metrics.mjs';
 import { roundMetric } from './config.mjs';
@@ -175,41 +174,6 @@ function uaFormatUpstreamCached(rawUpstream, mInfo) {
   return formatted;
 }
 
-function uaResolveEffectivePricing(pricing, step) {
-  if (!pricing || typeof pricing !== 'object') return null;
-  const phases = pricing.phases;
-  if (!Array.isArray(phases) || phases.length === 0) return pricing;
-  let stepMs = 0;
-  const direct = Number(step?.createdAtMs);
-  if (Number.isFinite(direct) && direct > 0) {
-    stepMs = direct;
-  } else if (typeof step?.createdAt === 'string' && step.createdAt.trim()) {
-    stepMs = parseIsoMs(step.createdAt.trim()) || 0;
-  }
-  if (stepMs <= 0) return pricing;
-  const baseEntry = pricing._basePricing || pricing;
-  const basePhases = baseEntry.phases;
-  if (!Array.isArray(basePhases) || basePhases.length === 0) return pricing;
-  for (let i = 0; i < basePhases.length; i++) {
-    const ph = basePhases[i];
-    if (!ph || typeof ph !== 'object') continue;
-    const fromMs = Number.isFinite(ph.fromMs)
-      ? ph.fromMs
-      : typeof ph.from === 'string' && ph.from.trim()
-        ? parseIsoMs(ph.from.trim()) || -Infinity
-        : -Infinity;
-    const untilMs = Number.isFinite(ph.untilMs)
-      ? ph.untilMs
-      : typeof ph.until === 'string' && ph.until.trim()
-        ? parseIsoMs(ph.until.trim()) || Infinity
-        : Infinity;
-    if (stepMs >= fromMs && stepMs < untilMs) {
-      return ph;
-    }
-  }
-  return baseEntry;
-}
-
 function uaQuickSelect(arr, k) {
   let left = 0;
   let right = arr.length - 1;
@@ -336,23 +300,6 @@ function uaCreateTrendStepCollector() {
 function uaPushTrendStep(collector, tMs, inTok, cacheTok, outTok, thinkTok, respTok, costUsd, unpricedCalls, mInfo, fmtResp) {
   collector.nums.push(tMs, inTok, cacheTok, outTok, thinkTok, respTok, costUsd, unpricedCalls);
   collector.meta.push(mInfo, fmtResp);
-}
-
-function uaComputeStepCostFast(step, pricing, inTok, cacheTok, outTok) {
-  if (!pricing) return null;
-  const effective = uaResolveEffectivePricing(pricing, step);
-  if (!effective) return null;
-  const baseEntry = pricing._basePricing || pricing;
-  const imgOut = effective.imageOutput ?? baseEntry.imageOutput;
-  const outRate =
-    step?.isImageGenStep && typeof imgOut === 'number' && Number.isFinite(imgOut) && imgOut > 0
-      ? imgOut
-      : effective.output;
-  return (
-    (inTok / 1_000_000) * effective.input +
-    (cacheTok / 1_000_000) * effective.cache +
-    (outTok / 1_000_000) * outRate
-  );
 }
 
 /**
@@ -693,7 +640,8 @@ export function buildScopedModelBreakdown(steps, resolveStepModel) {
       st.responseTokens !== undefined && st.responseTokens !== null
         ? safeTok(st.responseTokens)
         : Math.max(0, outTok - thinkTok);
-    const stepCost = uaComputeStepCostFast(st, mInfo.pricing, inTok, cacheTok, outTok);
+    const effectivePricing = resolveStepPricing(st, mInfo.pricing);
+    const stepCost = computeStepCost(st, effectivePricing);
     accumulateStepIntoModelMap(
       perModelStats,
       st,
@@ -2808,11 +2756,12 @@ export function aggregateConsumptionPresetBundle(params) {
               ? safeTok(st.responseTokens)
               : Math.max(0, outTok - thinkTok);
           const stepTotalTokens = inTok + cacheTok + outTok;
-          const stepCost = uaComputeStepCostFast(st, mInfo.pricing, inTok, cacheTok, outTok);
+          const effectivePricing = resolveStepPricing(st, mInfo.pricing);
+          const stepCost = computeStepCost(st, effectivePricing);
           const resolvedCost = Number.isFinite(stepCost) ? stepCost : 0;
           const unpriced = stepCost === null ? 1 : 0;
-          const savedCost = mInfo.pricing
-            ? (cacheTok / 1_000_000) * Math.max(0, mInfo.pricing.input - mInfo.pricing.cache)
+          const savedCost = effectivePricing
+            ? (cacheTok / 1_000_000) * Math.max(0, effectivePricing.input - effectivePricing.cache)
             : 0;
           const speedTtft = uaComputeStepSpeedAndTtft(st);
           const speedRate = speedTtft.speedRate;
@@ -3252,11 +3201,12 @@ export function aggregateConsumptionPresetBundle(params) {
             ? safeTok(st.responseTokens)
             : Math.max(0, outTok - thinkTok);
         const stepTotalTokens = inTok + cacheTok + outTok;
-        const stepCost = uaComputeStepCostFast(st, mInfo.pricing, inTok, cacheTok, outTok);
+        const effectivePricing = resolveStepPricing(st, mInfo.pricing);
+        const stepCost = computeStepCost(st, effectivePricing);
         const resolvedCost = Number.isFinite(stepCost) ? stepCost : 0;
         const unpriced = stepCost === null ? 1 : 0;
-        const savedCost = mInfo.pricing
-          ? (cacheTok / 1_000_000) * Math.max(0, mInfo.pricing.input - mInfo.pricing.cache)
+        const savedCost = effectivePricing
+          ? (cacheTok / 1_000_000) * Math.max(0, effectivePricing.input - effectivePricing.cache)
           : 0;
         const speedTtft = uaComputeStepSpeedAndTtft(st);
         const speedRate = speedTtft.speedRate;

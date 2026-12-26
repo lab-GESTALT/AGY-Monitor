@@ -13,7 +13,10 @@ import { createTrajectorySqliteLedger } from '../backend/trajectory-sqlite-ledge
 import {
   aggregateConsumptionPresetBundle,
   aggregateMultiWindowUsage,
+  aggregateSelectedWindowUsage,
+  buildScopedModelBreakdown,
 } from '../backend/usage-aggregator.mjs';
+import { createStepModelResolver, resolveStepPricing, computeStepCost } from '../backend/model-pricing.mjs';
 import { MEASUREMENT_VERSION, MODEL_IDENTITY_VERSION } from '../trajectory-metrics.mjs';
 
 function encodeVarint(val) {
@@ -352,4 +355,96 @@ test('usage-aggregator: partial preset rollover bumps usageRevision and clears s
   assert.equal(resolveCount, 0);
   assert.equal(bundleT2.usageRevision, bundleT1.usageRevision);
   assert.equal(bundleT2.ranges['24h'].account.calls, 0);
+});
+
+test('usage-aggregator: long-context pricing parity holds across scoped breakdown, selected window, multi-window, and preset bundle', (t) => {
+  const fakeNow = Date.parse('2026-12-26T04:00:00.000Z');
+  t.mock.method(Date, 'now', () => fakeNow);
+
+  const cacheStore = createTrajectoryCacheStore({ cachePath: null, loadJson: () => null });
+  const endpoint = { id: 'remote:test-long-context', isRemote: true, store: cacheStore };
+  const lcStep = {
+    stepIndex: 0,
+    modelKey: 'MODEL_PLACEHOLDER_M37',
+    responseModel: 'gemini-3.1-pro-high',
+    createdAtMs: fakeNow - 60_000,
+    inputTokens: 150_000,
+    cacheReadTokens: 100_000,
+    outputTokens: 10_000,
+    thinkingTokens: 0,
+    responseTokens: 10_000,
+    isComplete: true,
+  };
+  cacheStore.setCachedTrajectory('conv-lc-parity', {
+    cascadeId: 'conv-lc-parity',
+    title: 'Long Context Parity',
+    appSource: 'standalone',
+    steps: [lcStep],
+  });
+
+  const resolveStepModel = createStepModelResolver({});
+  const mInfo = resolveStepModel(lcStep);
+  const effPricing = resolveStepPricing(lcStep, mInfo.pricing);
+  const expectedCost = +computeStepCost(lcStep, effPricing).toFixed(2);
+  const expectedSaved = +(
+    (lcStep.cacheReadTokens / 1_000_000) *
+    Math.max(0, effPricing.input - effPricing.cache)
+  ).toFixed(2);
+  assert.equal(expectedCost, 0.82);
+  assert.equal(expectedSaved, 0.36);
+
+  const scoped = buildScopedModelBreakdown([lcStep], resolveStepModel);
+  assert.equal(scoped[0].costUsd, expectedCost);
+
+  const single = aggregateSelectedWindowUsage({
+    filterOpts: { range: 'today' },
+    activeCascadeId: 'conv-lc-parity',
+    resolveStepModel,
+    endpoint,
+  });
+  assert.equal(single.finalizedSelectedAccount.costUsd, expectedCost);
+  assert.equal(single.finalizedSelectedAccount.savedCostUsd, expectedSaved);
+  assert.equal(single.finalizedSelectedSession.costUsd, expectedCost);
+
+  const multi = aggregateMultiWindowUsage({
+    filterOpts: { range: 'today' },
+    activeCascadeId: 'conv-lc-parity',
+    resolveStepModel,
+    endpoint,
+  });
+  assert.equal(multi.finalizedSelectedAccount.costUsd, expectedCost);
+  assert.equal(multi.finalizedSelectedAccount.savedCostUsd, expectedSaved);
+  assert.equal(multi.finalizedPresets.today.account.costUsd, expectedCost);
+  assert.equal(multi.finalizedPresets.today.account.savedCostUsd, expectedSaved);
+
+  const preset = aggregateConsumptionPresetBundle({
+    activeCascadeId: 'conv-lc-parity',
+    resolveStepModel,
+    endpoint,
+  });
+  assert.equal(preset.ranges.today.account.costUsd, expectedCost);
+  assert.equal(preset.ranges.today.account.savedCostUsd, expectedSaved);
+  assert.equal(preset.ranges.all.account.costUsd, expectedCost);
+  assert.equal(preset.ranges.all.account.savedCostUsd, expectedSaved);
+
+  // Also exercise the non-partitioned multi-range fallback path in aggregateConsumptionPresetBundle
+  const customPartialEndpoint = {
+    id: 'remote:test-long-context-fallback',
+    isRemote: true,
+    store: cacheStore,
+  };
+  const preSingle = aggregateSelectedWindowUsage({
+    filterOpts: { range: '7d' },
+    activeCascadeId: 'conv-lc-parity',
+    resolveStepModel,
+    endpoint: customPartialEndpoint,
+  });
+  assert.equal(preSingle.finalizedSelectedAccount.costUsd, expectedCost);
+  const presetFallback = aggregateConsumptionPresetBundle({
+    activeCascadeId: 'conv-lc-parity',
+    resolveStepModel,
+    endpoint: customPartialEndpoint,
+  });
+  assert.equal(presetFallback.ranges.today.account.costUsd, expectedCost);
+  assert.equal(presetFallback.ranges.today.account.savedCostUsd, expectedSaved);
 });

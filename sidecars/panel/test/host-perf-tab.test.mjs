@@ -2593,17 +2593,42 @@ test('App lazy-mounts HostPerfView on first tab switch while keeping 4-tab shell
     assert.equal(app.refs.settingsView, null, 'SettingsView must remain unmounted until first visit');
 
     uiStore.setState({ activeView: 'host_perf' }, { sync: true });
-    assert.notEqual(app.refs.hostPerfView, null, 'HostPerfView must mount lazily on switching to host_perf');
+    const mountedRef = app.refs.hostPerfView;
+    assert.notEqual(mountedRef, null, 'HostPerfView must mount lazily on switching to host_perf');
     assert.ok(
       app.el.querySelector('.host-perf-mem-footer'),
       'Mounted HostPerfView DOM should be attached inside viewport-stage'
     );
-    assert.equal(app.refs.hostPerfView.el.hasAttribute('hidden'), false);
+    assert.equal(mountedRef.el.hasAttribute('hidden'), false);
+
+    // Switching language and toggling tabs back and forth must reuse the same HostPerfView instance
+    setI18nLanguage('en-US');
+    uiStore.setState({ activeView: 'overview' }, { sync: true });
+    assert.equal(mountedRef.el.hasAttribute('hidden'), true);
+    uiStore.setState({ activeView: 'host_perf' }, { sync: true });
+    assert.equal(app.refs.hostPerfView, mountedRef, 'HostPerfView must not double-mount on revisit');
+    assert.equal(mountedRef.el.hasAttribute('hidden'), false);
   } finally {
     app.destroy();
     setI18nLanguage(prevLang);
     uiStore.setState(prevUi, { sync: true });
     telemetryStore.setState(prevTel, { sync: true });
+  }
+});
+
+test('computeRuntimeCodeVersion detects mtime bumps inside backend/host-perf-core subdirectories', async () => {
+  const { computeRuntimeCodeVersion } = await import('../backend/config.mjs');
+  const coreFile = path.join(PANEL_DIR, 'backend', 'host-perf-core', 'monitor', 'host-collector.mjs');
+  const prevStat = fs.statSync(coreFile);
+  const vBefore = computeRuntimeCodeVersion({ force: true });
+  const bumpedSec = Math.floor(Date.now() / 1000) + 120;
+  try {
+    fs.utimesSync(coreFile, bumpedSec, bumpedSec);
+    const vAfter = computeRuntimeCodeVersion({ force: true });
+    assert.notEqual(vAfter, vBefore, 'updating a host-perf-core module must bump runtime code version');
+  } finally {
+    fs.utimesSync(coreFile, prevStat.atime, prevStat.mtime);
+    computeRuntimeCodeVersion({ force: true });
   }
 });
 
