@@ -1180,6 +1180,8 @@ html[data-standalone="true"][data-modern-ui="true"] .app-shell {
   justify-content: center;
   height: 18px;
   line-height: 18px;
+  overflow: hidden;
+  overflow: clip;
 }
 
 :host([data-modern-ui="true"]) .wm-slot-text.wm-ctx-pct[data-od-active="1"],
@@ -1187,42 +1189,84 @@ html[data-standalone="true"][data-modern-ui="true"] .app-shell {
 [data-modern-ui="true"] .wm-slot-text.wm-ctx-pct[data-od-active="1"],
 [data-modern-ui="true"] .wm-multi-label[data-od-active="1"] {
   justify-content: flex-start;
+  overflow-x: visible;
+  overflow-y: clip;
+}
+
+:host([data-modern-ui="true"]) .wm-od-group,
+[data-modern-ui="true"] .wm-od-group {
+  display: inline-flex;
+  align-items: center;
+  position: relative;
+  height: 18px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
 }
 
 :host([data-modern-ui="true"]) .wm-od-digit,
 [data-modern-ui="true"] .wm-od-digit {
   display: inline-block;
   position: relative;
+  min-width: 1ch;
   height: 18px;
   line-height: 18px;
   overflow: hidden;
+  overflow: clip;
   vertical-align: top;
   text-align: center;
   font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
 }
 
 :host([data-modern-ui="true"]) .wm-od-track,
 [data-modern-ui="true"] .wm-od-track {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  transform: translate3d(0, calc(var(--od-val, 0) * -18px), 0);
-  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  display: block;
+  position: relative;
+  height: 18px;
+  line-height: 18px;
 }
 
-@starting-style {
-  :host([data-modern-ui="true"]) .wm-od-track,
-  [data-modern-ui="true"] .wm-od-track {
-    transform: translate3d(0, 0, 0);
-  }
-}
-
-:host([data-modern-ui="true"]) .wm-od-cell,
-[data-modern-ui="true"] .wm-od-cell {
+:host([data-modern-ui="true"]) .wm-od-current,
+[data-modern-ui="true"] .wm-od-current {
   display: block;
   height: 18px;
   line-height: 18px;
-  flex-shrink: 0;
+}
+
+:host([data-modern-ui="true"]) .wm-od-old,
+[data-modern-ui="true"] .wm-od-old {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 18px;
+  line-height: 18px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+:host([data-modern-ui="true"]) .wm-od-group > .wm-od-old[data-od-align="left"],
+[data-modern-ui="true"] .wm-od-group > .wm-od-old[data-od-align="left"] {
+  left: 0;
+  right: auto;
+  text-align: left;
+}
+
+:host([data-modern-ui="true"]) .wm-od-group > .wm-od-old[data-od-align="right"],
+[data-modern-ui="true"] .wm-od-group > .wm-od-old[data-od-align="right"] {
+  left: auto;
+  right: 0;
+  text-align: right;
+}
+
+:host([data-modern-ui="true"]) .wm-od-old[data-od-dir="up"],
+[data-modern-ui="true"] .wm-od-old[data-od-dir="up"] {
+  top: -100%;
+}
+
+:host([data-modern-ui="true"]) .wm-od-old[data-od-dir="down"],
+[data-modern-ui="true"] .wm-od-old[data-od-dir="down"] {
+  top: 100%;
 }
 
 :host([data-modern-ui="true"]) .wm-od-static,
@@ -1235,8 +1279,6 @@ html[data-standalone="true"][data-modern-ui="true"] .app-shell {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :host([data-modern-ui="true"]) .wm-od-track,
-  [data-modern-ui="true"] .wm-od-track,
   :host([data-modern-ui="true"]) .wm-cap-slot,
   :host([data-modern-ui="true"]) .wm-cap-slot .wm-slot-text,
   :host([data-modern-ui="true"]) .wm-multi-label,

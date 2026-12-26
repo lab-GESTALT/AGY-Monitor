@@ -138,6 +138,25 @@ export const TopSessionHeader = defineComponent({
     const statusText = h('span', { text: t('header.statusLive') });
     const statusTag = h('span', { className: 'status-tag' }, [statusIcon, statusText]);
 
+    let spinStarted = null;
+    let spinTimer = null;
+    function syncRefreshAnimation(syncing) {
+      if (syncing) {
+        if (spinTimer) clearTimeout(spinTimer);
+        spinTimer = null;
+        spinStarted = Date.now();
+        patchClasses(refreshBtn, { 'is-spinning': true });
+      } else if (spinStarted !== null && !spinTimer) {
+        const finish = () => {
+          spinStarted = spinTimer = null;
+          patchClasses(refreshBtn, { 'is-spinning': false });
+        };
+        const remaining = 220 - Math.max(0, Date.now() - spinStarted);
+        if (remaining > 0) spinTimer = setTimeout(finish, remaining);
+        else finish();
+      }
+    }
+
     const refreshBtn = h(
       'button',
       {
@@ -342,7 +361,7 @@ export const TopSessionHeader = defineComponent({
       const isError = telSt.syncState === 'error';
       const isRunning = Boolean(aggregated?.isRunning || telemetry?.activeConversation?.isRunning);
 
-      patchClasses(refreshBtn, { 'is-spinning': isSyncing });
+      syncRefreshAnimation(isSyncing);
       patchAttr(refreshBtn, 'disabled', isSyncing);
 
       if (isSyncing) {
@@ -425,6 +444,7 @@ export const TopSessionHeader = defineComponent({
       unsubTelemetry();
       unsubI18n();
       unsubVisibility();
+      if (spinTimer) clearTimeout(spinTimer);
       convSelect.destroy();
     });
 

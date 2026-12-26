@@ -24,6 +24,11 @@ import {
   normalizeTopbarCapsuleSlots,
 } from './config.mjs';
 import {
+  normalizeEffortToken,
+  normalizeGeminiElementLabel,
+  splitModelLabelAndEffort,
+} from '../shared/model-name-normalization.mjs';
+import {
   classifyCacheTier,
   classifySpeedTier,
   classifyStepCostTier,
@@ -613,28 +618,18 @@ export function cliDisplayWidth(rawStr) {
 }
 
 /**
- * 拆分 CLI 模型显示名与推理档位（例如将 `"Gemini 4 Hydrogen (Medium)"` 拆为 `"Gemini 4 Hydrogen"` + `"medium"`，
- * 与 `agy` 原生 `stripEffortSuffix` 显示效果一致）。
+ * 拆分 CLI 模型显示名与推理档位（例如将 `"Gemini Hydrogen (Medium)"` / `"Gemini Neon Extra High"`
+ * 拆为 `"Gemini Hydrogen"` + `"medium"` / `"Gemini Neon"` + `"xhigh"`，与 `agy` 原生显示效果一致）。
  *
  * @param {unknown} rawModelName
  * @param {unknown} [rawEffort]
  * @returns {{ modelName: string, effort: string }}
  */
 export function parseCliModelAndEffort(rawModelName, rawEffort = '') {
-  const cleanModel = String(rawModelName || '').trim();
-  let modelName = cleanModel;
-  let inferredEffort = '';
-  const suffixMatch = cleanModel.match(/^(.*?)\s*\((minimal|low|medium|high|max|xhigh)\)\s*$/i);
-  if (suffixMatch) {
-    modelName = suffixMatch[1].trim();
-    inferredEffort = suffixMatch[2].toLowerCase();
-  }
-  const explicitEffort = String(rawEffort || '')
-    .trim()
-    .replace(/^EFFORT_/i, '')
-    .toLowerCase();
+  const { modelName: splitName, effort: inferredEffort } = splitModelLabelAndEffort(rawModelName);
+  const explicitEffort = normalizeEffortToken(rawEffort);
   return {
-    modelName,
+    modelName: normalizeGeminiElementLabel(splitName),
     effort: explicitEffort || inferredEffort,
   };
 }

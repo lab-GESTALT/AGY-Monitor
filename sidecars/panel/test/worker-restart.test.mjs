@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { stripModuleSyntax } from '../scripts/build-bundle.mjs';
+import { isLocalHostRequest, isTrustedSidecarRequest } from '../backend/http-helpers.mjs';
 import { BRIDGE_API_ROUTE_DEFS } from '../shared/window-bridge-protocol.mjs';
 
 const mainUrl = new URL('../main.mjs', import.meta.url);
@@ -42,14 +43,15 @@ function startSidecar(t) {
     api(path, handler, method) { routes.set(`${method} ${path}`, handler); }
   }
   runInNewContext(source, {
-    Worker, SidecarApp, BRIDGE_API_ROUTE_DEFS, isLocalHostRequest: () => true,
+    Worker, SidecarApp, BRIDGE_API_ROUTE_DEFS, isLocalHostRequest, isTrustedSidecarRequest,
     URL, Response, Date, setTimeout, clearTimeout, process: { env: {}, once() {} },
   });
   return {
     workers,
     tick: (ms) => t.mock.timers.tick(ms),
-    get: () => routes.get('GET /api/telemetry')(),
-    post: () => routes.get('POST /api/settings')({}),
+    get: (req) => routes.get('GET /api/telemetry')(undefined, req),
+    post: (data = {}, req) => routes.get('POST /api/settings')(data, req),
+    relaunch: (req) => routes.get('POST /api/bridge/relaunch')({}, req),
   };
 }
 
@@ -165,4 +167,107 @@ test('an intentional hot reload swaps the recovering worker immediately and serv
   assert.equal(workers.length, 3);
   tick(30_000);
   assert.equal(workers.length, 3);
+});
+
+test('SidecarApp handleProtectedApi enforces cross-host LAN isolation and JSON Content-Type on mutating POST routes', async (t) => {
+  const { get, post, relaunch } = startSidecar(t);
+
+  // Remote-SSH cross-port loopback GET and JSON POST pass
+  assert.equal(
+    (
+      await get({
+        headers: {
+          host: '127.0.0.1:41892',
+          origin: 'http://127.0.0.1:52341',
+          'sec-fetch-site': 'cross-site',
+        },
+      })
+    ).status,
+    200
+  );
+  assert.equal(
+    (
+      await post(
+        { language: 'en-US' },
+        {
+          headers: {
+            host: '127.0.0.1:41892',
+            origin: 'http://127.0.0.1:52341',
+            'content-type': 'application/json',
+            'sec-fetch-site': 'cross-site',
+          },
+        }
+      )
+    ).status,
+    200
+  );
+
+  // Simple POST (text/plain or missing Content-Type with Origin) is blocked on mutating routes
+  assert.equal(
+    (
+      await relaunch({
+        headers: {
+          host: '127.0.0.1:41892',
+          origin: 'http://127.0.0.1:3000',
+          'content-type': 'text/plain',
+        },
+      })
+    ).status,
+    403
+  );
+  assert.equal(
+    (
+      await relaunch({
+        headers: {
+          host: '127.0.0.1:41892',
+          origin: 'http://127.0.0.1:3000',
+        },
+      })
+    ).status,
+    403
+  );
+
+  // Cross-host RFC1918 peer targeting localhost or another private IP is blocked even for GET
+  assert.equal(
+    (
+      await get({
+        headers: {
+          host: '127.0.0.1:41892',
+          origin: 'http://192.168.1.99:8080',
+          'sec-fetch-site': 'cross-site',
+        },
+      })
+    ).status,
+    403
+  );
+  assert.equal(
+    (
+      await get({
+        headers: {
+          host: '10.11.98.15:41892',
+          origin: 'http://192.168.1.99:8080',
+          'sec-fetch-site': 'cross-site',
+        },
+      })
+    ).status,
+    403
+  );
+
+  // Same-host RFC1918 cross-port GET & JSON POST pass
+  assert.equal(
+    (
+      await post(
+        { language: 'zh-CN' },
+        {
+          headers: {
+            host: '10.11.98.15:41892',
+            origin: 'http://10.11.98.15:52341',
+            'content-type': 'application/json; charset=utf-8',
+            'sec-fetch-site': 'cross-site',
+          },
+        }
+      )
+    ).status,
+    200
+  );
 });

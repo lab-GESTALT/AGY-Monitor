@@ -12,7 +12,7 @@ import {
   normalizeClientUiTheme,
 } from '../core/appearance.js';
 import { h, patchAttr, patchClasses, patchText } from '../core/domPatch.js';
-import { createBrandIcon, createSvgIcon } from '../icons/SvgIcon.js';
+import { createBrandIcon, createSvgIcon, patchSvgIcon } from '../icons/SvgIcon.js';
 import { i18nStore, normalizeI18nLanguage, setI18nLanguage, t } from '../i18n/index.js';
 import {
   normalizeClientModelDisplayMode,
@@ -72,7 +72,7 @@ function getMountModeOptions() {
 
 export const SettingsView = defineComponent({
   name: 'SettingsView',
-  setup({ onCleanup }) {
+  setup({ onCleanup, props }) {
     let viewScrollbar = null;
     const refreshScroll = () => {
       if (viewScrollbar) {
@@ -89,6 +89,7 @@ export const SettingsView = defineComponent({
     let draftWindowMountMode = 'composer';
     let latestSettings = null;
     let latestCloudStatus = null;
+    let latestWindowBridge = null;
     let displayTimer = null;
     let displaySaveSeq = 0;
     let maintTimer = null;
@@ -96,6 +97,9 @@ export const SettingsView = defineComponent({
     let resetConfirmArmed = false;
     let isRebuilding = false;
     let isResetting = false;
+    let noTargetsSinceMs = props.noTargetsSinceMs || 0;
+    let noTargetsDiagTimer = null;
+    const NO_TARGETS_DIAG_DELAY_MS = 12_000;
 
     const displayStatusText = h('span', {
       className: 'text-muted',
@@ -240,6 +244,7 @@ export const SettingsView = defineComponent({
         const nextMode = normalizeClientWindowMountMode(val);
         draftWindowMountMode = nextMode;
         windowMountSelect.setValue(nextMode);
+        renderBridgeMountDiag(latestWindowBridge);
         refreshScroll();
         void persistQuickPatch({
           windowMountMode: nextMode,
@@ -247,6 +252,14 @@ export const SettingsView = defineComponent({
         });
       },
     });
+
+    const mountDiagIcon = createSvgIcon('clock', { size: 12 });
+    const mountDiagText = h('span', { className: 'settings-mount-diag-text', text: '' });
+    const mountDiagRow = h(
+      'div',
+      { className: 'settings-mount-diag', role: 'status', hidden: true },
+      [mountDiagIcon, mountDiagText]
+    );
 
     const appearancePanel = h('section', { className: 'panel' }, [
       h('div', { className: 'panel-header' }, [
@@ -262,6 +275,7 @@ export const SettingsView = defineComponent({
       h('div', { className: 'form-row' }, [fontLabelEl, fontScaleSwitch.el]),
       h('div', { className: 'form-row' }, [modelFormatLabelEl, stepModelSelect.el]),
       h('div', { className: 'form-row' }, [mountModeLabelEl, windowMountSelect.el]),
+      mountDiagRow,
     ]);
 
     // Card 2: 数据与维护 (版本与价格同步 + 重建缓存 / 恢复默认)
@@ -513,6 +527,57 @@ export const SettingsView = defineComponent({
       });
     }
 
+    function clearNoTargetsDiagTimer() {
+      if (noTargetsDiagTimer) {
+        clearTimeout(noTargetsDiagTimer);
+        noTargetsDiagTimer = null;
+      }
+    }
+
+    function renderBridgeMountDiag(wb) {
+      latestWindowBridge = wb || null;
+      const state = String(wb?.state || '').trim();
+      const targets = Number(wb?.targets || 0);
+      const isNoTargets =
+        draftWindowMountMode !== 'sidebar' &&
+        wb?.enabled !== false &&
+        state === 'no_targets';
+
+      if (!isNoTargets) {
+        noTargetsSinceMs = 0;
+        clearNoTargetsDiagTimer();
+        patchAttr(mountDiagRow, 'hidden', true);
+        patchText(mountDiagText, '');
+        return;
+      }
+
+      const nowMs = Date.now();
+      if (!noTargetsSinceMs) {
+        noTargetsSinceMs = nowMs;
+      }
+      const elapsedMs = nowMs - noTargetsSinceMs;
+      if (elapsedMs < NO_TARGETS_DIAG_DELAY_MS) {
+        patchAttr(mountDiagRow, 'hidden', true);
+        if (!noTargetsDiagTimer) {
+          noTargetsDiagTimer = setTimeout(() => {
+            noTargetsDiagTimer = null;
+            renderBridgeMountDiag(latestWindowBridge);
+            refreshScroll();
+          }, Math.max(50, NO_TARGETS_DIAG_DELAY_MS - elapsedMs));
+        }
+        return;
+      }
+
+      clearNoTargetsDiagTimer();
+      patchSvgIcon(mountDiagIcon, targets > 0 ? 'warning' : 'clock');
+      patchText(
+        mountDiagText,
+        targets > 0 ? t('settings.bridge.diagMountFailed') : t('settings.bridge.diagWaitingWindow')
+      );
+      patchClasses(mountDiagRow, { 'is-warn': targets > 0 });
+      patchAttr(mountDiagRow, 'hidden', false);
+    }
+
     function renderCloudStatus(cs) {
       if (!cs) return;
       latestCloudStatus = cs;
@@ -577,6 +642,7 @@ export const SettingsView = defineComponent({
       if (latestCloudStatus) {
         renderCloudStatus(latestCloudStatus);
       }
+      renderBridgeMountDiag(latestWindowBridge);
     }
 
     viewScrollbar = CustomScrollbar({
@@ -586,12 +652,25 @@ export const SettingsView = defineComponent({
 
     const rootEl = h('div', { className: 'settings-view-root' }, [viewScrollbar.el]);
 
+    function syncBridgeStateAlways() {
+      const telemetry = telemetryStore.getState().telemetry;
+      if (telemetry?.settings) {
+        draftWindowMountMode = normalizeClientWindowMountMode(
+          telemetry.settings.windowMountMode,
+          telemetry.settings.enableWindowOverlay
+        );
+      }
+      renderBridgeMountDiag(telemetry?.windowBridge);
+    }
+
     function syncActiveTab() {
+      syncBridgeStateAlways();
       const ui = uiStore.getState();
       if (getVisibleMonitorView(ui) !== 'settings') return;
       const telemetry = telemetryStore.getState().telemetry;
       if (telemetry?.settings) renderGeneralSettings(telemetry.settings);
       if (telemetry?.cloudStatus) renderCloudStatus(telemetry.cloudStatus);
+      renderBridgeMountDiag(telemetry?.windowBridge);
       refreshScroll();
     }
 
@@ -601,6 +680,7 @@ export const SettingsView = defineComponent({
       (st) => ({
         settings: st.telemetry?.settings,
         cloudStatus: st.telemetry?.cloudStatus,
+        windowBridge: st.telemetry?.windowBridge,
       }),
       syncActiveTab
     );
@@ -622,6 +702,7 @@ export const SettingsView = defineComponent({
       if (displayTimer) clearTimeout(displayTimer);
       if (maintTimer) clearTimeout(maintTimer);
       if (resetConfirmTimer) clearTimeout(resetConfirmTimer);
+      clearNoTargetsDiagTimer();
       unsubTelemetry();
       unsubUi();
       unsubI18n();

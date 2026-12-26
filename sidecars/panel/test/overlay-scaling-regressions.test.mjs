@@ -960,7 +960,7 @@ test('ConsumptionView models table supports 3-state column sorting and preserves
     table.querySelectorAll('tbody tr').map((tr) => tr.querySelector('td.col-model').textContent);
 
   assert.equal(ths.length, 8);
-  assert.deepEqual(readRowNames(), ['4-neon-high', '4-argon-fast', '4-hydrogen-high'], 'default order is tokens desc');
+  assert.deepEqual(readRowNames(), ['neon high', 'argon-fast', 'hydrogen high'], 'default order is tokens desc');
 
   const costTh = ths[3];
   const costBtn = costTh.querySelector('button.cons-th-sort-btn');
@@ -972,12 +972,12 @@ test('ConsumptionView models table supports 3-state column sorting and preserves
   costBtn.onclick({ stopPropagation() {} });
   assert.equal(costTh.getAttribute('aria-sort'), 'descending');
   assert.equal(costTh.classList.contains('is-sorted'), true);
-  assert.deepEqual(readRowNames(), ['4-hydrogen-high', '4-neon-high', '4-argon-fast']);
+  assert.deepEqual(readRowNames(), ['hydrogen high', 'neon high', 'argon-fast']);
 
   // Clicking via th directly also works cleanly
   costTh.onclick();
   assert.equal(costTh.getAttribute('aria-sort'), 'ascending');
-  assert.deepEqual(readRowNames(), ['4-neon-high', '4-hydrogen-high', '4-argon-fast']);
+  assert.deepEqual(readRowNames(), ['neon high', 'hydrogen high', 'argon-fast']);
 
   // Locale switch updates header label span without clobbering .step-sort-icon or button
   setI18nLanguage('en-US');
@@ -989,7 +989,7 @@ test('ConsumptionView models table supports 3-state column sorting and preserves
   costBtn.onclick({ stopPropagation() {} });
   assert.equal(costTh.getAttribute('aria-sort'), 'none');
   assert.equal(costTh.classList.contains('is-sorted'), false);
-  assert.deepEqual(readRowNames(), ['4-neon-high', '4-argon-fast', '4-hydrogen-high'], '3rd click restores default order');
+  assert.deepEqual(readRowNames(), ['neon high', 'argon-fast', 'hydrogen high'], '3rd click restores default order');
 });
 
 test('overlay.css uses scalable --fs-* font tokens with zero hardcoded pixel font sizes', () => {

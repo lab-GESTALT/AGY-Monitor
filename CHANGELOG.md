@@ -2,6 +2,144 @@
 
 All notable changes to **AGY Monitor** are documented in this file.
 
+## [1.3.10] - 2026-12
+
+### 更新内容
+
+- 适配新版 Gemini 模型命名并补齐定价目录：为 `Gemini Neon / Carbon / Argon / Hydrogen / Helium / Helix` 补全无 `4` 键名（含 `gemini-carbon-*`、`gemini-argon-*` 及其历史费率阶段与部署别名），统一前后端模型标签、短名、编排器标注与历史用量归并，并在运行时加载与上游价格同步工作流中自动保持新旧键双向对齐。
+- 优化思考强度展示格式：简洁模式下保留模型本体连字符，思考强度改用空格分隔（如 `neon high`、`3.8-flash high`、`opus-5.5 xhigh`）；完整模式下原始上游 ID 已含档位时原样保留，未含档位时以空格补显（如 `gemini-neon high`、`gemini-3.8-flash-n high`），悬停提示保留原始上游 ID，同时统一新旧及空格/连字符格式的颜色映射。
+- 修复编排器与多档位解析边界：修复不透明 `gemini-pro-orchestrator` 与历史占位符的计价优先级，支持空格分隔的模型与档位名称（如 `Gemini Neon Extra High`、`Orchestrator Gemini Neon High`），CLI `statusLine` 避免重复展示思考强度，步骤表模型筛选与列宽测算同步统一。
+- 完善文档视觉展示：为中英文 README 补充深色模式预览图与透明背景图标，并同步更新设置页及文档中的模型名称示例。
+
+### What's Changed
+
+- Adopt updated Gemini model naming and expand pricing catalog coverage: add non-`4` catalog entries for `Gemini Neon / Carbon / Argon / Hydrogen / Helium / Helix` (including `gemini-carbon-*` and `gemini-argon-*` with historical rate phases and deployment aliases), unify model labels, short names, orchestrator annotations, and historical usage aggregation across frontend and backend, and maintain bidirectional alias parity in runtime catalog loading and upstream pricing sync.
+- Refine thinking-effort display formatting: keep hyphens inside model names while separating trailing thinking effort with a space in short mode (e.g. `neon high`, `3.8-flash high`, `opus-5.5 xhigh`); in full mode, preserve raw upstream IDs that already include a tier verbatim and append space-separated effort only when absent (e.g. `gemini-neon high`, `gemini-3.8-flash-n high`) with raw IDs in tooltips, keeping deterministic model colors consistent across formats.
+- Fix orchestrator pricing and effort-parsing edge cases: resolve pricing priority for opaque `gemini-pro-orchestrator` routes and legacy placeholders, parse space-separated model and effort labels (e.g. `Gemini Neon Extra High`, `Orchestrator Gemini Neon High`), prevent duplicate effort display in CLI `statusLine`, and align step-table model filtering and width measurement.
+- Polish documentation assets: add dark-mode preview screenshots and a transparent icon to the English and Chinese READMEs, and update model name examples across settings and documentation.
+
+[Full Changelog](https://github.com/infinitex233/AGY-Monitor/compare/v1.3.9...v1.3.10)
+
+## [1.3.9] - 2026-12
+
+### 更新内容
+
+- 全面兼容 Antigravity 2.40+ / 2.42.0 Remote-SSH 窗口识别与跨端口 Sidecar 请求（#7，感谢 @YuanLearned）：支持 `(SSH: <host>)` 与 `[SSH: <host>]` 锚定标题识别、`window.__APP_CONFIG__` 缺失场景的双信号宿主校验，以及内置 Sidecar 对跨端口回环与同主机内网地址的访问校验（保持严格同主机限制与写接口 `Content-Type: application/json` 校验，独立 Web 面板 `standalone.mjs` 维持原回环约束）。
+- 增强远端 SSH RPC 回退、多目标故障转移与双控制器租约稳定性：在远端窗口 RPC 中为 `/connect-websocket` 预留动态预算并缓存已验证的 WS 传输通道，按剩余目标均分多窗口故障转移超时；延长桥接租约 TTL 至 30 秒，新增活跃 Leader 守卫、控制器级引用计数续租心跳与停止前优先释放租约机制，并支持同轮多窗口并发同步与未注册端点事件唤醒。
+- 提升 Remote-SSH 遥测性能与重连数据一致性：不再阻塞等待云端定价目录同步，在无法直连 Tier-1 时并行获取模型与轨迹数据，为 503 重启态请求增加可取消退避与跨通道端点校验；按连接代次与冻结签名隔离重连后的轨迹缓存写入、去重请求与 Tier-2 熔断状态，并将多窗口 `(baseUrl, csrfToken)` 作为原子连接对同步（大小写标题切换不再误触发缓存失效）。
+- 升级提示：若通过应用内热更新从 `v1.3.8` 及更早版本升级，因 Sidecar 父进程（`main.mjs`）常驻宿主网关，请重启一次 Antigravity 以使跨端口请求校验立即生效。
+
+### What's Changed
+
+- Support Antigravity 2.40+ / 2.42.0 Remote-SSH windows and cross-port Sidecar requests (#7, thanks @YuanLearned): recognize anchored `(SSH: <host>)` and `[SSH: <host>]` titles, add dual-signal host verification when `window.__APP_CONFIG__` is absent, and allow same-host cross-port loopback and RFC1918 requests in the embedded Sidecar (enforcing same-host isolation and `application/json` checks on mutating POST routes while keeping `standalone.mjs` strictly loopback-only).
+- Improve remote SSH RPC fallback, multi-target failover, and dual-controller lease resilience: reserve dynamic `/connect-websocket` fallback budgets with cached WS transport selection, distribute failover timeouts across all remaining CDP targets, extend the bridge lease TTL to 30s with live-leader guards, ref-counted controller heartbeats, early lease release on stop, within-poll concurrent window sync, and event-driven wakeups for newly registering remote endpoints.
+- Optimize Remote-SSH telemetry throughput and reconnect isolation: stop blocking remote telemetry on cloud pricing catalog sync, parallelize model and session fetches when Tier-1 direct RPC is unavailable, add abortable backoff retries and endpoint-switch guards on transient 503 responses, isolate stale reconnect trajectory cache writes, in-flight dedup keys, and Tier-2 circuit-breaker state by connection generation, and keep multi-window `(baseUrl, csrfToken)` pairs atomic with case-insensitive host label checks.
+- Upgrade note: when upgrading via in-app hot update from `v1.3.8` or earlier, restart Antigravity once so the resident Sidecar parent process (`main.mjs`) loads the updated cross-port origin check.
+
+[Full Changelog](https://github.com/infinitex233/AGY-Monitor/compare/v1.3.8...v1.3.9)
+
+## [1.3.8] - 2026-12
+
+### 更新内容
+
+- 优化「页内悬浮窗」默认尺寸与贴边锚点：默认尺寸调整为 `418×618` 并直接贴紧右下角 `12px` 拖动边界（空闲态完整展示 3 条调用明细，运行中任务态收紧任务卡片垂直间距以完整显示首行模型与下伸部），默认状态下无法继续向右下方向拖动。
+- 改进紧凑悬浮窗明细表的跨字体列宽适配：在 `>= 5` 列的紧凑布局下自动对齐前 5 列至「缓存命中率」（右侧「费用」列横向滚动可见），并在开启子代理徽章（`has-agent-badge`）或轮次导轨（`has-turn-rail`）时自动从模型列回收宽度、少于 5 列或拉宽窗口时恢复无截断自动列宽。
+- 修复悬浮窗手势持久化与缩放边界问题：贴边阻断拖动/缩放或拖离后拖回原位不再误写入存储或固化动态默认锚点，同时允许期间到达的外部状态更新正常补放；修复缩小视口下拖动边角单轴缩放覆盖未变动轴尺寸及极窄侧栏默认宽拖回跳变的问题。
+- 更新中英文 README 全部 5 张预览图，并将原右侧辅助栏预览卡片替换为新的「页内悬浮窗」视图。
+
+### What's Changed
+
+- Refine the default in-page floating panel geometry to `418×618` anchored flush against the bottom-right `12px` drag boundary (fitting 3 detail rows cleanly when idle and tightening the single running-task card's vertical spacing so Row 1 clears descenders across 100%–200% DPI), eliminating outward down-right drift from the default position.
+- Stabilize compact floating step-table column sizing across host fonts and long model names: tables with 5+ columns cleanly fit the first 5 columns through Cache while keeping Cost accessible via horizontal scroll, reclaim width when subagent badges (`has-agent-badge`) or turn rails (`has-turn-rail`) widen column 1, and preserve unconstrained auto-sizing for fewer-column layouts or widened panels.
+- Fix floating gesture persistence and resize edge cases: blocked outward drags/resizes and return-to-origin gestures no longer write storage or freeze dynamic bottom-right reanchoring (and still flush deferred external state), shrunken-viewport corner resizes preserve unchanged preferred axes independently, and sub-min-width sidebar defaults no longer snap on return-to-origin drags.
+- Refresh all 5 preview screenshots in the English and Chinese READMEs and update the fourth preview card to showcase the In-Page Floating Window view.
+
+[Full Changelog](https://github.com/infinitex233/AGY-Monitor/compare/v1.3.7...v1.3.8)
+
+## [1.3.7] - 2026-12
+
+### 更新内容
+
+- 新增 **Gemini Helium** 全思考档位（含 `Extra` / `xhigh` 与 `Minimal`）及 Orchestrator Worker 别名（`orchestrator-worker-helium`、`gemini-(4-)?helium-worker-agy`）定价与识别（输入 `$1.50` / 缓存 `$0.075` / 输出 `$7.50`），同步补齐 Hydrogen Worker 别名（`orchestrator-worker-hydrogen`、`gemini-(4-)?hydrogen-worker-agy`）在完整模式下的真实上游 ID 展示。
+- 新增 **Gemini Nano Banana 3**（及 `nano-banana-2.1`）定价与计费支持，覆盖 8K 输出档位（`11,340` tokens / `$0.3402`）与直接超分（`task: "upscale"`，输入每图 `1,120` tokens、输出按实际解码档位且受请求档位封顶），并升级图片计费缓存版本（`imageGenTelemetry: 2`）以自动重算受影响的历史会话。
+- 新增 **GPT-6.3 Astra**、**GPT-6.3 Astra Healthcare**、**GPT-6.1 Terra Healthcare** 与 **GPT-6 Luna Healthcare** 定价；核对 Anthropic Claude 官方目录确认主力模型基础费率无变动。
+- 全面支持官方长上下文阶梯费率（`longContext`）：覆盖 OpenAI GPT `>272K`（含 `gpt-5.6` 促销阶段与 `gpt-5.6-cyber`）、Google Gemini 3.1 Pro `>200K` 与 Anthropic Claude Haiku 5.5 `>100K`，并确保旧版剥离过 `longContext` 的云端缓存在升级合并时不会覆盖随包长上下文费率。
+- 隔离显式 Orchestrator Worker（`orchestrator-worker-*`、`*-worker-agy`）的身份、定价与上游回退映射，避免冲突占位符或动态目录借用编排器/其他模型单价或互相污染上游展示；统一后端、CLI `statusLine` 与前端的 `Extra` / `Minimal` 档位归一化。
+
+### What's Changed
+
+- Add pricing and model recognition for **Gemini Helium** across all thinking tiers (including `Extra` / `xhigh` and `Minimal`) and Orchestrator Worker aliases (`orchestrator-worker-helium`, `gemini-(4-)?helium-worker-agy`) at `$1.50` input / `$0.075` cache / `$7.50` output, and preserve true upstream IDs for Hydrogen Worker aliases (`orchestrator-worker-hydrogen`, `gemini-(4-)?hydrogen-worker-agy`) in full display mode.
+- Add **Gemini Nano Banana 3** (and `nano-banana-2.1`) pricing and usage estimation, including the 8K output tier (`11,340` tokens / `$0.3402`), direct upsampling (`task: "upscale"` at `1,120` input tokens/image with actual-resolution output billing capped at the requested tier), and an `imageGenTelemetry: 2` cache bump to automatically recompute legacy cached sessions.
+- Add **GPT-6.3 Astra**, **GPT-6.3 Astra Healthcare**, **GPT-6.1 Terra Healthcare**, and **GPT-6 Luna Healthcare** pricing, and verify no base rate changes or new flagship releases in Anthropic Claude's active catalog.
+- Support official long-context tiered pricing (`longContext`) across OpenAI GPT (`>272K`, including `gpt-5.6` promotional phases and `gpt-5.6-cyber`), Google Gemini 3.1 Pro (`>200K`), and Anthropic Claude Haiku 5.5 (`>100K`), preserving bundled `longContext` rates when merging legacy cloud caches stripped by older plugin versions.
+- Isolate explicit Orchestrator Worker (`orchestrator-worker-*`, `*-worker-agy`) identity, pricing, and upstream fallback mappings so workers never inherit conflicting planner/model rates or pollute subsequent non-worker steps, and unify `Extra` / `Minimal` effort normalization across backend, CLI `statusLine`, and frontend formatters.
+
+[Full Changelog](https://github.com/infinitex233/AGY-Monitor/compare/v1.3.6...v1.3.7)
+
+## [1.3.6] - 2026-12
+
+### 更新内容
+
+- 修复本地 SQLite 摘要中已处于 `CASCADE_RUN_STATUS_CANCELING` 且保留 `notFullyIdle` 的中止会话被误提升为 `RUNNING` 并长期计入实时运行会话的问题（#6，感谢 @thierrymorel266-ops），同步补充 `raw_summary` Protobuf 与 `runningConversations` 回归覆盖。
+- 修复 `killed=true` 且残留 `RUNNING` 状态的本地 SQLite 摘要未归位为 `IDLE` 的问题，并在摘要索引条目中补齐 `killed` 字段。
+- 修复 CLI `statusLine` 在父会话为 `IDLE`/`CANCELING`（含多层嵌套子代理及根会话缺少本地 `.db/.pb` 文件）而子代理仍在运行时漏算活跃会话数的问题，与面板会话族统计口径对齐。
+- CLI `statusLine` 新增识别官方 `stdin` 审批等待字段 `tool_confirmation_pending`，并收紧 `subagents` 状态解析（支持官方 `running` / `waiting` 状态白名单并忽略异常或终态条目）。
+- 修复 Linux 桌面环境下 Language Server 发现逻辑的 `/proc` 测试隔离，使进程与监听端口探测在注入虚拟 `procFs` 或 mock 命令时不再穿透宿主机 `/proc`。
+
+### What's Changed
+
+- Exclude SQLite session summaries explicitly marked `CASCADE_RUN_STATUS_CANCELING` with `notFullyIdle=true` from being promoted to `RUNNING` in the live running session count (#6, thanks @thierrymorel266-ops), and add isolated `raw_summary` Protobuf and `runningConversations` regression tests.
+- Normalize `killed=true` SQLite summaries with stale `RUNNING` status to `CASCADE_RUN_STATUS_IDLE` and expose `killed` on local summary index entries.
+- Count active session families consistently in the CLI `statusLine` when a parent session is `IDLE` or `CANCELING` while subagents are still running, including multi-level nested subagent chains and missing root `.db`/`.pb` files.
+- Detect the official CLI `stdin` `tool_confirmation_pending` approval flag in `statusLine`, and tighten `stdin` `subagents` active filtering with an allowlist for official `status` values (`running` / `waiting`) while rejecting malformed or terminal entries.
+- Isolate Linux `/proc` process and listening-port discovery in `ls-discovery.mjs` when tests inject `procFs` or mocked command runners so host `/proc` processes do not leak into unit tests.
+
+[Full Changelog](https://github.com/infinitex233/AGY-Monitor/compare/v1.3.5...v1.3.6)
+
+## [1.3.5] - 2026-12
+
+### 更新内容
+
+- 加快桌面胶囊挂载，收起时只传输摘要，展开时立即请求完整数据。减少重复的模型查询和后台文件检查。
+- 切回窗口时，如果当前会话已变化，展开的面板会用一次请求同步新会话和用量数据。
+- 修复现代界面下胶囊数字滚动时高低不齐的问题，数值或单位变化后数字保持对齐。
+- 长会话的步骤列表支持增量更新，修订号不匹配时自动回退到完整数据。减少图表、隐藏视图和未变化元素的重复渲染，并缩小前端资源体积。
+- 修复普通子代理或 Swarm 工蜂刚启动、尚未生成正式记录时可能导致遥测失败的问题。
+
+### What's Changed
+
+- Speed up desktop capsule mounting, send summaries while collapsed, and request full data immediately on expansion. Reduce repeated model lookups and background file checks.
+- Refresh the new conversation and usage data in one request when returning to an open panel after a conversation change.
+- Fix uneven digit alignment in the Modern UI capsule during transitions and after value or unit changes.
+- Update long step lists incrementally with a full refresh on revision mismatch. Reduce redundant chart, hidden-view and DOM work and shrink bundled assets.
+- Fix telemetry failures when newly spawned subagents or Swarm workers have no session record yet.
+
+[Full Changelog](https://github.com/infinitex233/AGY-Monitor/compare/v1.3.4...v1.3.5)
+
+## [1.3.4] - 2026-12
+
+### 更新内容
+
+- **Antigravity Desktop 2.40.0 HTTP 主窗口挂载修复与安全加固**（修复 #5，感谢 @icexxl 反馈）：
+  - 兼容 Antigravity Desktop `2.40.0`（`Electron 44.9.1`）将主窗口目标地址由 `https://127.0.0.1:<port>` 切换为 `http://127.0.0.1:<port>` 的变化，`isAntigravityMainPageTarget()` 同时支持 HTTP/HTTPS 本地回环有效端口并排除 IDE 扩展聊天参数（`extensionView`/`extensionVariant`），同时优先保留显式挂载在 IDE `workbench.html` 祖先链下的子页面。
+  - 新增第二阶段桌面与无祖先 IDE 聊天目标身份核验（`isConfirmedDesktopTarget` / `isConfirmedIdeChatTarget`），在注册端点、授予动态 Origin 权限、预取首帧遥测与注入脚本前完成同源与宿主交叉印证，防止本地开发服务（如 `localhost:3000`）或伪造页面被误注入或污染 IDE 路由。
+  - 保持静态 `isAllowedBridgeOrigin()` 严格不变，按 CDP 端口归属动态管理已验证 HTTP 回环源（含单端口不可达宽限与请求期过期校验、关窗/禁用即时吊销、热重启本机 Hub 预置与单飞快速恢复）；同步加固 `stop()`、`notifySettingChanged()`、实时页面导航守卫及多隧道 SSH Tier-2 远端 RPC 按目标 Origin 校验，并按协议扩展 HTTP-only Hub 的 SSH 分类判断。
+- **2.40.0 宿主界面适配与设置页轻量诊断**：
+  - 顶栏宽度计算优先读取右侧容器实际 `paddingRight`（不再依赖已移除的 `div.h-screen.w-screen`），固定定位备用锚点兼容移除 `top-0` 的 `div.absolute.right-0` 祖先并校验视口交集；输入框挂载新增 `[data-testid="permissions-selector-trigger"]` Tier-1 精确匹配，与新版原生上下文指示器和谐共存。
+  - 保持全局横幅静默，在「偏好设置 → 显示方式」下方新增 12 秒防抖诊断提示（区分等待可挂载窗口与检测到窗口但挂载未成功），并在跨标签页切换时持续跟踪恢复状态。
+
+### What's Changed
+
+- **Antigravity Desktop 2.40.0 HTTP Main-Window Mounting Fix & Security Hardening** (fixes #5, thanks @icexxl):
+  - Restored overlay mounting on Antigravity Desktop `2.40.0` (`Electron 44.9.1`), where main window CDP targets moved from `https://127.0.0.1:<port>` to `http://127.0.0.1:<port>`: updated `isAntigravityMainPageTarget()` to accept validated HTTP/HTTPS loopback targets while excluding `extensionView`/`extensionVariant` query parameters, and preserved parent-linked IDE `workbench.html` child pages.
+  - Added Stage-2 identity verification (`isConfirmedDesktopTarget` / `isConfirmedIdeChatTarget`) before remote endpoint registration, dynamic Origin authorization, telemetry prefetch, and script injection so unrelated local HTTP dev servers (e.g. `localhost:3000`) or spoofed unanchored pages never receive tokens, telemetry, or IDE route association.
+  - Kept static `isAllowedBridgeOrigin()` strict and replaced the dynamic allowlist with per-CDP-port managed HTTP Origin entries featuring request-time grace expiry, immediate revocation on close/disable, and hot-restart recovery via live Hub seeding plus bounded single-flight discovery; hardened `stop()`, `notifySettingChanged()`, live navigation guards across all sensitive CDP operations, per-target SSH failover Origin binding, and protocol-aware HTTP-only Hub classification.
+- **2.40.0 Host DOM Hardening & Settings Mount Diagnostics**:
+  - Updated titlebar width measurement to prioritize computed `rightGroup` `paddingRight` (no longer relying on the removed `div.h-screen.w-screen`), extended `findNativeTopRightAnchor()` for `div.absolute.right-0` wrappers without `top-0` with viewport-intersection checks, and added an exact Tier-1 `[data-testid="permissions-selector-trigger"]` composer anchor coexisting cleanly with the new native context indicator.
+  - Kept the global banner quiet for `no_targets` and added a 12-second debounced diagnostic hint under Preferences → Display Mode distinguishing waiting-for-window vs. mount-failed states, tracking bridge recovery across tab switches.
+
+[Full Changelog](https://github.com/infinitex233/AGY-Monitor/compare/v1.3.3...v1.3.4)
+
 ## [1.3.3] - 2026-12
 
 ### 更新内容

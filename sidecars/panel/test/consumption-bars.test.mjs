@@ -62,7 +62,7 @@ test('Perceptual model colors are stable across list orders and model display in
     sourceLabels: ['Gemini 4 Carbon (Low)'],
     label: 'Gemini 4 Carbon (Low)',
   };
-  assert.equal(getCanonicalModelColorSeed(appMergedCarbon), '4-carbon');
+  assert.equal(getCanonicalModelColorSeed(appMergedCarbon), 'carbon');
   const singleModeModels = mergeModelsByDisplayName(
     [
       {
@@ -75,13 +75,15 @@ test('Perceptual model colors are stable across list orders and model display in
     ],
     { modelDisplayMode: 'upstream', showUpstreamModel: true }
   );
-  assert.equal(singleModeModels[0].displayText, '4-carbon-low');
+  assert.equal(singleModeModels[0].displayText, '4-carbon low');
 
   // Arbitrary future models work without hardcoding
   const future = resolveDeterministicModelColor('Gemini 9 Krypton (Ultra)');
   assert.match(future, /^hsl\(\d+\s+\d+%\s+\d+%\)$/);
   assert.equal(future, resolveDeterministicModelColor('  gemini 9   krypton (ultra) '));
   assert.equal(resolveDeterministicModelColor(cliMergedCarbon), resolveDeterministicModelColor(cliMergedCarbon.label));
+  assert.equal(resolveDeterministicModelColor('Gemini 4 Carbon'), resolveDeterministicModelColor('Gemini Carbon'));
+  assert.equal(resolveDeterministicModelColor(appMergedCarbon), resolveDeterministicModelColor('carbon'));
   assert.equal(resolveDeterministicModelColor(appMergedCarbon), resolveDeterministicModelColor('4-carbon'));
 });
 
@@ -665,13 +667,24 @@ test('selectConsumptionTimeRange serves prefetched presets with 0 network calls,
   const forced = fetchTelemetry({ force: true });
   await Promise.resolve();
   resolveStalePoll();
-  await new Promise(setImmediate);
+  // The response now commits immediately. Only the spinner keeps its original
+  // minimum duration, so a subsequent selection must survive that feedback.
+  assert.equal((await forced).consumption.selectedRange.key, 'today');
+  assert.equal(telemetryStore.getState().syncState, 'synced');
   await selectConsumptionTimeRange('30d');
-  assert.equal((await forced).consumption.selectedRange.key, '30d');
   await new Promise(setImmediate);
   assert.equal(telemetryStore.getState().telemetry.consumption.selectedRange.key, '30d');
   assert.equal(telemetryStore.getState().telemetry.consumption.revision, 9);
   assert.equal(requestedUrls.filter((url) => url.includes('range=30d') && url.includes('scope=consumption')).length, 2);
+
+  // A selection while the forced request itself is in flight must still win.
+  await selectConsumptionTimeRange('today');
+  const nextForce = fetchTelemetry({ force: true });
+  await Promise.resolve();
+  await selectConsumptionTimeRange('30d');
+  resolveStalePoll();
+  assert.equal((await nextForce).consumption.selectedRange.key, '30d');
+  assert.equal(telemetryStore.getState().telemetry.consumption.selectedRange.key, '30d');
 
   // 4. TrendAreaChart >90d heatmap builds all cells cleanly via DocumentFragment when available
   const { document } = createMockDom();

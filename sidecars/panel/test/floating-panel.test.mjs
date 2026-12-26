@@ -21,7 +21,7 @@ import { WINDOW_BRIDGE_KEY } from '../shared/window-bridge-protocol.mjs';
 import { DEFAULT_SETTINGS_SCHEMA, normalizeFullSettings } from '../backend/settings-schema.mjs';
 import { createMockDom, MockDomNode } from './mock-dom.mjs';
 
-const DEFAULT_LAYOUT = { x: 840, y: 160, width: 420, height: 620, collapsed: false, locked: false };
+const DEFAULT_LAYOUT = { x: 850, y: 170, width: 418, height: 618, collapsed: false, locked: false };
 
 function makeStorage(initialValue = null) {
   let value = initialValue;
@@ -94,22 +94,52 @@ function makeController(t, { storage = makeStorage(), ...options } = {}) {
 test('floating default anchors bottom-right with compact width, clears the left sidebar and fits small viewports', (t) => {
   const normal = makeController(t);
   assert.deepEqual(normal.layout(), DEFAULT_LAYOUT);
+  // Default position is already flush with the bottom-right viewport limit, so blocked outward gestures
+  // must stay no-ops without writing storage or freezing dynamic bottom-right reanchoring.
+  drag(normal.bar, 120, 120);
+  drag(normal.right, 120, 0);
+  drag(normal.bottom, 0, 120);
+  drag(normal.corner, 120, 120);
+  // Dragging away and returning to the exact starting point before release also does not persist.
+  pointer(normal.bar, 'pointerdown', 850, 170);
+  pointer(normal.bar, 'pointermove', 800, 120);
+  pointer(normal.bar, 'pointermove', 850, 170);
+  pointer(normal.bar, 'pointerup', 850, 170);
+  assert.deepEqual(normal.layout(), DEFAULT_LAYOUT);
+  assert.equal(normal.storage.writes.length, 0);
+  normal.viewport.width = 1440;
+  normal.viewport.height = 900;
+  normal.controller.reflow();
+  assert.deepEqual(normal.layout(), { ...DEFAULT_LAYOUT, x: 1010, y: 270 });
+  normal.viewport.width = 1280;
+  normal.viewport.height = 800;
+  normal.controller.reflow();
+  assert.deepEqual(normal.layout(), DEFAULT_LAYOUT);
+
+  // External state arriving during a blocked drag is still applied after pointerup.
+  const externalRect = { x: 200, y: 120, width: 460, height: 500 };
+  pointer(normal.bar, 'pointerdown', 850, 170);
+  pointer(normal.bar, 'pointermove', 920, 220);
+  normal.controller.applyExternalState({ rect: externalRect, collapsed: false, locked: false });
+  pointer(normal.bar, 'pointerup', 920, 220);
+  assert.deepEqual(normal.layout(), { ...externalRect, collapsed: false, locked: false });
+
   const scaled = makeController(t, { getScale: () => 1.25, getSidebarRight: () => 490 });
-  assert.deepEqual(scaled.layout(), { ...DEFAULT_LAYOUT, x: 767, y: 53, width: 493, height: 727 });
+  assert.deepEqual(scaled.layout(), { ...DEFAULT_LAYOUT, x: 771, y: 52, width: 497, height: 736 });
   scaled.viewport.height = 960;
   scaled.controller.reflow();
-  assert.deepEqual(scaled.layout(), { ...DEFAULT_LAYOUT, x: 735, y: 165, width: 525, height: 775 });
+  assert.deepEqual(scaled.layout(), { ...DEFAULT_LAYOUT, x: 746, y: 176, width: 522, height: 772 });
   scaled.viewport.width = 920;
   scaled.controller.reflow();
   const narrow = scaled.layout();
   assert.ok(narrow.x >= 502);
-  assert.equal(narrow.x + narrow.width, 900);
-  assert.equal(narrow.y + narrow.height, 940);
-  assert.ok(Math.abs(narrow.width / narrow.height - 420 / 620) < 0.005);
+  assert.equal(narrow.x + narrow.width, 908);
+  assert.equal(narrow.y + narrow.height, 948);
+  assert.ok(Math.abs(narrow.width / narrow.height - 418 / 618) < 0.005);
   scaled.viewport.width = 800;
   scaled.controller.reflow();
   assert.ok(scaled.layout().x >= 502);
-  assert.equal(scaled.layout().x + scaled.layout().width, 780);
+  assert.equal(scaled.layout().x + scaled.layout().width, 788);
   scaled.viewport.width = 214;
   scaled.viewport.height = 176;
   scaled.controller.reflow();
@@ -120,9 +150,9 @@ test('floating default anchors bottom-right with compact width, clears the left 
 
 test('floating drag and resize clamp the rect and persist only completed gestures', (t) => {
   const { bar, right, bottom, corner, storage, layout, layouts, controller, viewport } = makeController(t);
-  pointer(bar, 'pointerdown', 840, 160);
+  pointer(bar, 'pointerdown', 850, 170);
   assert.equal(bar.hasPointerCapture(1), true);
-  pointer(bar, 'pointermove', 842, 161);
+  pointer(bar, 'pointermove', 852, 171);
   assert.deepEqual(layout(), DEFAULT_LAYOUT);
   pointer(bar, 'pointermove', 100, 100, { pointerId: 2 });
   assert.deepEqual(layout(), DEFAULT_LAYOUT);
@@ -133,7 +163,7 @@ test('floating drag and resize clamp the rect and persist only completed gesture
   pointer(bar, 'pointerup', 100, 100);
   assert.equal(bar.hasPointerCapture(1), false);
   assert.deepEqual(storage.writes, [
-    { rect: { x: 100, y: 100, width: 420, height: 620 }, collapsed: false, locked: false },
+    { rect: { x: 100, y: 100, width: 418, height: 618 }, collapsed: false, locked: false },
   ]);
 
   drag(right, -900, 400);
@@ -195,7 +225,7 @@ test('floating lock blocks pointer changes, reset keeps default dynamic after re
 
   drag(bar, -160, -40);
   controller.toggleLocked();
-  const locked = { ...DEFAULT_LAYOUT, x: 680, y: 120, locked: true };
+  const locked = { ...DEFAULT_LAYOUT, x: 690, y: 130, locked: true };
   assert.deepEqual(layout(), locked);
   drag(bar, -120, -30);
   drag(corner, -120, -30);
@@ -211,12 +241,12 @@ test('floating lock blocks pointer changes, reset keeps default dynamic after re
     getViewport: () => ({ width: 1600, height: 900 }),
   });
   assert.deepEqual(wideReload.layout(), {
-    x: 1160, y: 260, width: 420, height: 620, collapsed: false, locked: true,
+    x: 1170, y: 270, width: 418, height: 618, collapsed: false, locked: true,
   });
 
   controller.setCollapsed(true);
   drag(pill, 300, 300);
-  assert.equal(layout().x, 840);
+  assert.equal(layout().x, 850);
   pill.dispatchEvent({ type: 'click', detail: 1 });
   assert.equal(layout().collapsed, false);
   controller.toggleLocked();
@@ -224,7 +254,7 @@ test('floating lock blocks pointer changes, reset keeps default dynamic after re
   drag(pill, 400, 900);
   assert.deepEqual(layout(), { x: 1052, y: 752, width: 216, height: 36, collapsed: true, locked: false });
   assert.deepEqual(storage.writes.at(-1), {
-    rect: { x: 1052, y: 752, width: 420, height: 620 },
+    rect: { x: 1052, y: 752, width: 418, height: 618 },
     collapsed: true,
     locked: false,
   });
@@ -233,7 +263,7 @@ test('floating lock blocks pointer changes, reset keeps default dynamic after re
   pointer(pill, 'pointerdown', 20, 20);
   pointer(pill, 'pointerup', 22, 21);
   pill.dispatchEvent({ type: 'click', detail: 1 });
-  assert.deepEqual(layout(), { ...DEFAULT_LAYOUT, x: 848, y: 168 });
+  assert.deepEqual(layout(), DEFAULT_LAYOUT);
 });
 
 test('floating merges cross-window storage updates, tolerates corrupt or unavailable storage, and discards mid-drag on dispose', (t) => {
@@ -241,11 +271,11 @@ test('floating merges cross-window storage updates, tolerates corrupt or unavail
   const winA = makeController(t, { storage });
   const winB = makeController(t, { storage });
   drag(winA.bar, -380, -20);
-  assert.equal(winA.layout().x, 460);
+  assert.equal(winA.layout().x, 470);
   // Window B toggles lock without clobbering Window A's saved rect
   winB.controller.toggleLocked();
   assert.deepEqual(storage.writes.at(-1), {
-    rect: { x: 460, y: 140, width: 420, height: 620 },
+    rect: { x: 470, y: 150, width: 418, height: 618 },
     collapsed: false,
     locked: true,
   });
@@ -257,7 +287,7 @@ test('floating merges cross-window storage updates, tolerates corrupt or unavail
   const reopened = makeController(t, { storage: original.storage });
   assert.deepEqual(reopened.layout(), original.layout());
   reopened.pill.dispatchEvent({ type: 'click', detail: 0 });
-  assert.deepEqual(reopened.layout(), { ...DEFAULT_LAYOUT, x: 720, y: 140, locked: true });
+  assert.deepEqual(reopened.layout(), { ...DEFAULT_LAYOUT, x: 730, y: 150, locked: true });
 
   for (const invalid of ['not JSON', '{"rect":{"x":10,"y":10,"width":-1,"height":20}}']) {
     assert.deepEqual(makeController(t, { storage: makeStorage(invalid) }).layout(), DEFAULT_LAYOUT);
@@ -267,8 +297,8 @@ test('floating merges cross-window storage updates, tolerates corrupt or unavail
   const disposalStorage = makeStorage();
   const midDrag = makeController(t, { storage: disposalStorage });
   pointer(midDrag.bar, 'pointerdown', 0, 0);
-  pointer(midDrag.bar, 'pointermove', -100, 35);
-  assert.equal(midDrag.layout().x, 740);
+  pointer(midDrag.bar, 'pointermove', -100, -35);
+  assert.equal(midDrag.layout().x, 750);
   midDrag.controller.dispose();
   assert.equal(midDrag.bar.hasPointerCapture(1), false);
   assert.equal(disposalStorage.writes.length, 0);
@@ -338,13 +368,16 @@ test('floating shell stays visible until minimized and cleans up on live mount m
   assert.ok(app);
   assert.ok(bar.querySelector('.wm-floating-logo'));
   assert.ok(pill.querySelector('.wm-floating-pill-logo'));
+  assert.equal(app.querySelector('.settings-version-logo'), null);
+  uiStore.setState({ activeView: 'settings' }, { sync: true });
   assert.ok(app.querySelector('.settings-version-logo'));
+  uiStore.setState({ activeView: 'overview' }, { sync: true });
   assert.equal(overlay.getDockKind(), 'floating');
   assert.equal(capsule.style.display, 'none');
   assert.equal(overlay.isOpen(), true);
   assert.equal(uiStore.getState().monitorVisible, true);
-  assert.equal(popover.style.width, '420px');
-  assert.equal(popover.style.height, '620px');
+  assert.equal(popover.style.width, '418px');
+  assert.equal(popover.style.height, '618px');
   assert.equal(pill.hasAttribute('hidden'), true);
 
   document.dispatchEvent({ type: 'mousedown', target: document.body });
@@ -458,7 +491,7 @@ test('floating shell stays visible until minimized and cleans up on live mount m
   assert.ok(narrowedWidth < 400);
   nav.remove();
   overlay.ensureAlive();
-  assert.equal(parseInt(popover.style.width, 10), 420);
+  assert.equal(parseInt(popover.style.width, 10), 418);
 
   // Clamped floating panel resizes anchor on the rendered edge without shifting the opposite wall
   nav.remove();
@@ -493,7 +526,7 @@ test('clamped floating resize anchors on rendered edge, narrow sidebars do not c
   tightCtrl.viewport.width = 720;
   tightCtrl.viewport.height = 800;
   tightCtrl.controller.reflow();
-  assert.equal(tightCtrl.layout().height, 727);
+  assert.equal(tightCtrl.layout().height, 736);
 
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
@@ -770,10 +803,10 @@ test('floating panel persists geometry and lock state via backend settings acros
     },
     { sync: true }
   );
-  assert.equal(popover2.style.width, '420px');
-  assert.equal(popover2.style.height, '620px');
-  assert.equal(popover2.style.left, '1000px');
-  assert.equal(popover2.style.top, '260px');
+  assert.equal(popover2.style.width, '418px');
+  assert.equal(popover2.style.height, '618px');
+  assert.equal(popover2.style.left, '1010px');
+  assert.equal(popover2.style.top, '270px');
   assert.equal(popover2.classList.contains('is-locked'), false);
 
   // Dispose Session 2 and verify cold-boot late hydration (mounted before settings arrive)
@@ -783,7 +816,7 @@ test('floating panel persists geometry and lock state via backend settings acros
   overlay = session3.overlay;
   const portal3 = session3.document.getElementById('ag-usage-monitor-portal');
   const popover3 = portal3.shadowRoot.querySelector('.wm-popover-panel');
-  assert.equal(popover3.style.width, '420px');
+  assert.equal(popover3.style.width, '418px');
   telemetryStore.setState(
     {
       telemetry: {
@@ -804,21 +837,87 @@ test('floating panel supports inward left/top/top-left resize from default botto
   const ctx = makeController(t);
   assert.deepEqual(ctx.layout(), DEFAULT_LAYOUT);
 
-  // Drag left handle outward to the left: right edge stays pinned at 840 + 420 = 1260
+  // Drag left handle outward to the left: right edge stays pinned at 850 + 418 = 1268
   drag(ctx.left, -120, 0);
-  assert.deepEqual(ctx.layout(), { ...DEFAULT_LAYOUT, x: 720, width: 540 });
+  assert.deepEqual(ctx.layout(), { ...DEFAULT_LAYOUT, x: 730, width: 538 });
 
-  // Drag top handle upward: bottom edge stays pinned at 160 + 620 = 780
+  // Drag top handle upward: bottom edge stays pinned at 170 + 618 = 788
   drag(ctx.top, 0, -80);
-  assert.deepEqual(ctx.layout(), { ...DEFAULT_LAYOUT, x: 720, y: 80, width: 540, height: 700 });
+  assert.deepEqual(ctx.layout(), { ...DEFAULT_LAYOUT, x: 730, y: 90, width: 538, height: 698 });
 
   // Drag top-left corner inward on both axes
   drag(ctx.topLeft, -60, -40);
-  assert.deepEqual(ctx.layout(), { ...DEFAULT_LAYOUT, x: 660, y: 40, width: 600, height: 740 });
+  assert.deepEqual(ctx.layout(), { ...DEFAULT_LAYOUT, x: 670, y: 50, width: 598, height: 738 });
 
-  // Shrinking past min width clamps at 400 while keeping right edge pinned at 1260
+  // Shrinking past min width clamps at 400 while keeping right edge pinned at 1268
   drag(ctx.left, 400, 0);
-  assert.deepEqual(ctx.layout(), { ...DEFAULT_LAYOUT, x: 860, y: 40, width: 400, height: 740 });
+  assert.deepEqual(ctx.layout(), { ...DEFAULT_LAYOUT, x: 868, y: 50, width: 400, height: 738 });
+});
+
+test('floating panel preserves unchanged preferred axis during shrunken-viewport corner resize, sub-min sidebar default, and blocked pill drags', (t) => {
+  // 1. Shrunken-viewport corner vertical-only resize preserves saved horizontal rect
+  const wideSaved = {
+    rect: { x: 420, y: 100, width: 800, height: 500 },
+    collapsed: false,
+    locked: false,
+  };
+  const cornerCtx = makeController(t, {
+    storage: makeStorage(JSON.stringify(wideSaved)),
+  });
+  cornerCtx.viewport.width = 620;
+  cornerCtx.controller.reflow();
+  assert.deepEqual(cornerCtx.layout(), {
+    x: 12, y: 100, width: 596, height: 500, collapsed: false, locked: false,
+  });
+  drag(cornerCtx.corner, 0, -30);
+  cornerCtx.viewport.width = 1280;
+  cornerCtx.controller.reflow();
+  assert.deepEqual(cornerCtx.layout(), {
+    x: 420, y: 100, width: 800, height: 470, collapsed: false, locked: false,
+  });
+  assert.deepEqual(cornerCtx.storage.writes.at(-1), {
+    rect: { x: 420, y: 100, width: 800, height: 470 },
+    collapsed: false,
+    locked: false,
+  });
+
+  // 2. Narrow sidebar-constrained default (< 400px) dragging left handle away and back stays unpersisted
+  const narrowCtx = makeController(t, {
+    getViewport: () => ({ width: 860, height: 800 }),
+    getSidebarRight: () => 500,
+  });
+  const narrowDefault = narrowCtx.layout();
+  assert.equal(narrowDefault.width, 336);
+  pointer(narrowCtx.left, 'pointerdown', narrowDefault.x, 200);
+  pointer(narrowCtx.left, 'pointermove', narrowDefault.x - 40, 200);
+  assert.equal(narrowCtx.layout().width, 376);
+  pointer(narrowCtx.left, 'pointermove', narrowDefault.x, 200);
+  pointer(narrowCtx.left, 'pointerup', narrowDefault.x, 200);
+  assert.deepEqual(narrowCtx.layout(), narrowDefault);
+  assert.equal(narrowCtx.storage.writes.length, 0);
+
+  // 3. Collapsed pill: return-to-origin drag keeps dynamic default and suppresses click; blocked outward drag writes nothing
+  const pillCtx = makeController(t);
+  pillCtx.controller.setCollapsed(true);
+  const writesBefore = pillCtx.storage.writes.length;
+  pointer(pillCtx.pill, 'pointerdown', 850, 170);
+  pointer(pillCtx.pill, 'pointermove', 780, 140);
+  pointer(pillCtx.pill, 'pointermove', 850, 170);
+  pointer(pillCtx.pill, 'pointerup', 850, 170);
+  assert.equal(pillCtx.storage.writes.length, writesBefore);
+  pillCtx.pill.dispatchEvent({ type: 'click', detail: 1 });
+  assert.equal(pillCtx.layout().collapsed, true);
+  pillCtx.viewport.width = 1440;
+  pillCtx.viewport.height = 900;
+  pillCtx.controller.reflow();
+  assert.equal(pillCtx.layout().x, 1010);
+  assert.equal(pillCtx.layout().y, 270);
+
+  // Move pill to bottom-right limit, then a blocked outward drag produces no extra write
+  drag(pillCtx.pill, 900, 900);
+  const writesAtCorner = pillCtx.storage.writes.length;
+  drag(pillCtx.pill, 200, 200);
+  assert.equal(pillCtx.storage.writes.length, writesAtCorner);
 });
 
 test('failed floating settings write preserves local fallback, retries on recovery, and isEquivalentTelemetry detects cross-window floatingPanelState updates', async (t) => {
@@ -1154,9 +1253,9 @@ test('floating panel retries failed saves on idle equivalent polls, drains queue
   assert.equal(storage.getItem(FLOATING_PANEL_STORAGE_KEY), null, 'Reset All Settings cleared floating localStorage');
 
   overlay.applyMountMode('floating');
-  assert.equal(popover.style.width, '420px');
-  assert.equal(popover.style.height, '620px');
-  assert.equal(popover.style.left, '1000px');
-  assert.equal(popover.style.top, '260px');
+  assert.equal(popover.style.width, '418px');
+  assert.equal(popover.style.height, '618px');
+  assert.equal(popover.style.left, '1010px');
+  assert.equal(popover.style.top, '270px');
   assert.equal(popover.classList.contains('is-locked'), false);
 });

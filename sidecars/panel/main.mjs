@@ -3,7 +3,7 @@
  *
  * 职责边界：
  * - 提供前端静态资产路由（`/`、`/app.js`、`/styles.css`，每次请求从磁盘读取最新产物）；
- * - 提供严格同端口 Loopback 受保护的 JSON API 路由；
+ * - 提供受信宿主来源（含 Remote-SSH 跨端口回环与同主机 RFC1918）及 JSON Content-Type 校验保护的 API 路由；
  * - 在真实宿主环境中通过 `node:worker_threads` 托管 `./backend/sidecar-worker.mjs`：
  *   当插件在客户端未关闭时执行自更新或外部覆盖文件，主进程保持常驻不退出（守护 `SidecarApp` 宿主端口不断连），
  *   仅在后台毫秒级平滑替换为全新 V8 Isolate 的 Worker 实例并复用桥接端口，彻底消除热更新后的「重试中」失联问题。
@@ -12,7 +12,7 @@
 import { Worker } from 'node:worker_threads';
 import { Response, SidecarApp } from 'sidecar_sdk';
 import { BRIDGE_API_ROUTE_DEFS } from './shared/window-bridge-protocol.mjs';
-import { isLocalHostRequest, readLocalAsync } from './backend/http-helpers.mjs';
+import { isTrustedSidecarRequest, readLocalAsync } from './backend/http-helpers.mjs';
 
 const app = new SidecarApp();
 
@@ -208,7 +208,7 @@ async function forwardApiCall(pathname, method, data) {
 }
 
 async function handleProtectedApi(pathname, method, data, req) {
-  if (!isLocalHostRequest(req)) {
+  if (!isTrustedSidecarRequest(req, { method })) {
     return new Response(JSON.stringify({ error: 'Forbidden host or origin' }), {
       status: 403,
       contentType: 'application/json',

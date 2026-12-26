@@ -130,10 +130,17 @@ function insertTop12Write(list, item) {
   if (list.length > 12) list.pop();
 }
 
+function buildDisplayEnumLines(includeDisplays) {
+  if (!includeDisplays) return [`$displays = @()`];
+  return [
+    `$dispSeen = @{}`,
+    `$displays = @(Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*' -ErrorAction SilentlyContinue | Where-Object { $_.DriverDesc } | ForEach-Object { $dn = [string]$_.DriverDesc; if (-not $dispSeen.ContainsKey($dn)) { $dispSeen[$dn] = $true; [PSCustomObject]@{ Name = $dn; CurrentRefreshRate = $null; Status = 'OK' } } })`,
+    `if ($displays.Count -eq 0) { $displays = @(Get-CimInstance Win32_VideoController -Property Name,CurrentRefreshRate,Status -ErrorAction SilentlyContinue | Select-Object Name,CurrentRefreshRate,Status) }`,
+  ];
+}
+
 function buildColdPsScript(safeSample, includeDisplays) {
-  const displayLine = includeDisplays
-    ? `$displays = @(Get-CimInstance Win32_VideoController -Property Name,CurrentRefreshRate,Status -ErrorAction SilentlyContinue | Select-Object Name,CurrentRefreshRate,Status)`
-    : `$displays = @()`;
+  const displayLines = buildDisplayEnumLines(includeDisplays);
 
   return [
     `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)`,
@@ -217,7 +224,7 @@ function buildColdPsScript(safeSample, includeDisplays) {
     `    $disk = [PSCustomObject]@{ physicalWriteMbPerSec = [math]::Round($pdW / 1MB / ${safeSample}.0, 2); physicalWriteIops = [math]::Round($pdWO / ${safeSample}.0, 1); physicalReadMbPerSec = [math]::Round($pdR / 1MB / ${safeSample}.0, 2); physicalReadIops = [math]::Round($pdRO / ${safeSample}.0, 1) }`,
     `  }`,
     `}`,
-    displayLine,
+    ...displayLines,
     `$watch = @($rows | Where-Object { $_.name -imatch '${WATCHED_PROCESS_REGEX_PS}' } | Sort-Object oneCorePct,ramMb -Descending)`,
     `$topCpu = @($rows | Sort-Object oneCorePct -Descending | Select-Object -First 12)`,
     `$topRam = @($rows | Sort-Object ramMb -Descending | Select-Object -First 12)`,
@@ -247,9 +254,7 @@ function buildIncrementalPsScript(includeDisplays) {
   const osProps = includeDisplays
     ? 'FreePhysicalMemory,TotalVisibleMemorySize,FreeVirtualMemory,TotalVirtualMemorySize'
     : 'FreePhysicalMemory,FreeVirtualMemory,TotalVirtualMemorySize';
-  const displayLine = includeDisplays
-    ? `$displays = @(Get-CimInstance Win32_VideoController -Property Name,CurrentRefreshRate,Status -ErrorAction SilentlyContinue | Select-Object Name,CurrentRefreshRate,Status)`
-    : `$displays = @()`;
+  const displayLines = buildDisplayEnumLines(includeDisplays);
 
   return [
     `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)`,
@@ -298,7 +303,7 @@ function buildIncrementalPsScript(includeDisplays) {
     `  $null = $rawRows.Add(@($pidInt, $yName, $yCpu, $yWs, $yPm, $gDed, $gShr, $yH, $cRead, $cWrite, $cPf, $cCmd, $cWriteOps))`,
     `}`,
     `$pf = @(Get-CimInstance Win32_PageFileUsage -Property Name,AllocatedBaseSize,CurrentUsage,PeakUsage -ErrorAction SilentlyContinue | Select-Object Name,AllocatedBaseSize,CurrentUsage,PeakUsage)`,
-    displayLine,
+    ...displayLines,
     `[PSCustomObject]@{`,
     `  sampleTsMs = $sampleTsMs`,
     `  logicalCores = [int]$cores`,
@@ -344,7 +349,7 @@ export function collectWindowsProcessTelemetry(
   const out = String(
     execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript], {
       encoding: 'utf8',
-      timeout: (canDelta ? 15 : safeSample + 15) * 1000,
+      timeout: (canDelta ? 18 : safeSample + 20) * 1000,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
@@ -578,11 +583,6 @@ export function collectHostSnapshot({
   nowMs = Date.now(),
 } = {}) {
   const safeSample = Math.max(1, Math.min(10, Math.round(sampleSec)));
-  const filesystem = collectFilesystemTelemetry(homeDir, repoRoot, {
-    platform,
-    execFileSync,
-    includeOrcaCli: true,
-  });
   const gpu = collectGpuTelemetry({ execFileSync });
 
   if (platform === 'win32') {
@@ -592,6 +592,14 @@ export function collectHostSnapshot({
       incremental,
       maxDeltaAgeMs,
       nowMs,
+    });
+    const orcaRunning = win.watched.some(
+      (p) => String(p?.name || '').toLowerCase() === 'orca'
+    );
+    const filesystem = collectFilesystemTelemetry(homeDir, repoRoot, {
+      platform,
+      execFileSync,
+      includeOrcaCli: orcaRunning,
     });
     const usedPct =
       win.totalRamMb > 0 ? round1(((win.totalRamMb - win.freeRamMb) / win.totalRamMb) * 100) : 0;
@@ -622,6 +630,12 @@ export function collectHostSnapshot({
       topWrite: win.topWrite,
     };
   }
+
+  const filesystem = collectFilesystemTelemetry(homeDir, repoRoot, {
+    platform,
+    execFileSync,
+    includeOrcaCli: true,
+  });
 
   const freeRamMb = round1(os.freemem() / (1024 * 1024));
   const totalRamMb = round1(os.totalmem() / (1024 * 1024));

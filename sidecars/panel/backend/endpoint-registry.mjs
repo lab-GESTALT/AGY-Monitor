@@ -175,6 +175,7 @@ export function registerRemoteEndpoint(info = {}) {
     entry = {
       id: identity.id,
       instanceId: ++nextEndpointInstanceId,
+      connectionGen: 1,
       isRemote: true,
       label: identity.label,
       stableHostKey: identity.stableHostKey,
@@ -194,34 +195,47 @@ export function registerRemoteEndpoint(info = {}) {
     remoteEndpointRegistry.set(identity.id, entry);
   } else {
     entry.lastSeenMs = nowMs;
+    const prevBaseUrl = entry.baseUrl;
+    const prevCsrf = entry.csrfToken;
+    const prevLabel = entry.label;
     if (identity.label) entry.label = identity.label;
     if (cleanOrigin) entry.origin = cleanOrigin;
 
+    const hasExplicitCsrf = Object.prototype.hasOwnProperty.call(info, 'csrfToken');
     const existingTarget = cleanWsUrl ? entry.targets.get(cleanWsUrl) : null;
     const isAlreadyKnownPair = Array.from(entry.targets.values()).some(
       (t) =>
         (!cleanBaseUrl || t.baseUrl === cleanBaseUrl) &&
-        (!cleanCsrf || t.csrfToken === cleanCsrf)
+        (hasExplicitCsrf ? t.csrfToken === cleanCsrf : !cleanCsrf || t.csrfToken === cleanCsrf)
     );
     const baseUrlChanged = Boolean(cleanBaseUrl && entry.baseUrl && entry.baseUrl !== cleanBaseUrl);
+    // 将 (baseUrl, csrfToken) 作为原子连接对同步更新：
+    // 任一窗口显式上报空 csrfToken 或切换端口且未带令牌时，绝不残留另一端口/旧连接的 csrfToken。
+    const nextCsrf = hasExplicitCsrf
+      ? cleanCsrf
+      : cleanBaseUrl && baseUrlChanged
+        ? ''
+        : entry.csrfToken;
+    const csrfChanged = nextCsrf !== entry.csrfToken;
 
+    if ((baseUrlChanged || csrfChanged) && !isAlreadyKnownPair) {
+      entry.preferTier2UntilMs = 0;
+    }
     if (cleanBaseUrl) {
-      if (baseUrlChanged && !isAlreadyKnownPair) {
-        entry.preferTier2UntilMs = 0;
-        if (!cleanCsrf) {
-          // 远端隧道换端口重连且 2.33.0+ 未暴露 csrfToken 时清除旧端口残留令牌
-          entry.csrfToken = '';
-        }
-      }
       entry.baseUrl = cleanBaseUrl;
     }
-    if (cleanCsrf) {
-      if (entry.csrfToken !== cleanCsrf && !isAlreadyKnownPair) {
-        entry.preferTier2UntilMs = 0;
-      }
-      entry.csrfToken = cleanCsrf;
-    } else if (existingTarget && baseUrlChanged && !isAlreadyKnownPair) {
-      entry.csrfToken = '';
+    entry.csrfToken = nextCsrf;
+    const labelChanged =
+      String(entry.label || '').trim().toLowerCase() !== String(prevLabel || '').trim().toLowerCase();
+    const connectionChanged =
+      labelChanged ||
+      (cleanWsUrl
+        ? !existingTarget ||
+          (Boolean(cleanBaseUrl) && existingTarget.baseUrl !== cleanBaseUrl) ||
+          existingTarget.csrfToken !== entry.csrfToken
+        : entry.baseUrl !== prevBaseUrl || entry.csrfToken !== prevCsrf);
+    if (connectionChanged) {
+      entry.connectionGen = (Number(entry.connectionGen) || 1) + 1;
     }
   }
 
@@ -230,7 +244,7 @@ export function registerRemoteEndpoint(info = {}) {
       wsUrl: cleanWsUrl,
       origin: cleanOrigin || entry.origin,
       baseUrl: cleanBaseUrl || entry.baseUrl,
-      csrfToken: cleanCsrf,
+      csrfToken: entry.csrfToken,
       lastSeenMs: nowMs,
     });
   }

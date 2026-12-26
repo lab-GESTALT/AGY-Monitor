@@ -403,6 +403,8 @@ export const I18N_MESSAGES_EN_US = Object.freeze({
   'settings.bridge.dismissAria': 'Dismiss notice for now',
   'settings.bridge.copyFlagBtn': 'Copy {cmd}',
   'settings.bridge.copiedBtn': 'Copied to Clipboard',
+  'settings.bridge.diagWaitingWindow': 'Connected to the client debug port; waiting for a mountable main window.',
+  'settings.bridge.diagMountFailed': 'Main window detected, but mounting has not succeeded yet.',
   'settings.str.show': 'Show',
   'settings.str.hide': 'Hide',
   'settings.str.on': 'On',
@@ -410,8 +412,8 @@ export const I18N_MESSAGES_EN_US = Object.freeze({
 
   // Model display and maintenance
   'settings.oth.modelFormat': 'Model Name',
-  'settings.oth.modelShort': 'Short (e.g. 4-neon-high)',
-  'settings.oth.modelUpstream': 'Full (e.g. gemini-4-neon-high)',
+  'settings.oth.modelShort': 'Short (e.g. neon high)',
+  'settings.oth.modelUpstream': 'Full (e.g. gemini-neon high)',
   'settings.oth.cacheLabel': 'Cache & Reset',
   'settings.oth.rebuildBtn': 'Rebuild Cache',
   'settings.oth.rebuildingBtn': 'Rebuilding…',

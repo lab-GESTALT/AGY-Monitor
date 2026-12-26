@@ -612,8 +612,12 @@ export function attachLiquidGlassSheen(rootEl) {
     const scaleY = readElementAxisScale(activeCard, 'y', null, rect);
     const rx = Math.round((pendingX - rect.left) / scaleX);
     const ry = Math.round((pendingY - rect.top) / scaleY);
-    activeCard.style.setProperty?.('--lg-mx', `${rx}px`);
-    activeCard.style.setProperty?.('--lg-my', `${ry}px`);
+    if (activeCard.style.getPropertyValue?.('--lg-mx') !== `${rx}px`) {
+      activeCard.style.setProperty?.('--lg-mx', `${rx}px`);
+    }
+    if (activeCard.style.getPropertyValue?.('--lg-my') !== `${ry}px`) {
+      activeCard.style.setProperty?.('--lg-my', `${ry}px`);
+    }
   };
 
   const onPointerMove = (e) => {

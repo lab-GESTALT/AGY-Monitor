@@ -2553,3 +2553,58 @@ test('window-bridge-lease throttles unchanged disk rewrites inside the 15s heart
   }
 });
 
+test('App lazy-mounts HostPerfView on first tab switch while keeping 4-tab shell and cross-tab alert state intact', async (t) => {
+  const { document } = setupHostPerfDomEnv(t, {
+    fetchImpl: async (url) => {
+      const u = String(url || '');
+      if (u.includes('/api/host-perf/state')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            alertSummary: { tone: 'warning', count: 1 },
+            config: {},
+            hooks: { totalCalls: 0 },
+            locks: { active: [], stale: [] },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+  const { uiStore } = await import('../src/store/uiStore.js');
+  const { telemetryStore } = await import('../src/store/telemetryStore.js');
+  const { setI18nLanguage, i18nStore } = await import('../src/i18n/index.js');
+  const prevUi = { ...uiStore.getState() };
+  const prevTel = { ...telemetryStore.getState() };
+  const prevLang = i18nStore.getState().language;
+
+  setI18nLanguage('zh-CN');
+  uiStore.setState({ activeView: 'overview', monitorVisible: true }, { sync: true });
+
+  const { App } = await import('../src/App.js');
+  const app = App();
+  try {
+    document.body.appendChild(app.el);
+
+    assert.equal(app.refs.hostPerfView, null, 'HostPerfView must remain unmounted until first visit');
+    assert.equal(app.refs.consumptionView, null, 'ConsumptionView must remain unmounted until first visit');
+    assert.equal(app.refs.settingsView, null, 'SettingsView must remain unmounted until first visit');
+
+    uiStore.setState({ activeView: 'host_perf' }, { sync: true });
+    assert.notEqual(app.refs.hostPerfView, null, 'HostPerfView must mount lazily on switching to host_perf');
+    assert.ok(
+      app.el.querySelector('.host-perf-mem-footer'),
+      'Mounted HostPerfView DOM should be attached inside viewport-stage'
+    );
+    assert.equal(app.refs.hostPerfView.el.hasAttribute('hidden'), false);
+  } finally {
+    app.destroy();
+    setI18nLanguage(prevLang);
+    uiStore.setState(prevUi, { sync: true });
+    telemetryStore.setState(prevTel, { sync: true });
+  }
+});
+
+

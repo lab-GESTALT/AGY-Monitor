@@ -611,6 +611,143 @@
   min-height: 0;
 }
 
+/* Keep the default compact floating panel aligned with the agy-panel <= 420px
+   content-width breakpoint (~446px outer width in Modern / Liquid Glass,
+   matching the 2x2 Session Summary grid):
+   1. Trim single running-task card vertical padding/gap slightly so Row 1
+      clears descenders cleanly at 100% DPI without inflating idle height.
+   2. Scope compact 5-column sizing to tables with >= 5 columns so fewer-column
+      tables keep unconstrained model widths, and reclaim width from the model
+      column when turn rails or agent badges widen column 1. Widening the
+      floating panel past the breakpoint restores full auto-sizing. */
+@container agy-panel (max-width: 420px) {
+  .wm-popover-panel.is-floating .live-task-card {
+    padding-top: 9px;
+    padding-bottom: 9px;
+    gap: 5px;
+  }
+
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:has(thead th:nth-child(5)) {
+    --step-model-max-w: 87px;
+  }
+
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:has(thead th:nth-child(5)):not(.is-cols-locked) {
+    width: max-content;
+    min-width: 100%;
+  }
+
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:has(thead th:nth-child(5)) th,
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:has(thead th:nth-child(5)) td {
+    padding-left: calc(7px * var(--ui-font-scale, 1));
+    padding-right: calc(7px * var(--ui-font-scale, 1));
+  }
+
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:has(thead th:nth-child(5)) th.is-right,
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:has(thead th:nth-child(5)) td.is-right {
+    width: auto;
+  }
+
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:has(thead th:nth-child(5)) th[data-col="time"],
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:has(thead th:nth-child(5)) td[data-col="time"] {
+    width: calc(70px * var(--ui-panel-scale, 1));
+  }
+
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:has(thead th:nth-child(5)) th[data-col="model"],
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:has(thead th:nth-child(5)) td[data-col="model"] {
+    width: calc(100px * var(--ui-panel-scale, 1));
+  }
+
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:has(thead th:nth-child(5)) th[data-col="tps"],
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:has(thead th:nth-child(5)) td[data-col="tps"] {
+    width: calc(71px * var(--ui-panel-scale, 1));
+  }
+
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:has(thead th:nth-child(5)) th[data-col="ttft"],
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:has(thead th:nth-child(5)) td[data-col="ttft"] {
+    width: calc(45px * var(--ui-panel-scale, 1));
+  }
+
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:has(thead th:nth-child(5)) th[data-col="cache"],
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:has(thead th:nth-child(5)) td[data-col="cache"] {
+    width: calc(74px * var(--ui-panel-scale, 1));
+  }
+
+  /* Reclaim horizontal budget when turn rail and/or agent badges widen column 1 */
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:is(.has-turn-rail, .has-agent-badge):has(thead th:nth-child(5)) th,
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:is(.has-turn-rail, .has-agent-badge):has(thead th:nth-child(5)) td {
+    padding-left: calc(5px * var(--ui-font-scale, 1));
+    padding-right: calc(5px * var(--ui-font-scale, 1));
+  }
+
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:is(.has-turn-rail, .has-agent-badge):has(thead th:nth-child(5)) th[data-col="tps"],
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:is(.has-turn-rail, .has-agent-badge):has(thead th:nth-child(5)) td[data-col="tps"] {
+    width: calc(67px * var(--ui-panel-scale, 1));
+  }
+
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:is(.has-turn-rail, .has-agent-badge):has(thead th:nth-child(5)) th[data-col="ttft"],
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:is(.has-turn-rail, .has-agent-badge):has(thead th:nth-child(5)) td[data-col="ttft"] {
+    width: calc(41px * var(--ui-panel-scale, 1));
+  }
+
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:is(.has-turn-rail, .has-agent-badge):has(thead th:nth-child(5)) th[data-col="cache"],
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table:is(.has-turn-rail, .has-agent-badge):has(thead th:nth-child(5)) td[data-col="cache"] {
+    width: calc(70px * var(--ui-panel-scale, 1));
+  }
+
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table.has-turn-rail:has(thead th:nth-child(5)) {
+    --step-model-max-w: 88px;
+  }
+
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table.has-turn-rail:has(thead th:nth-child(5)) th:first-child,
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table.has-turn-rail:has(thead th:nth-child(5)) td:first-child {
+    padding-left: 16px;
+    padding-right: 6px;
+  }
+
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table.has-turn-rail:has(thead th:nth-child(5)) th[data-col="time"],
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table.has-turn-rail:has(thead th:nth-child(5)) td[data-col="time"] {
+    width: calc(78px * var(--ui-panel-scale, 1));
+  }
+
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table.has-turn-rail:has(thead th:nth-child(5)) th[data-col="model"],
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table.has-turn-rail:has(thead th:nth-child(5)) td[data-col="model"] {
+    width: calc(104px * var(--ui-panel-scale, 1));
+  }
+
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table.has-agent-badge:has(thead th:nth-child(5)) {
+    --step-model-max-w: 70px;
+  }
+
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table.has-agent-badge:has(thead th:nth-child(5)) .agent-badge {
+    padding: 0 4px;
+    font-size: var(--fs-2xs);
+  }
+
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table.has-agent-badge:has(thead th:nth-child(5)) th[data-col="time"],
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table.has-agent-badge:has(thead th:nth-child(5)) td[data-col="time"] {
+    width: calc(102px * var(--ui-panel-scale, 1));
+  }
+
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table.has-agent-badge:has(thead th:nth-child(5)) th[data-col="model"],
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table.has-agent-badge:has(thead th:nth-child(5)) td[data-col="model"] {
+    width: calc(80px * var(--ui-panel-scale, 1));
+  }
+
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table.has-turn-rail.has-agent-badge:has(thead th:nth-child(5)) {
+    --step-model-max-w: 58px;
+  }
+
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table.has-turn-rail.has-agent-badge:has(thead th:nth-child(5)) th[data-col="time"],
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table.has-turn-rail.has-agent-badge:has(thead th:nth-child(5)) td[data-col="time"] {
+    width: calc(114px * var(--ui-panel-scale, 1));
+  }
+
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table.has-turn-rail.has-agent-badge:has(thead th:nth-child(5)) th[data-col="model"],
+  .wm-popover-panel.is-floating .steps-embedded-panel .steps-data-table.has-turn-rail.has-agent-badge:has(thead th:nth-child(5)) td[data-col="model"] {
+    width: calc(68px * var(--ui-panel-scale, 1));
+  }
+}
+
 .wm-floating-bar,
 .wm-floating-pill {
   display: flex;

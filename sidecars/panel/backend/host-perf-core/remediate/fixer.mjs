@@ -185,7 +185,7 @@ export function reapOrphanHeadlessBrowsers({
   try {
     const ps = [
       `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)`,
-      `$procs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -ieq 'chrome-headless-shell.exe' } | ForEach-Object {`,
+      `$procs = @(Get-CimInstance Win32_Process -Filter 'Name=''chrome-headless-shell.exe''' -Property ProcessId,WorkingSetSize,CommandLine -ErrorAction SilentlyContinue | ForEach-Object {`,
       `  [PSCustomObject]@{ pid = [int]$_.ProcessId; ramMb = [math]::Round(([double]$_.WorkingSetSize) / 1MB, 1); cmd = if ($_.CommandLine) { $_.CommandLine.Substring(0, [Math]::Min(180, $_.CommandLine.Length)) } else { '' } }`,
       `})`,
       `$procs | ConvertTo-Json -Depth 3 -Compress`,
@@ -497,7 +497,9 @@ export function collectHostManualDiagnostics({
       `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)`,
       `$svc = Get-Service -Name GlassWire -ErrorAction SilentlyContinue`,
       `$cimSvc = Get-CimInstance Win32_Service -Filter 'Name=''GlassWire''' -Property Name,StartMode -ErrorAction SilentlyContinue | Select-Object -First 1`,
-      `$displays = @(Get-CimInstance Win32_VideoController -Property Name,CurrentRefreshRate -ErrorAction SilentlyContinue | Select-Object Name,CurrentRefreshRate)`,
+      `$dispSeen = @{}`,
+      `$displays = @(Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*' -ErrorAction SilentlyContinue | Where-Object { $_.DriverDesc } | ForEach-Object { $dn = [string]$_.DriverDesc; if (-not $dispSeen.ContainsKey($dn)) { $dispSeen[$dn] = $true; [PSCustomObject]@{ Name = $dn; CurrentRefreshRate = $null } } })`,
+      `if ($displays.Count -eq 0) { $displays = @(Get-CimInstance Win32_VideoController -Property Name,CurrentRefreshRate -ErrorAction SilentlyContinue | Select-Object Name,CurrentRefreshRate) }`,
       `[PSCustomObject]@{`,
       `  glasswireStatus = if ($svc) { [string]$svc.Status } else { 'NotInstalled' }`,
       `  glasswireStartType = if ($cimSvc) { [string]$cimSvc.StartMode } else { 'n/a' }`,

@@ -1131,7 +1131,7 @@ test('StepTableWidget virtualizes large sessions (>80 rows) with exact turn-rail
   assert.equal(initialSizers.length, 1, 'Virtualized table mounts one zero-height global width sizer row');
   assert.match(
     initialSizers[0].children[1].textContent,
-    /4-hydrogen/,
+    /^hydrogen$/,
     'Sizer row pre-measures global widest model from off-screen row #900 on frame 1'
   );
   assert.ok(
@@ -1337,11 +1337,60 @@ test('CustomSelect collision detection clamps left/right overflow and flips upwa
 
 test('Capsule odometer digit rolling (0.15s) and color transition (0.1s) stay strictly isolated to Modern UI', (t) => {
   const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
   const { document } = createMockDom();
+  let reducedMotion = false;
   globalThis.document = document;
+  globalThis.window = {
+    document,
+    matchMedia: (query) => ({
+      get matches() {
+        return query === '(prefers-reduced-motion: reduce)' && reducedMotion;
+      },
+    }),
+  };
   t.after(() => {
     globalThis.document = prevDoc;
+    globalThis.window = prevWin;
   });
+
+  // Attach a lightweight WAAPI spy on mock nodes supporting timing progress for early vs late retargeting
+  const animLog = [];
+  const origCreateElement = document.createElement.bind(document);
+  document.createElement = (tag) => {
+    const node = origCreateElement(tag);
+    node.animate = (keyframes, options) => {
+      const entry = {
+        node,
+        keyframes,
+        options,
+        progress: 0,
+        cancelled: false,
+        finished: false,
+        onfinish: null,
+        oncancel: null,
+        effect: {
+          getComputedTiming() {
+            return { progress: entry.progress };
+          },
+        },
+        finish() {
+          if (this.cancelled || this.finished) return;
+          this.progress = 1;
+          this.finished = true;
+          this.onfinish?.();
+        },
+        cancel() {
+          if (this.cancelled) return;
+          this.cancelled = true;
+          this.oncancel?.();
+        },
+      };
+      animLog.push(entry);
+      return entry;
+    };
+    return node;
+  };
 
   // Tokenizer keys integer digits right-to-left by place value and fraction digits left-to-right
   const toks = tokenizeCapsuleOdometerText('37.2 t/s');
@@ -1361,58 +1410,231 @@ test('Capsule odometer digit rolling (0.15s) and color transition (0.1s) stay st
   assert.equal(slotText.textContent, '37.2 t/s');
   assert.equal(slotText.querySelectorAll('.wm-od-digit').length, 0);
   assert.equal(slotText.hasAttribute('data-od-active'), false);
+  assert.equal(animLog.length, 0);
 
-  // 2. Enable Modern UI: builds 3 digit reels in place and preserves reel identity across digit updates
+  // 2. Enable Modern UI: builds 3 zero-offset single-glyph digit reels with no initial spin animation
   host.setAttribute('data-modern-ui', 'true');
   patchCapsuleOdometerText(slotText, '37.2 t/s', { resetKey: 'tps' });
   assert.equal(slotText.getAttribute('data-od-active'), '1');
   assert.equal(slotText.getAttribute('data-od-value'), '37.2 t/s');
   assert.equal(slotText.getAttribute('aria-label'), '37.2 t/s');
+  assert.equal(animLog.length, 0, 'Initial mount settles directly at y=0 without spinning from 0');
   const reels1 = slotText.querySelectorAll('.wm-od-digit');
   assert.equal(reels1.length, 3);
   const tensTrack = reels1[0].querySelector('.wm-od-track');
   const onesTrack = reels1[1].querySelector('.wm-od-track');
   const fracTrack = reels1[2].querySelector('.wm-od-track');
-  assert.equal(tensTrack.style.getPropertyValue('--od-val'), '3');
-  assert.equal(onesTrack.style.getPropertyValue('--od-val'), '7');
-  assert.equal(fracTrack.style.getPropertyValue('--od-val'), '2');
+  assert.equal(tensTrack.querySelector('.wm-od-current').textContent, '3');
+  assert.equal(onesTrack.querySelector('.wm-od-current').textContent, '7');
+  assert.equal(fracTrack.querySelector('.wm-od-current').textContent, '2');
+  assert.equal(slotText.querySelectorAll('.wm-od-cell').length, 0, 'No 10-cell vertical strips mounted');
+  assert.equal(slotText.querySelectorAll('.wm-od-old').length, 0, 'No outgoing glyph mounted at rest');
+  assert.equal(tensTrack.style.getPropertyValue('--od-val'), '');
 
-  // Update 37.2 -> 38.5: same DOM reel nodes reused, only changed digits update --od-val
+  // Update 37.2 -> 38.5 (same shape, increase): same DOM reels reused, only changed digits roll UP 100% -> 0
   patchCapsuleOdometerText(slotText, '38.5 t/s', { resetKey: 'tps' });
   const reels2 = slotText.querySelectorAll('.wm-od-digit');
   assert.equal(reels2[0], reels1[0]);
   assert.equal(reels2[1], reels1[1]);
   assert.equal(reels2[2], reels1[2]);
-  assert.equal(tensTrack.style.getPropertyValue('--od-val'), '3');
-  assert.equal(onesTrack.style.getPropertyValue('--od-val'), '8');
-  assert.equal(fracTrack.style.getPropertyValue('--od-val'), '5');
+  assert.equal(tensTrack.querySelector('.wm-od-current').textContent, '3');
+  assert.equal(onesTrack.querySelector('.wm-od-current').textContent, '8');
+  assert.equal(fracTrack.querySelector('.wm-od-current').textContent, '5');
+  assert.equal(tensTrack.querySelector('.wm-od-old'), null, 'Unchanged digit stays idle');
+  assert.equal(onesTrack.querySelector('.wm-od-old').textContent, '7');
+  assert.equal(onesTrack.querySelector('.wm-od-old').getAttribute('data-od-dir'), 'up');
+  assert.equal(fracTrack.querySelector('.wm-od-old').textContent, '2');
+  assert.equal(animLog.length, 2);
+  assert.equal(animLog[0].node, onesTrack);
+  assert.deepEqual(animLog[0].keyframes, [
+    { transform: 'translate3d(0, 100%, 0)' },
+    { transform: 'translate3d(0, 0, 0)' },
+  ]);
+  assert.equal(animLog[0].options.duration, 150);
+  assert.equal(animLog[0].options.easing, 'cubic-bezier(0.22, 1, 0.36, 1)');
+  assert.equal(animLog[1].node, fracTrack);
 
-  // Digit count change 38.5 -> 9.4 -> 12.6 preserves ones & tenths place reels cleanly
+  // Finishing animations detaches transient .wm-od-old and leaves tracks cleanly at rest
+  animLog[0].finish();
+  animLog[1].finish();
+  assert.equal(slotText.querySelectorAll('.wm-od-old').length, 0);
+
+  // Early in-flight retarget (progress < 0.18, same direction): coalesces without teleporting intermediate digit
+  patchCapsuleOdometerText(slotText, '39.6 t/s', { resetKey: 'tps' });
+  assert.equal(animLog.length, 4);
+  const earlyOnes = animLog[2];
+  const earlyFrac = animLog[3];
+  earlyFrac.progress = 0.08;
+  patchCapsuleOdometerText(slotText, '39.7 t/s', { resetKey: 'tps' });
+  assert.equal(earlyFrac.cancelled, false, 'Early retarget continues running animation smoothly');
+  assert.equal(animLog.length, 4, 'Early retarget does not allocate a duplicate WAAPI animation');
+  assert.equal(fracTrack.querySelector('.wm-od-old').textContent, '5', 'Original dominant outgoing digit stays on screen');
+  assert.equal(fracTrack.querySelector('.wm-od-current').textContent, '7');
+
+  // Late interruption (progress >= 0.18): cancels previous animation and starts fresh roll from visible digit
+  earlyFrac.progress = 0.55;
+  patchCapsuleOdometerText(slotText, '39.8 t/s', { resetKey: 'tps' });
+  assert.equal(earlyOnes.cancelled, false, 'Unchanged ones digit continues cleanly');
+  assert.equal(earlyFrac.cancelled, true, 'Late interruption cancels prior roll');
+  assert.equal(animLog.length, 5);
+  assert.equal(fracTrack.querySelectorAll('.wm-od-old').length, 1);
+  assert.equal(fracTrack.querySelector('.wm-od-old').textContent, '7');
+  assert.equal(fracTrack.querySelector('.wm-od-current').textContent, '8');
+  earlyOnes.finish();
+  animLog[4].finish();
+  assert.equal(slotText.querySelectorAll('.wm-od-old').length, 0);
+
+  // Same-frame bounce-back (39.8 -> 39.9 -> 39.8 at progress=0) cancels cleanly with no spurious reverse roll
+  patchCapsuleOdometerText(slotText, '39.9 t/s', { resetKey: 'tps' });
+  const bounceAnim = animLog[5];
+  assert.equal(bounceAnim.progress, 0);
+  patchCapsuleOdometerText(slotText, '39.8 t/s', { resetKey: 'tps' });
+  assert.equal(bounceAnim.cancelled, true, 'Same-frame bounce back cancels unpainted animation');
+  assert.equal(animLog.length, 6, 'Same-frame bounce back does not start a reverse animation');
+  assert.equal(fracTrack.querySelector('.wm-od-old'), null);
+  assert.equal(fracTrack.querySelector('.wm-od-current').textContent, '8');
+
+  // Structural digit-count changes roll the whole numeric group cleanly (no fake frame-0 values like 3.3s / 199 / 00.4 / 19%)
+  // while STILL preserving surviving .wm-od-digit DOM node identity inside .wm-od-group
+  const speedGroup = slotText.querySelector('.wm-od-group');
   patchCapsuleOdometerText(slotText, '9.4 t/s', { resetKey: 'tps' });
   const reels3 = slotText.querySelectorAll('.wm-od-digit');
   assert.equal(reels3.length, 2);
   assert.equal(reels3[0], reels1[1], 'Ones-place reel stays mounted across 2-digit -> 1-digit shrink');
   assert.equal(reels3[1], reels1[2], 'Tenths-place reel stays mounted');
-  assert.equal(onesTrack.style.getPropertyValue('--od-val'), '9');
-  assert.equal(fracTrack.style.getPropertyValue('--od-val'), '4');
+  assert.equal(onesTrack.querySelector('.wm-od-current').textContent, '9');
+  assert.equal(fracTrack.querySelector('.wm-od-current').textContent, '4');
+  assert.equal(onesTrack.querySelector('.wm-od-old'), null, 'Per-digit old glyph suppressed during whole-group shape roll');
+  assert.equal(fracTrack.querySelector('.wm-od-old'), null);
+  assert.equal(animLog.length, 7);
+  assert.equal(animLog[6].node, speedGroup);
+  assert.equal(speedGroup.querySelector(':scope > .wm-od-old').textContent, '39.8');
+  assert.equal(speedGroup.querySelector(':scope > .wm-od-old').getAttribute('data-od-dir'), 'down');
+  assert.equal(speedGroup.querySelector(':scope > .wm-od-old').getAttribute('data-od-align'), 'right');
+  assert.deepEqual(animLog[6].keyframes, [
+    { transform: 'translate3d(0, -100%, 0)' },
+    { transform: 'translate3d(0, 0, 0)' },
+  ]);
+  animLog[6].finish();
+  assert.equal(speedGroup.querySelector(':scope > .wm-od-old'), null);
 
+  // 9.4 -> 12.6 (1-digit -> 2-digit grow) rolls whole group UP cleanly without flashing 19.4
   patchCapsuleOdometerText(slotText, '12.6 t/s', { resetKey: 'tps' });
   const reels4 = slotText.querySelectorAll('.wm-od-digit');
   assert.equal(reels4.length, 3);
   assert.equal(reels4[1], reels1[1], 'Ones-place reel stays mounted across 1-digit -> 2-digit grow');
   assert.equal(reels4[2], reels1[2], 'Tenths-place reel stays mounted');
-  assert.equal(reels4[0].querySelector('.wm-od-track').style.getPropertyValue('--od-val'), '1');
-  assert.equal(onesTrack.style.getPropertyValue('--od-val'), '2');
-  assert.equal(fracTrack.style.getPropertyValue('--od-val'), '6');
+  assert.equal(reels4[0].querySelector('.wm-od-current').textContent, '1');
+  assert.equal(onesTrack.querySelector('.wm-od-current').textContent, '2');
+  assert.equal(fracTrack.querySelector('.wm-od-current').textContent, '6');
+  assert.equal(animLog.length, 8);
+  assert.equal(animLog[7].node, speedGroup);
+  assert.equal(speedGroup.querySelector(':scope > .wm-od-old').textContent, '9.4');
+  assert.equal(speedGroup.querySelector(':scope > .wm-od-old').getAttribute('data-od-dir'), 'up');
+  animLog[7].finish();
 
-  // 3. Disable Modern UI: restores clean plain text with zero leftover odometer DOM
+  // 99.9 t/s -> 100 t/s -> 99.4 t/s: whole-group rolls show real old values (99.9, 100) on frame 0
+  patchCapsuleOdometerText(slotText, '99.9 t/s', { resetKey: 'tps' });
+  for (const a of animLog) a.finish();
+  const beforeCross100 = animLog.length;
+  patchCapsuleOdometerText(slotText, '100 t/s', { resetKey: 'tps' });
+  assert.equal(animLog.length, beforeCross100 + 1);
+  assert.equal(animLog[beforeCross100].node, speedGroup);
+  assert.equal(speedGroup.querySelector(':scope > .wm-od-old').textContent, '99.9');
+  assert.equal(speedGroup.querySelector(':scope > .wm-od-old').getAttribute('data-od-dir'), 'up');
+  animLog[beforeCross100].finish();
+
+  patchCapsuleOdometerText(slotText, '99.4 t/s', { resetKey: 'tps' });
+  assert.equal(animLog.length, beforeCross100 + 2);
+  assert.equal(animLog[beforeCross100 + 1].node, speedGroup);
+  assert.equal(speedGroup.querySelector(':scope > .wm-od-old').textContent, '100');
+  assert.equal(speedGroup.querySelector(':scope > .wm-od-old').getAttribute('data-od-dir'), 'down');
+  animLog[beforeCross100 + 1].finish();
+
+  // Interrupted animation during unit/prefix change (989 -> 991 -> 1.0k, $0.009 -> $0.001 -> <$0.001)
+  // MUST cancel ALL in-flight animations in that group, including digits whose value stayed identical (1 === 1)
+  const tokText = document.createElement('span');
+  tokText.className = 'wm-slot-text wm-tokens-text';
+  host.appendChild(tokText);
+  patchCapsuleOdometerText(tokText, '989', { resetKey: 'session_tokens' });
+  const beforeTokRoll = animLog.length;
+  patchCapsuleOdometerText(tokText, '991', { resetKey: 'session_tokens' });
+  const inFlightTokAnims = animLog.slice(beforeTokRoll);
+  assert.equal(inFlightTokAnims.length, 2, '989 -> 991 animates tens and ones');
+  patchCapsuleOdometerText(tokText, '1.0k', { resetKey: 'session_tokens' });
+  assert.ok(
+    inFlightTokAnims.every((entry) => entry.cancelled),
+    'Unit change cancels every active digit roll including unchanged ones digit (1 === 1)'
+  );
+  assert.equal(tokText.querySelectorAll('.wm-od-old').length, 0, 'No stale outgoing 9 survives into 1.0k');
+  assert.equal(tokText.getAttribute('data-od-value'), '1.0k');
+
+  const costText = document.createElement('span');
+  costText.className = 'wm-slot-text wm-cost-text';
+  host.appendChild(costText);
+  patchCapsuleOdometerText(costText, '$0.009', { resetKey: 'cost' });
+  const beforeCostRoll = animLog.length;
+  patchCapsuleOdometerText(costText, '$0.001', { resetKey: 'cost' });
+  const inFlightCostAnims = animLog.slice(beforeCostRoll);
+  assert.equal(inFlightCostAnims.length, 1);
+  patchCapsuleOdometerText(costText, '<$0.001', { resetKey: 'cost' });
+  assert.equal(inFlightCostAnims[0].cancelled, true, 'Prefix change ($ -> <$) cancels active digit roll');
+  assert.equal(costText.querySelectorAll('.wm-od-old').length, 0);
+
+  // Prefix-only currency shape shrink ($10.00 -> $9.99) left-aligns outgoing group text so it never overlaps $
+  patchCapsuleOdometerText(costText, '$10.00', { resetKey: 'cost' });
+  for (const a of animLog) a.finish();
+  patchCapsuleOdometerText(costText, '$9.99', { resetKey: 'cost' });
+  const costGroupOld = costText.querySelector('.wm-od-group > .wm-od-old');
+  assert.equal(costGroupOld.textContent, '10.00');
+  assert.equal(costGroupOld.getAttribute('data-od-align'), 'left');
+  for (const a of animLog) a.finish();
+
+  // Multi-session semantic groupKeys preserve rolling on primary count when secondary count appears/disappears
+  const multiText = document.createElement('span');
+  multiText.className = 'wm-multi-label';
+  host.appendChild(multiText);
+  patchCapsuleOdometerText(multiText, '1 运行中', { resetKey: 'multi', groupKeys: ['running'] });
+  const beforeMultiGrow = animLog.length;
+  patchCapsuleOdometerText(multiText, '2 运行 · 1 子', {
+    resetKey: 'multi',
+    groupKeys: ['running', 'subs'],
+  });
+  assert.equal(
+    animLog.length,
+    beforeMultiGrow + 1,
+    'Primary running count rolls smoothly even when secondary subagent count appears'
+  );
+  assert.equal(multiText.querySelectorAll('.wm-od-digit')[0].querySelector('.wm-od-old').textContent, '1');
+  assert.equal(multiText.querySelectorAll('.wm-od-digit')[1].querySelector('.wm-od-old'), null);
+  for (const a of animLog) a.finish();
+
+  // prefers-reduced-motion skips WAAPI animations while updating digits cleanly in place
+  const beforeReducedCount = animLog.length;
+  reducedMotion = true;
+  patchCapsuleOdometerText(slotText, '99.5 t/s', { resetKey: 'tps' });
+  assert.equal(animLog.length, beforeReducedCount, 'Reduced motion suppresses WAAPI roll');
+  assert.equal(slotText.getAttribute('data-od-value'), '99.5 t/s');
+  reducedMotion = false;
+
+  // document.hidden skips WAAPI animations while keeping final text up to date
+  document.hidden = true;
+  patchCapsuleOdometerText(slotText, '99.6 t/s', { resetKey: 'tps' });
+  assert.equal(animLog.length, beforeReducedCount, 'Hidden document suppresses WAAPI roll');
+  assert.equal(slotText.getAttribute('data-od-value'), '99.6 t/s');
+  document.hidden = false;
+
+  // 3. Disable Modern UI: cancels active animations and restores clean plain text with zero leftover odometer DOM
+  patchCapsuleOdometerText(slotText, '99.8 t/s', { resetKey: 'tps' });
+  const activeBeforeClassic = animLog[animLog.length - 1];
   host.removeAttribute('data-modern-ui');
-  patchCapsuleOdometerText(slotText, '12.6 t/s', { resetKey: 'tps' });
-  assert.equal(slotText.textContent, '12.6 t/s');
+  patchCapsuleOdometerText(slotText, '99.8 t/s', { resetKey: 'tps' });
+  assert.equal(activeBeforeClassic.cancelled, true, 'Disabling Modern UI cancels in-flight roll');
+  assert.equal(slotText.textContent, '99.8 t/s');
   assert.equal(slotText.querySelectorAll('.wm-od-digit').length, 0);
   assert.equal(slotText.hasAttribute('data-od-active'), false);
 
-  // 4. Compiled CSS strictly scopes 150ms roll & 100ms color transition under [data-modern-ui="true"]
+  // 4. Compiled CSS strictly scopes zero-transform odometer styles & 100ms color transition under [data-modern-ui="true"]
   const builtStyles = fs.readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   assert.match(builtStyles, /\.steps-inline-scope-select\s+\.select-menu[\s\S]*?left:\s*auto;\s*right:\s*0;/);
   assert.match(
@@ -1422,7 +1644,20 @@ test('Capsule odometer digit rolling (0.15s) and color transition (0.1s) stay st
   assert.match(builtStyles, /\[data-modern-ui="true"\]\s+\.select-menu\.is-above/);
   assert.match(
     builtStyles,
-    /\[data-modern-ui="true"\]\s+\.wm-od-track\s*\{[^}]*transition:\s*transform\s+150ms/
+    /\[data-modern-ui="true"\]\s+\.wm-od-track\s*\{[^}]*height:\s*18px;[^}]*line-height:\s*18px;/
+  );
+  assert.doesNotMatch(
+    builtStyles,
+    /\[data-modern-ui="true"\]\s+\.wm-od-track\s*\{[^}]*(?:transform:|--od-val)/,
+    'Resting .wm-od-track must have no permanent transform or --od-val offset'
+  );
+  assert.match(
+    builtStyles,
+    /\[data-modern-ui="true"\]\s+\.wm-od-old\[data-od-dir="up"\]\s*\{\s*top:\s*-100%;\s*\}/
+  );
+  assert.match(
+    builtStyles,
+    /\[data-modern-ui="true"\]\s+\.wm-od-old\[data-od-dir="down"\]\s*\{\s*top:\s*100%;\s*\}/
   );
   assert.match(
     builtStyles,
@@ -1431,7 +1666,12 @@ test('Capsule odometer digit rolling (0.15s) and color transition (0.1s) stay st
   assert.doesNotMatch(
     builtStyles,
     /(?:^|\n)\.wm-od-track\s*\{/,
-    'Odometer roll CSS must ONLY exist under [data-modern-ui="true"]'
+    'Odometer CSS must ONLY exist under [data-modern-ui="true"]'
+  );
+  assert.doesNotMatch(
+    builtStyles,
+    /@starting-style\s*\{(?:[^{}]|\{[^{}]*\})*\.wm-od-track/,
+    'Odometer must not use @starting-style spin from 0'
   );
   // 5. Floating chart tooltips animate with transforms.
   assert.match(
@@ -1441,10 +1681,6 @@ test('Capsule odometer digit rolling (0.15s) and color transition (0.1s) stay st
   assert.match(
     builtStyles,
     /\[data-modern-ui="true"\]\s+\.trend-tooltip\.is-rich-breakdown\.is-tracking\s*\{\s*transition:\s*transform\s+150ms\s+var\(--ease-modern\);\s*\}/
-  );
-  assert.match(
-    builtStyles,
-    /@starting-style\s*\{[\s\S]*?\[data-modern-ui="true"\]\s+\.wm-od-track\s*\{\s*transform:\s*translate3d\(0,\s*0,\s*0\);/
   );
   assert.match(
     builtStyles,
@@ -1530,7 +1766,8 @@ test('Capsule odometer digit rolling (0.15s) and color transition (0.1s) stay st
   });
   assert.equal(coldSlotCtx.ttft, 13.3);
 
-  // Poll 3: Step #10077 TTFT calculated (8.4s) -> rolls directly 13.3s -> 8.4s on the preserved DOM reels
+  // Poll 3: Step #10077 TTFT calculated (8.4s) -> rolls whole group 13.3 -> 8.4 DOWN while preserving reel DOM nodes
+  const beforeTtftResolve = animLog.length;
   syncCapsuleSlotNodes(
     capSlots,
     capSeps,
@@ -1552,10 +1789,86 @@ test('Capsule odometer digit rolling (0.15s) and color transition (0.1s) stay st
   assert.equal(ttftReelsResolved.length, 2);
   assert.equal(ttftReelsResolved[0], savedOnesReel, 'Ones reel stays mounted for 150ms roll');
   assert.equal(ttftReelsResolved[1], savedTenthsReel, 'Tenths reel stays mounted for 150ms roll');
-  assert.equal(savedOnesReel.querySelector('.wm-od-track').style.getPropertyValue('--od-val'), '8');
-  assert.equal(savedTenthsReel.querySelector('.wm-od-track').style.getPropertyValue('--od-val'), '4');
+  assert.equal(savedOnesReel.querySelector('.wm-od-current').textContent, '8');
+  assert.equal(savedTenthsReel.querySelector('.wm-od-current').textContent, '4');
+  const ttftAnims = animLog.slice(beforeTtftResolve);
+  assert.equal(ttftAnims.length, 1, 'Digit-count shrink rolls as a single group animation so frame 0 shows 13.3s instead of 3.3s');
+  const ttftGroupOld = capSlots[1].textSpan.querySelector('.wm-od-group > .wm-od-old');
+  assert.equal(ttftGroupOld.textContent, '13.3');
+  assert.equal(ttftGroupOld.getAttribute('data-od-dir'), 'down');
 
-  // Poll 4: Switching to a different conversation with no TTFT resets cleanly to --s without leaking
+  // Poll 3b: Switching ctxAgent (main 51% -> subagent 12%) under unchanged all-agents scope resets context without rolling
+  const beforeCtxAgentSwitch = animLog.length;
+  const subCtxTelemetry = {
+    activeConversation: {
+      cascadeId: 'df95cefc-791c-4ece-b433-d6ac4ad10316',
+      agentId: 'main',
+      isRunning: true,
+      stepCount: 2132,
+      latestTokPerSec: 10.5,
+      latestTtftSec: 8.4,
+      lastKnownTtftSec: 8.4,
+      context: { totalTokens: 131000, compactionLimitTokens: 256000 },
+    },
+  };
+  const aggScope = {
+    cascadeId: 'df95cefc-791c-4ece-b433-d6ac4ad10316',
+    agentId: 'all',
+    isRunning: true,
+    stepCount: 2132,
+    latestTokPerSec: 10.5,
+    latestTtftSec: 8.4,
+    lastKnownTtftSec: 8.4,
+  };
+  syncCapsuleSlotNodes(
+    capSlots,
+    capSeps,
+    slotKeys,
+    buildCapsuleSlotContext(subCtxTelemetry, {
+      scopedConv: aggScope,
+      aggregated: aggScope,
+      ctxAgent: { agentId: 'main', context: { totalTokens: 212480, compactionLimitTokens: 256000 } },
+    })
+  );
+  assert.equal(capSlots[2].textSpan.getAttribute('data-od-value'), '83%');
+  const afterMainCtx = animLog.length;
+  syncCapsuleSlotNodes(
+    capSlots,
+    capSeps,
+    slotKeys,
+    buildCapsuleSlotContext(subCtxTelemetry, {
+      scopedConv: aggScope,
+      aggregated: aggScope,
+      ctxAgent: { agentId: 'sub-1', context: { totalTokens: 30720, compactionLimitTokens: 256000 } },
+    })
+  );
+  assert.equal(capSlots[2].textSpan.getAttribute('data-od-value'), '12%');
+  assert.equal(animLog.length, afterMainCtx, 'Context agent switch (main -> sub-1) resets without cross-agent roll');
+  assert.ok(afterMainCtx >= beforeCtxAgentSwitch);
+
+  // Poll 4: Switching to a different conversation with valid TTFT resets cleanly without cross-session roll
+  const beforeSwitchAnimCount = animLog.length;
+  syncCapsuleSlotNodes(
+    capSlots,
+    capSeps,
+    slotKeys,
+    buildCapsuleSlotContext({
+      activeConversation: {
+        cascadeId: 'bbbbbbbb-1111-2222-3333-cccccccccccc',
+        isRunning: false,
+        stepCount: 4,
+        latestTokPerSec: 95.0,
+        latestTtftSec: 2.1,
+        lastKnownTtftSec: 2.1,
+        context: { totalTokens: 64000, compactionLimitTokens: 256000 },
+      },
+    })
+  );
+  assert.equal(animLog.length, beforeSwitchAnimCount, 'Conversation switch resets reels without cross-session rolling');
+  assert.equal(capSlots[1].textSpan.getAttribute('data-od-value'), '2.1s');
+  assert.equal(ttftAnims[0].cancelled, true, 'Conversation switch cancels previous slot animations');
+
+  // Poll 5: Switching to a conversation with no TTFT resets cleanly to --s without leaking
   syncCapsuleSlotNodes(
     capSlots,
     capSeps,
@@ -1574,6 +1887,84 @@ test('Capsule odometer digit rolling (0.15s) and color transition (0.1s) stay st
   );
   assert.equal(capSlots[1].textSpan.textContent, '--s');
   assert.equal(capSlots[1].textSpan.hasAttribute('data-od-active'), false);
+
+  // Poll 5b: CSS-hidden slots under compact / ring-only layout skip WAAPI allocation without forced style reads
+  const beforeCompactCount = animLog.length;
+  syncCapsuleSlotNodes(
+    capSlots,
+    capSeps,
+    ['tps', 'ttft', 'context'],
+    buildCapsuleSlotContext({
+      activeConversation: {
+        cascadeId: 'dddddddd-7777-8888-9999-eeeeeeeeeeee',
+        isRunning: false,
+        stepCount: 9,
+        latestTokPerSec: 125.0,
+        latestTtftSec: null,
+        recentSteps: [],
+        context: { totalTokens: 70000, compactionLimitTokens: 256000 },
+      },
+    }),
+    { layoutMode: 'compact' }
+  );
+  const compactCtxAnims = animLog
+    .slice(beforeCompactCount)
+    .filter((entry) => capSlots[2].textSpan.contains(entry.node));
+  assert.equal(compactCtxAnims.length, 0, 'Rank-3 slot hidden by compact layout skips WAAPI animations');
+  assert.equal(capSlots[2].textSpan.getAttribute('data-od-value'), '27%');
+  for (const a of animLog) a.finish();
+
+  // Poll 6: Hiding a slot cancels active animations and clears stale odometer state
+  const beforeHideCount = animLog.length;
+  syncCapsuleSlotNodes(
+    capSlots,
+    capSeps,
+    ['tps', 'none', 'context'],
+    buildCapsuleSlotContext({
+      activeConversation: {
+        cascadeId: 'dddddddd-7777-8888-9999-eeeeeeeeeeee',
+        isRunning: false,
+        stepCount: 10,
+        latestTokPerSec: 132.0,
+        latestTtftSec: null,
+        recentSteps: [],
+        context: { totalTokens: 76000, compactionLimitTokens: 256000 },
+      },
+    })
+  );
+  const tpsAnimsBeforeHide = animLog
+    .slice(beforeHideCount)
+    .filter((entry) => capSlots[0].textSpan.contains(entry.node));
+  const ctxAnimsBeforeHide = animLog
+    .slice(beforeHideCount)
+    .filter((entry) => capSlots[2].textSpan.contains(entry.node));
+  assert.ok(tpsAnimsBeforeHide.length > 0, 'Visible TPS slot rolls normally');
+  assert.ok(ctxAnimsBeforeHide.length > 0, 'Visible context slot rolls normally');
+  syncCapsuleSlotNodes(
+    capSlots,
+    capSeps,
+    ['none', 'none', 'context'],
+    buildCapsuleSlotContext({
+      activeConversation: {
+        cascadeId: 'dddddddd-7777-8888-9999-eeeeeeeeeeee',
+        isRunning: false,
+        stepCount: 10,
+        latestTokPerSec: 132.0,
+        latestTtftSec: null,
+        recentSteps: [],
+        context: { totalTokens: 76000, compactionLimitTokens: 256000 },
+      },
+    })
+  );
+  assert.ok(
+    tpsAnimsBeforeHide.every((entry) => entry.cancelled),
+    'Hiding a slot cancels its active digit animations'
+  );
+  assert.ok(
+    ctxAnimsBeforeHide.every((entry) => !entry.cancelled),
+    'Hiding another slot does not disturb visible slot animations'
+  );
+  assert.equal(capSlots[0].textSpan.hasAttribute('data-od-active'), false);
 });
 
 test('uiTheme setting defaults to liquid_glass, switches cleanly to classic (default), and scopes liquid-glass.css strictly', () => {
@@ -3230,4 +3621,89 @@ test('Inline steps filter dropdowns use concentric radii, sans tabular meta nume
     stylesCss,
     /\[data-ui-theme="liquid-glass"\] \.trend-heatmap-stage\s*\{[^}]*--hm-month-edge:\s*var\(--lg-hm-month-edge\);/
   );
+});
+
+test('StepTableWidget sizer deduplication distinguishes modelUpstream in Full mode and StepsDetailView merges legacy/new Gemini element names', async (t) => {
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+
+  const { document } = createMockDom();
+  globalThis.document = document;
+  globalThis.window = {
+    innerWidth: 960,
+    innerHeight: 720,
+    devicePixelRatio: 1,
+    getComputedStyle: () => ({}),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  t.after(() => {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancelRaf;
+  });
+
+  const { StepTableWidget } = await import('../src/components/widgets/StepTableWidget.js');
+  const { mergeSelectedAgentUnits } = await import('../src/views/StepsDetailView.js');
+
+  // 1) StepTableWidget Full-mode sizer measures the wider legacy `gemini-4-neon-xhigh` off-screen row
+  // even though earlier rows share identical unified `modelShort` / `modelLabel` (`neon-xhigh` / `Gemini Neon (XHigh)`).
+  const widget = StepTableWidget({});
+  t.after(() => widget.destroy());
+  const { renderStepTable, stepsTbody } = widget.refs;
+  const cols = ['step', 'model', 'tps'];
+  const rows = Array.from({ length: 120 }, (_, i) => ({
+    stepIndex: 120 - i,
+    createdAtMs: 1_798_000_000_000 - i * 5000,
+    modelShort: 'neon-xhigh',
+    modelLabel: 'Gemini Neon (XHigh)',
+    modelUpstream: i === 100 ? 'gemini-4-neon-xhigh' : 'gemini-neon-xhigh',
+    tokPerSec: 120,
+    ttftSec: 1.5,
+  }));
+  renderStepTable(rows, 'conv-upstream-sizer', cols, 'zh-CN', {
+    displaySettings: { modelDisplayMode: 'upstream', showUpstreamModel: true, orchestratorIdMode: 'compact' },
+    allConversationSteps: rows,
+    allowNewRowFade: false,
+  });
+  const sizerRow = stepsTbody.children.find((tr) => tr.classList.contains('step-vsizer'));
+  assert.ok(sizerRow, 'Virtualized table mounts a global sizer row');
+  assert.equal(
+    sizerRow.children[1].textContent,
+    'gemini-4-neon-xhigh',
+    'Sizer row distinguishes upstream IDs so longer gemini-4-neon-xhigh is measured'
+  );
+
+  // 2) StepsDetailView mergeSelectedAgentUnits unifies Gemini 4 Neon / Gemini Neon Extra High / Gemini Neon (High)
+  // into one Gemini Neon group with tierless base shortName (`neon`).
+  const merged = mergeSelectedAgentUnits([
+    {
+      recentSteps: [{ stepIndex: 1, modelLabel: 'Gemini 4 Neon (XHigh)', modelShort: 'neon-4-xhigh' }],
+      modelBreakdown: [
+        { label: 'Gemini 4 Neon (XHigh)', shortName: 'neon-4-xhigh', calls: 1, totalTokens: 1000, costUsd: 0.01 },
+      ],
+    },
+    {
+      recentSteps: [{ stepIndex: 2, modelLabel: 'Gemini Neon Extra High', modelShort: 'neon-xhigh' }],
+      modelBreakdown: [
+        { label: 'Gemini Neon Extra High', shortName: 'neon-xhigh', calls: 2, totalTokens: 2000, costUsd: 0.02 },
+      ],
+    },
+    {
+      recentSteps: [{ stepIndex: 3, modelLabel: 'Gemini Neon (High)', modelShort: 'neon-high' }],
+      modelBreakdown: [
+        { label: 'Gemini Neon (High)', shortName: 'neon-high', calls: 3, totalTokens: 3000, costUsd: 0.03 },
+      ],
+    },
+  ]);
+  assert.equal(merged.models.length, 1);
+  assert.equal(merged.models[0].label, 'Gemini Neon');
+  assert.equal(merged.models[0].shortName, 'neon');
+  assert.equal(merged.models[0].calls, 6);
+  assert.equal(merged.models[0].totalTokens, 6000);
 });

@@ -8,7 +8,7 @@
  * 4. 跨子系统共享的内存态缓存容器（采用对象属性就地更新设计，兼容 ES Module 与 VM 沙箱）。
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, watch } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -489,13 +489,41 @@ export function roundMetric(value) {
   return Number.isFinite(value) ? +value.toFixed(1) : null;
 }
 
-const RUNTIME_CODE_VERSION_TTL_MS = 10_000;
+const RUNTIME_CODE_VERSION_TTL_MS = 2_000;
 let cachedRuntimeCodeVersion = '';
 let cachedRuntimeCodeVersionExpiresAt = 0;
+let runtimeWatchActive = false;
+
+// Long-lived workers only. Watch directories so atomic file replacements also
+// invalidate the cache. A missed event is bounded by a periodic full check.
+export function watchRuntimeCodeChanges(watchFn = watch) {
+  const watchers = [];
+  const invalidate = () => { cachedRuntimeCodeVersionExpiresAt = 0; };
+  function stop() {
+    runtimeWatchActive = false;
+    invalidate();
+    for (const watcher of watchers.splice(0)) watcher.close();
+  }
+  try {
+    for (const dir of [PLUGIN_ROOT, HERE, join(HERE, 'shared'), join(HERE, 'backend')]) {
+      const watcher = watchFn(dir, { persistent: false }, (_event, file) => {
+        if (!file || /\.(?:m?js|html|css|json)$/i.test(file) ||
+            /^(?:sidecars|panel|backend|shared)$/i.test(file)) invalidate();
+      });
+      watchers.push(watcher);
+      watcher.on('error', stop);
+    }
+    runtimeWatchActive = true;
+    invalidate();
+  } catch {
+    stop();
+  }
+  return stop;
+}
 
 /**
  * 计算前端产物与后端源码文件的最大修改时间戳，用于插件热更新后触发客户端重载。
- * 内置 2 秒短期记忆化缓存，避免桥接守护与轮询循环高频重复执行 ~80 次同步 `statSync` / `readdirSync`。
+ * 文件监听正常时 12 秒兜底复核，监听不可用时恢复 2 秒缓存。
  *
  * @param {{ force?: boolean }} [options={}]
  * @returns {string}
@@ -550,7 +578,7 @@ export function computeRuntimeCodeVersion(options = {}) {
     : '';
   const mtimePart = String(maxMtime || nowMs);
   cachedRuntimeCodeVersion = semver ? `${semver}:${mtimePart}` : mtimePart;
-  cachedRuntimeCodeVersionExpiresAt = nowMs + RUNTIME_CODE_VERSION_TTL_MS;
+  cachedRuntimeCodeVersionExpiresAt = nowMs + (runtimeWatchActive ? 12_000 : RUNTIME_CODE_VERSION_TTL_MS);
   return cachedRuntimeCodeVersion;
 }
 

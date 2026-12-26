@@ -83,7 +83,7 @@ test('isolated checkpoint without known neighbours stays unknown; its token tota
 test('checkpoint can explicitly use a different model; no neighbour-based overwrite', async () => {
   const p = await payload([step(209, FLASH), step(211, ARGON, true), step(212, FLASH)]);
   const cp = p.activeConversation.recentSteps.find(s => s.stepIndex === 211);
-  assert.equal(cp.modelShort, 'argon-4·压缩'); assert.equal(cp.modelSource, 'usage.model');
+  assert.equal(cp.modelShort, 'argon·压缩'); assert.equal(cp.modelSource, 'usage.model');
   assert.equal(cp.costUsd, 0.0129); assert.equal(p.consumption.account.unpricedCalls, 0);
 });
 
@@ -253,18 +253,18 @@ test('Orchestrator (Carbon) direct/planning and inferred compaction steps resolv
   const cp = p.activeConversation.recentSteps.find((s) => s.stepIndex === 2);
 
   assert.equal(s1.modelShort, 'orch-carbon');
-  assert.equal(s1.modelUpstream, 'gemini-pro-orchestrator (carbon-4)');
+  assert.equal(s1.modelUpstream, 'gemini-pro-orchestrator (carbon)');
   assert.equal(s1.costUsd, 0.0129);
   assert.equal(cp.modelKey, ORCH_CARBON);
   assert.equal(cp.modelSource, 'inferred_compaction');
   assert.equal(cp.modelShort, 'orch-carbon·压缩');
-  assert.equal(cp.modelUpstream, 'gemini-pro-orchestrator (carbon-4)·压缩');
+  assert.equal(cp.modelUpstream, 'gemini-pro-orchestrator (carbon)·压缩');
   assert.equal(p.activeConversation.activeModelShort, 'orch-carbon');
-  assert.equal(p.activeConversation.activeModelUpstream, 'gemini-pro-orchestrator (carbon-4)');
+  assert.equal(p.activeConversation.activeModelUpstream, 'gemini-pro-orchestrator (carbon)');
   assert.equal(p.consumption.account.unpricedCalls, 0);
   assert.equal(p.modelBreakdown.length, 1);
   assert.equal(p.modelBreakdown[0].label, 'Orchestrator (Carbon)');
-  assert.equal(p.modelBreakdown[0].upstreamName, 'gemini-pro-orchestrator (carbon-4)');
+  assert.equal(p.modelBreakdown[0].upstreamName, 'gemini-pro-orchestrator (carbon)');
   assert.equal(p.modelBreakdown[0].calls, 3);
 });
 
@@ -294,10 +294,10 @@ test('Orchestrator (Argon) resolves to orch-argon, annotates upstream ID, and is
   const p = await h.buildTelemetryPayloadInternal('test');
   const s1 = p.activeConversation.recentSteps[0];
   assert.equal(s1.modelShort, 'orch-argon');
-  assert.equal(s1.modelUpstream, 'gemini-pro-orchestrator-argon (argon-4)');
+  assert.equal(s1.modelUpstream, 'gemini-pro-orchestrator-argon (argon)');
   assert.equal(s1.costUsd, 0.0129);
   assert.equal(p.modelBreakdown[0].label, 'Orchestrator (Argon)');
-  assert.equal(p.modelBreakdown[0].upstreamName, 'gemini-pro-orchestrator-argon (argon-4)');
+  assert.equal(p.modelBreakdown[0].upstreamName, 'gemini-pro-orchestrator-argon (argon)');
   assert.equal(h.isArgonModelIdentifier(ORCH_ARGON, 'gemini-pro-orchestrator-argon', 'Orchestrator (Argon)'), true);
   assert.equal(h.isCarbonModelIdentifier(ORCH_ARGON, 'gemini-pro-orchestrator-argon', 'Orchestrator (Argon)'), false);
 });
@@ -344,16 +344,16 @@ test('Orchestrator (Neon) resolves to orch-neon, annotates upstream ID, uses Neo
   const s2 = p.activeConversation.recentSteps.find((s) => s.stepIndex === 2);
   assert.equal(s1.modelShort, 'orch-neon');
   assert.equal(s1.modelLabel, 'Orchestrator (Neon)');
-  assert.equal(s1.modelUpstream, 'gemini-pro-orchestrator-neon (neon-4)');
+  assert.equal(s1.modelUpstream, 'gemini-pro-orchestrator-neon (neon)');
   // step() fixture: 1000 input ($3/M = 0.003) + 9000 cache ($0.15/M = 0.00135) + 1000 output ($15/M = 0.015) = 0.01935 -> 0.0193 (4-decimal payload rounding)
   assert.equal(s1.costUsd, 0.0193);
-  assert.equal(s2.modelShort, 'hydrogen-4');
+  assert.equal(s2.modelShort, 'hydrogen');
   assert.equal(s2.modelLabel, 'Orchestrator Worker (Hydrogen)');
-  assert.equal(s2.modelUpstream, 'gemini-flash-worker-agy (hydrogen-4)');
+  assert.equal(s2.modelUpstream, 'gemini-flash-worker-agy (hydrogen)');
 
   const neonRow = p.modelBreakdown.find((m) => m.label === 'Orchestrator (Neon)');
   assert.ok(neonRow, 'modelBreakdown keeps Orchestrator (Neon) separate');
-  assert.equal(neonRow.upstreamName, 'gemini-pro-orchestrator-neon (neon-4)');
+  assert.equal(neonRow.upstreamName, 'gemini-pro-orchestrator-neon (neon)');
   assert.equal(h.isNeonModelIdentifier(ORCH_NEON, 'gemini-pro-orchestrator-neon', 'Orchestrator (Neon)'), true);
   assert.equal(h.isCarbonModelIdentifier(ORCH_NEON, 'gemini-pro-orchestrator-neon', 'Orchestrator (Neon)'), false);
   assert.equal(h.isCarbonModelIdentifier(ORCH_NEON, 'gemini-pro-orchestrator', 'Orchestrator (Neon)'), false);
@@ -367,8 +367,8 @@ test('Orchestrator (Neon) resolves to orch-neon, annotates upstream ID, uses Neo
   assert.equal(neonOrchInfo.pricing.output, 15.0);
 
   const neonXhighInfo = h.resolveModelInfo('MODEL_PLACEHOLDER_M535');
-  assert.equal(neonXhighInfo.shortName, 'neon-4-xhigh');
-  assert.equal(neonXhighInfo.baseLabel, 'Gemini 4 Neon');
+  assert.equal(neonXhighInfo.shortName, 'neon-xhigh');
+  assert.equal(neonXhighInfo.baseLabel, 'Gemini Neon');
   assert.equal(neonXhighInfo.pricing.input, 3.0);
   assert.equal(neonXhighInfo.pricing.output, 15.0);
 });
@@ -427,35 +427,44 @@ test('future uncatalogued Orchestrator variants never fall back to Carbon identi
   assert.equal(resolveModelDisplayInfo(s2, { orchestratorIdMode: 'compact' }).text, 'orchestrator-helium');
   assert.equal(resolveModelDisplayInfo(s2, { orchestratorIdMode: 'full' }).text, 'gemini-pro-orchestrator (helium)');
 
-  // Direct non-Orchestrator Carbon/Argon/Neon models format with version-first Gemini short aliases
+  // Direct non-Orchestrator Carbon/Argon/Neon models normalize away legacy "4" and separate effort with a space in short mode
   assert.equal(
     resolveModelDisplayInfo(
       { modelKey: 'MODEL_PLACEHOLDER_M429', modelShort: 'carbon-4-high', modelLabel: 'Gemini 4 Carbon (High)', modelUpstream: 'gemini-4-carbon-high' },
       { showUpstreamModel: false, orchestratorIdMode: 'compact' }
     ).text,
-    '4-carbon-high'
+    'carbon high'
   );
   assert.equal(
     resolveModelDisplayInfo(
       { modelKey: 'MODEL_PLACEHOLDER_M535', modelShort: 'neon-4-xhigh', modelLabel: 'Gemini 4 Neon (XHigh)', modelUpstream: 'gemini-4-neon-xhigh' },
       { showUpstreamModel: false, orchestratorIdMode: 'compact' }
     ).text,
-    '4-neon-xhigh'
+    'neon xhigh'
   );
   assert.equal(
     resolveModelDisplayInfo({ modelShort: 'neon-4-high' }, { showUpstreamModel: false }).text,
-    '4-neon-high'
+    'neon high'
+  );
+  assert.equal(
+    resolveModelDisplayInfo({ modelShort: '4-neon-high' }, { showUpstreamModel: false }).text,
+    'neon high'
+  );
+  assert.equal(
+    resolveModelDisplayInfo({ modelShort: 'flash-3.8-high' }, { showUpstreamModel: false }).text,
+    '3.8-flash high'
   );
   assert.equal(
     resolveModelDisplayInfo({ modelShort: 'sonnet-4.6' }, { showUpstreamModel: false }).text,
     'sonnet-4.6'
   );
-  // Full / upstream modes preserve thinking effort when raw upstream response omits it (while keeping raw response in title)
+  // Full / upstream modes preserve raw upstream IDs verbatim when they already include effort,
+  // and append space-separated effort when the raw upstream response omits it (keeping raw response in title)
   const neonUpstream = resolveModelDisplayInfo(
     { modelShort: 'neon-4-high', modelLabel: 'Gemini 4 Neon (High)', modelUpstream: 'gemini-4-neon' },
     { modelDisplayMode: 'upstream' }
   );
-  assert.equal(neonUpstream.text, 'gemini-4-neon-high');
+  assert.equal(neonUpstream.text, 'gemini-4-neon high');
   assert.equal(neonUpstream.title, 'gemini-4-neon');
   const neonAlreadyHasEffort = resolveModelDisplayInfo(
     { modelShort: 'neon-4-xhigh', modelUpstream: 'gemini-4-neon-xhigh' },
@@ -466,13 +475,13 @@ test('future uncatalogued Orchestrator variants never fall back to Carbon identi
     { modelShort: 'flash-3.8-high', modelUpstream: 'gemini-3.8-flash-n' },
     { modelDisplayMode: 'upstream' }
   );
-  assert.equal(flashUpstream.text, 'gemini-3.8-flash-n-high');
+  assert.equal(flashUpstream.text, 'gemini-3.8-flash-n high');
   assert.equal(flashUpstream.title, 'gemini-3.8-flash-n');
   const compactMigratedWithEffort = resolveModelDisplayInfo(
     { modelShort: 'neon-4-low', modelUpstream: 'gemini-4-neon' },
     { modelDisplayMode: 'upstream_compact' }
   );
-  assert.equal(compactMigratedWithEffort.text, 'gemini-4-neon-low');
+  assert.equal(compactMigratedWithEffort.text, 'gemini-4-neon low');
 });
 
 test('Orchestrator (Opus 5.5) resolves Claude family, Opus 5.5 pricing, distinct display, and Claude & GPT quota pool across label variants', async () => {
@@ -682,16 +691,16 @@ test('Orchestrator executionModel supports Neon and Claude workers without hijac
 
   // Dedicated Neon worker (gemini-neon-worker-agy) resolves to Neon Worker with Neon pricing ($3/$0.15/$15 -> 0.0193)
   assert.equal(s2.modelLabel, 'Orchestrator Worker (Neon)');
-  assert.equal(s2.modelShort, 'neon-4');
-  assert.equal(s2.modelUpstream, 'gemini-neon-worker-agy (neon-4)');
+  assert.equal(s2.modelShort, 'neon');
+  assert.equal(s2.modelUpstream, 'gemini-neon-worker-agy (neon)');
   assert.equal(s2.family, 'Gemini');
   assert.equal(s2.costUsd, 0.0193);
   assert.equal(resolveModelDisplayInfo(s2, { orchestratorIdMode: 'compact' }).text, 'worker-agy-neon');
-  assert.equal(resolveModelDisplayInfo(s2, { orchestratorIdMode: 'full' }).text, 'gemini-neon-worker-agy (neon-4)');
+  assert.equal(resolveModelDisplayInfo(s2, { orchestratorIdMode: 'full' }).text, 'gemini-neon-worker-agy (neon)');
 
-  // Direct M535 Neon execution step with leaked planner name clears leaked label and resolves as Gemini 4 Neon (XHigh)
-  assert.equal(s3.modelLabel, 'Gemini 4 Neon (XHigh)');
-  assert.equal(s3.modelShort, 'neon-4-xhigh');
+  // Direct M535 Neon execution step with leaked planner name clears leaked label and resolves as Gemini Neon (XHigh)
+  assert.equal(s3.modelLabel, 'Gemini Neon (XHigh)');
+  assert.equal(s3.modelShort, 'neon-xhigh');
   assert.equal(s3.family, 'Gemini');
   assert.equal(s3.costUsd, 0.0193);
 
@@ -755,17 +764,17 @@ test('real-world M669 worker steps (responseModel gemini-flash-worker-agy, displ
   const s3 = p.activeConversation.recentSteps.find((s) => s.stepIndex === 3);
 
   assert.equal(s1.modelShort, 'orch-carbon');
-  assert.equal(s1.modelUpstream, 'gemini-pro-orchestrator (carbon-4)');
+  assert.equal(s1.modelUpstream, 'gemini-pro-orchestrator (carbon)');
   assert.equal(s1.costUsd, 0.0129);
 
-  assert.equal(s2.modelShort, 'hydrogen-4');
+  assert.equal(s2.modelShort, 'hydrogen');
   assert.equal(s2.modelLabel, 'Orchestrator Worker (Hydrogen)');
-  assert.equal(s2.modelUpstream, 'gemini-flash-worker-agy (hydrogen-4)');
+  assert.equal(s2.modelUpstream, 'gemini-flash-worker-agy (hydrogen)');
   assert.equal(s2.costUsd, 0.0097);
 
-  assert.equal(s3.modelShort, 'hydrogen-4');
+  assert.equal(s3.modelShort, 'hydrogen');
   assert.equal(s3.modelLabel, 'Orchestrator Worker (Hydrogen)');
-  assert.equal(s3.modelUpstream, 'gemini-flash-worker-agy (hydrogen-4)');
+  assert.equal(s3.modelUpstream, 'gemini-flash-worker-agy (hydrogen)');
   assert.equal(s3.costUsd, 0.0097);
 
   assert.equal(p.consumption.account.unpricedCalls, 0);
@@ -775,7 +784,7 @@ test('real-world M669 worker steps (responseModel gemini-flash-worker-agy, displ
   assert.equal(p.modelBreakdown.some((m) => m.label === 'Gemini Flash'), false);
   assert.equal(orchRow.calls, 1);
   assert.equal(hydroRow.calls, 2);
-  assert.equal(hydroRow.upstreamName, 'gemini-flash-worker-agy (hydrogen-4)');
+  assert.equal(hydroRow.upstreamName, 'gemini-flash-worker-agy (hydrogen)');
 
   // Also verify already-cached M669 worker steps carrying vague "Gemini Flash" or transitional "Gemini 4 Hydrogen" resolve cleanly
   const cachedStep = {
@@ -792,33 +801,33 @@ test('real-world M669 worker steps (responseModel gemini-flash-worker-agy, displ
     trajectories: { test: new Error('offline') },
   });
   const pCached = await hCached.buildTelemetryPayloadInternal('test');
-  assert.equal(pCached.activeConversation.activeModelShort, 'hydrogen-4-xhigh');
+  assert.equal(pCached.activeConversation.activeModelShort, 'hydrogen-xhigh');
   assert.equal(
     pCached.modelBreakdown.find((m) => m.label === 'Orchestrator Worker (Hydrogen)')?.upstreamName,
-    'gemini-flash-worker-agy (hydrogen-4)'
+    'gemini-flash-worker-agy (hydrogen)'
   );
   assert.ok(
-    pCached.modelBreakdown.find((m) => m.label === 'Gemini 4 Hydrogen'),
-    'direct Gemini 4 Hydrogen remains in its own breakdown bucket separate from worker-agy'
+    pCached.modelBreakdown.find((m) => m.label === 'Gemini Hydrogen'),
+    'direct Gemini Hydrogen remains in its own breakdown bucket separate from worker-agy'
   );
 });
 
 test('new Carbon (M427/M437/M438) and Hydrogen XHigh/High/Medium/Low (M525-M528) placeholders resolve and group cleanly', () => {
   const { resolveModelInfo, getBaseModelLabel } = backendHarness();
 
-  assert.equal(resolveModelInfo('MODEL_PLACEHOLDER_M427').shortName, 'carbon-4-high');
-  assert.equal(resolveModelInfo('MODEL_PLACEHOLDER_M437').shortName, 'carbon-4');
-  assert.equal(resolveModelInfo('MODEL_PLACEHOLDER_M438').shortName, 'carbon-4-low');
+  assert.equal(resolveModelInfo('MODEL_PLACEHOLDER_M427').shortName, 'carbon-high');
+  assert.equal(resolveModelInfo('MODEL_PLACEHOLDER_M437').shortName, 'carbon');
+  assert.equal(resolveModelInfo('MODEL_PLACEHOLDER_M438').shortName, 'carbon-low');
 
   const xhigh = resolveModelInfo('MODEL_PLACEHOLDER_M528');
-  assert.equal(xhigh.shortName, 'hydrogen-4-xhigh');
-  assert.equal(xhigh.baseLabel, 'Gemini 4 Hydrogen');
+  assert.equal(xhigh.shortName, 'hydrogen-xhigh');
+  assert.equal(xhigh.baseLabel, 'Gemini Hydrogen');
   assert.equal(xhigh.pricing.input, 1.5);
   assert.equal(xhigh.pricing.cache, 0.075);
   assert.equal(xhigh.pricing.output, 7.5);
-  assert.equal(resolveModelInfo('MODEL_PLACEHOLDER_M525').shortName, 'hydrogen-4-high');
-  assert.equal(resolveModelInfo('MODEL_PLACEHOLDER_M526').shortName, 'hydrogen-4');
-  assert.equal(resolveModelInfo('MODEL_PLACEHOLDER_M527').shortName, 'hydrogen-4-low');
+  assert.equal(resolveModelInfo('MODEL_PLACEHOLDER_M525').shortName, 'hydrogen-high');
+  assert.equal(resolveModelInfo('MODEL_PLACEHOLDER_M526').shortName, 'hydrogen');
+  assert.equal(resolveModelInfo('MODEL_PLACEHOLDER_M527').shortName, 'hydrogen-low');
   assert.equal(resolveModelInfo('MODEL_PLACEHOLDER_M527').pricing.input, 1.5);
   assert.equal(resolveModelInfo('MODEL_PLACEHOLDER_M527').pricing.output, 7.5);
 
@@ -908,30 +917,30 @@ test('orchestratorIdMode defaults to compact, persists via settings action, and 
     );
     assert.equal(
       resolveModelDisplayInfo(orchCarbon, { showUpstreamModel, orchestratorIdMode: 'full' }).text,
-      'gemini-pro-orchestrator (carbon-4)'
+      'gemini-pro-orchestrator (carbon)'
     );
     assert.equal(
       resolveModelDisplayInfo(orchArgon, { showUpstreamModel, orchestratorIdMode: 'full' }).text,
-      'gemini-pro-orchestrator-argon (argon-4)'
+      'gemini-pro-orchestrator-argon (argon)'
     );
     assert.equal(
       resolveModelDisplayInfo(orchNeon, { showUpstreamModel, orchestratorIdMode: 'full' }).text,
-      'gemini-pro-orchestrator-neon (neon-4)'
+      'gemini-pro-orchestrator-neon (neon)'
     );
     assert.equal(
       resolveModelDisplayInfo(orchNeonCompaction, { showUpstreamModel, orchestratorIdMode: 'full' }).text,
-      'gemini-pro-orchestrator-neon (neon-4)·压缩'
+      'gemini-pro-orchestrator-neon (neon)·压缩'
     );
     assert.equal(
       resolveModelDisplayInfo(orchWorkerCompaction, { showUpstreamModel, orchestratorIdMode: 'full' }).text,
-      'gemini-flash-worker-agy (hydrogen-4)·压缩'
+      'gemini-flash-worker-agy (hydrogen)·压缩'
     );
   }
 
-  // Non-Orchestrator direct Hydrogen formats version-first in short mode and follows showUpstreamModel regardless of orchestratorIdMode
+  // Non-Orchestrator direct Hydrogen drops legacy "4" and spaces effort in short mode while preserving true upstream ID in full mode
   assert.equal(
     resolveModelDisplayInfo(directHydrogen, { showUpstreamModel: false, orchestratorIdMode: 'compact' }).text,
-    '4-hydrogen-xhigh'
+    'hydrogen xhigh'
   );
   assert.equal(
     resolveModelDisplayInfo(directHydrogen, { showUpstreamModel: true, orchestratorIdMode: 'compact' }).text,
@@ -939,7 +948,7 @@ test('orchestratorIdMode defaults to compact, persists via settings action, and 
   );
   assert.equal(
     resolveModelDisplayInfo(directHydrogen, { showUpstreamModel: false, orchestratorIdMode: 'full' }, { preferLabelInShort: true }).text,
-    'Gemini 4 Hydrogen (XHigh)'
+    'Gemini Hydrogen (XHigh)'
   );
 });
 
@@ -982,8 +991,10 @@ test('historical placeholders (M15/M16/M47/M84/M132/M133/M264/M330) and verified
     ['gemini-pro-b', 'pro-3.1', 2.0, 12.0],
     ['gemini-3.7-flash-safety-le', 'flash-3.7', 0.75, 3.75],
     ['gemini-3.8-flash-n', 'flash-3.8', 0.75, 3.75],
-    ['gemini-4-argon-f', 'argon-4', 2.0, 10.0],
-    ['gemini-4-argon-disabled', 'argon-4', 2.0, 10.0],
+    ['gemini-4-argon-f', 'argon', 2.0, 10.0],
+    ['gemini-4-argon-disabled', 'argon', 2.0, 10.0],
+    ['gemini-argon-f', 'argon', 2.0, 10.0],
+    ['gemini-argon-disabled', 'argon', 2.0, 10.0],
   ];
   for (const [slug, shortName, inputPrice, outputPrice] of expectedSlugs) {
     const info = resolveModelInfo(slug);
@@ -1793,4 +1804,2443 @@ test('latest December 2026 catalog models resolve official pricing, phases, effo
   // Mythos family inference (without 'claude-' prefix to exercise MYTHOS branch) & Carbon orchestrator guard
   assert.equal(h.inferFamilyFromProviderOrKey('mythos-5-2'), 'Claude');
   assert.equal(h.isCarbonModelIdentifier('orchestrator-mythos-5-2', '', 'Orchestrator (Mythos 5.2)', 'gemini-pro-orchestrator'), false);
+});
+
+test('Gemini Helium, Nano Banana 3 (with 8K tier), and GPT-6.3 Astra / Healthcare models resolve official pricing and display rules', async () => {
+  const dec19Ms = Date.parse('2026-12-19T10:15:00Z');
+  const h = backendHarness({ clock: () => dec19Ms });
+
+  // 1) Gemini Helium standalone, effort tiers, and Gemini 4 aliases ($1.50 / $0.075 / $7.50)
+  const heliumCases = [
+    ['gemini-helium', 'Gemini Helium', 'helium', 'helium'],
+    ['gemini-helium-max', 'Gemini Helium (Max)', 'helium-max', 'helium max'],
+    ['gemini-helium-xhigh', 'Gemini Helium (XHigh)', 'helium-xhigh', 'helium xhigh'],
+    ['gemini-helium-high', 'Gemini Helium (High)', 'helium-high', 'helium high'],
+    ['gemini-helium-medium', 'Gemini Helium (Medium)', 'helium', 'helium'],
+    ['gemini-helium-low', 'Gemini Helium (Low)', 'helium-low', 'helium low'],
+    ['gemini-helium-tiered', 'Gemini Helium (Tiered)', 'helium', 'helium'],
+    ['gemini-helium-preview', 'Gemini Helium', 'helium', 'helium'],
+    ['gemini-4-helium', 'Gemini Helium', 'helium', 'helium'],
+    ['gemini-4-helium-max', 'Gemini Helium (Max)', 'helium-max', 'helium max'],
+    ['gemini-4-helium-xhigh', 'Gemini Helium (XHigh)', 'helium-xhigh', 'helium xhigh'],
+    ['gemini-4-helium-high', 'Gemini Helium (High)', 'helium-high', 'helium high'],
+    ['gemini-4-helium-medium', 'Gemini Helium (Medium)', 'helium', 'helium'],
+    ['gemini-4-helium-low', 'Gemini Helium (Low)', 'helium-low', 'helium low'],
+  ];
+  for (const [id, label, shortName, formattedShort] of heliumCases) {
+    const info = h.resolveModelInfo(id, new Map(), '', '', '', dec19Ms);
+    assert.equal(info.family, 'Gemini', `${id} family`);
+    assert.equal(info.label, label, `${id} label`);
+    assert.equal(info.shortName, shortName, `${id} shortName`);
+    assert.equal(info.pricing?.input, 1.5, `${id} input`);
+    assert.equal(info.pricing?.cache, 0.075, `${id} cache`);
+    assert.equal(info.pricing?.output, 7.5, `${id} output`);
+    assert.equal(
+      resolveModelDisplayInfo({ modelKey: id, modelShort: info.shortName, modelLabel: info.label, modelUpstream: id }, { modelDisplayMode: 'short' }).text,
+      formattedShort,
+      `${id} formatted short`
+    );
+  }
+
+  // Helium family inference & non-Carbon/Neon/Argon guards
+  assert.equal(h.inferFamilyFromProviderOrKey('helium-preview'), 'Gemini');
+  assert.equal(h.inferFamilyFromProviderOrKey('nano-banana-4'), 'Gemini');
+  assert.equal(h.isCarbonModelIdentifier('gemini-helium', '', 'Gemini Helium', 'gemini-pro-orchestrator'), false);
+  assert.equal(h.isNeonModelIdentifier('gemini-helium-worker-agy', '', 'Orchestrator Worker (Helium)'), false);
+  assert.equal(h.isArgonModelIdentifier('gemini-4-helium-worker-agy', '', 'Orchestrator Worker (Helium)'), false);
+
+  // 2) Gemini Helium as Orchestrator Worker (end-to-end telemetry extraction + pricing + display)
+  const HELIUM_WORKER_PH = 'MODEL_PLACEHOLDER_M951';
+  const HELIUM4_WORKER_PH = 'MODEL_PLACEHOLDER_M952';
+  const hWorker = backendHarness({
+    clock: () => dec19Ms,
+    summaries: { heliumOrch: { stepCount: 2 } },
+    trajectories: {
+      heliumOrch: {
+        trajectory: {
+          steps: [step(1, HELIUM_WORKER_PH), step(2, HELIUM4_WORKER_PH)],
+          generatorMetadata: [
+            {
+              stepIndices: [1],
+              chatModel: {
+                model: HELIUM_WORKER_PH,
+                responseModel: 'gemini-helium-worker-agy',
+                modelDisplayName: 'Gemini Flash',
+              },
+              plannerConfig: {
+                planModel: ORCH_NEON,
+                modelName: 'gemini-pro-orchestrator-neon',
+                planExecuteConfig: { executionModel: HELIUM_WORKER_PH },
+              },
+            },
+            {
+              stepIndices: [2],
+              chatModel: {
+                model: HELIUM4_WORKER_PH,
+                responseModel: 'gemini-4-helium-worker-agy',
+                modelDisplayName: 'Gemini 4 Helium',
+              },
+              plannerConfig: {
+                planModel: ORCH_NEON,
+                modelName: 'gemini-pro-orchestrator-neon',
+                planExecuteConfig: { executionModel: HELIUM4_WORKER_PH },
+              },
+            },
+          ],
+        },
+      },
+    },
+  });
+  const pWorker = await hWorker.buildTelemetryPayloadInternal('heliumOrch');
+  const w1 = pWorker.activeConversation.recentSteps.find((s) => s.stepIndex === 1);
+  const w2 = pWorker.activeConversation.recentSteps.find((s) => s.stepIndex === 2);
+  assert.equal(w1.modelLabel, 'Orchestrator Worker (Helium)');
+  assert.equal(w1.modelShort, 'helium');
+  assert.equal(w1.modelUpstream, 'gemini-helium-worker-agy (helium)');
+  assert.equal(w1.family, 'Gemini');
+  assert.equal(w1.costUsd, 0.0097);
+  assert.equal(resolveModelDisplayInfo(w1, { orchestratorIdMode: 'compact' }).text, 'worker-agy-helium');
+  assert.equal(resolveModelDisplayInfo(w1, { orchestratorIdMode: 'full' }).text, 'gemini-helium-worker-agy (helium)');
+  assert.equal(w2.modelLabel, 'Orchestrator Worker (Helium)');
+  assert.equal(w2.modelShort, 'helium');
+  assert.equal(w2.modelUpstream, 'gemini-4-helium-worker-agy (helium)');
+  assert.equal(w2.costUsd, 0.0097);
+  assert.equal(resolveModelDisplayInfo(w2, { orchestratorIdMode: 'compact' }).text, 'worker-agy-helium');
+  assert.equal(resolveModelDisplayInfo(w2, { orchestratorIdMode: 'full' }).text, 'gemini-4-helium-worker-agy (helium)');
+
+  // 3) Gemini Nano Banana 3 (1K=1120, 2K=1680, 4K=3780, 8K=11340 @ $30/M image output; cache === input)
+  for (const nbId of ['gemini-nano-banana-3', 'nano-banana-3']) {
+    const nb3 = h.resolveModelInfo(nbId);
+    assert.equal(nb3.family, 'Gemini', `${nbId} family`);
+    assert.equal(nb3.label, 'Gemini Nano Banana 3', `${nbId} label`);
+    assert.equal(nb3.shortName, 'nano-banana-3', `${nbId} shortName`);
+    assert.equal(nb3.pricing?.input, 1.5, `${nbId} input`);
+    assert.equal(nb3.pricing?.cache, 1.5, `${nbId} cache equals input (no context caching)`);
+    assert.equal(nb3.pricing?.output, 7.5, `${nbId} output`);
+    assert.equal(nb3.pricing?.imageOutput, 30, `${nbId} imageOutput`);
+  }
+  const nb21Alias = h.resolveModelInfo('nano-banana-2.1');
+  assert.equal(nb21Alias.label, 'Gemini Nano Banana 2.1');
+  assert.equal(nb21Alias.pricing?.cache, 1.5);
+  assert.equal(nb21Alias.pricing?.imageOutput, 30);
+
+  const nb3Pricing = h.resolveModelInfo('gemini-nano-banana-3').pricing;
+  const nb3_1k = estimateImageGenStepUsage({
+    generateImage: { modelName: 'gemini-nano-banana-3', prompt: 'logo', imageDimensions: { width: 1024, height: 1024 } },
+  });
+  const nb3_2k = estimateImageGenStepUsage({
+    generateImage: { modelName: 'gemini-nano-banana-3', prompt: 'logo', imageDimensions: { width: 2048, height: 2048 } },
+  });
+  const nb3_4k = estimateImageGenStepUsage({
+    generateImage: { modelName: 'gemini-nano-banana-3', prompt: 'logo', imageDimensions: { width: 4096, height: 4096 } },
+  });
+  const nb3_8k_dims = estimateImageGenStepUsage({
+    generateImage: { modelName: 'gemini-nano-banana-3', prompt: 'poster', imageDimensions: { width: 8192, height: 8192 } },
+  });
+  const nb3_8k_16x9 = estimateImageGenStepUsage({
+    generateImage: { modelName: 'nano-banana-3', prompt: 'cinema', imageDimensions: { width: 10880, height: 6120 } },
+  });
+  const nb3_8k_explicit = estimateImageGenStepUsage({
+    generateImage: { modelName: 'gemini-nano-banana-3', prompt: 'upscale', imageSize: '8K' },
+  });
+  assert.deepEqual([nb3_1k.resolutionTier, nb3_1k.outputTokens], ['1K', 1120]);
+  assert.deepEqual([nb3_2k.resolutionTier, nb3_2k.outputTokens], ['2K', 1680]);
+  assert.deepEqual([nb3_4k.resolutionTier, nb3_4k.outputTokens], ['4K', 3780]);
+  assert.deepEqual([nb3_8k_dims.resolutionTier, nb3_8k_dims.outputTokens], ['8K', 11340]);
+  assert.deepEqual([nb3_8k_16x9.resolutionTier, nb3_8k_16x9.outputTokens], ['8K', 11340]);
+  assert.deepEqual([nb3_8k_explicit.resolutionTier, nb3_8k_explicit.outputTokens], ['8K', 11340]);
+  assert.ok(
+    Math.abs(
+      h.computeStepCost({ isImageGenStep: true, inputTokens: 0, cacheReadTokens: 0, outputTokens: 11340 }, nb3Pricing) -
+        0.3402
+    ) < 1e-9
+  );
+  // 4K-max image models clamp 8K resolution tier to their max 4K output tokens rather than falling back to 1K
+  assert.equal(
+    estimateImageGenStepUsage({ generateImage: { modelName: 'gemini-nano-banana-2.1', imageSize: '8K' } }).outputTokens,
+    3780
+  );
+  assert.equal(
+    estimateImageGenStepUsage({ generateImage: { modelName: 'gemini-3-pro-image', imageSize: '8K' } }).outputTokens,
+    2000
+  );
+  assert.equal(
+    estimateImageGenStepUsage({ generateImage: { modelName: 'gemini-3.1-flash-image', imageSize: '8K' } }).outputTokens,
+    2520
+  );
+
+  // 4) OpenAI GPT-6.3 Astra & Healthcare configurations
+  const openaiCases = [
+    ['gpt-6.3-astra', 'GPT', 'gpt-6.3-astra', 8.0, 0.4, 40.0],
+    ['gpt-6.3-astra-healthcare', 'GPT', 'gpt-6.3-astra-hc', 8.0, 0.4, 40.0],
+    ['gpt-6.1-terra-healthcare', 'GPT', 'gpt-6.1-terra-hc', 1.0, 0.05, 5.0],
+    ['gpt-6-luna-healthcare', 'GPT', 'gpt-6-luna-hc', 0.1, 0.01, 0.5],
+  ];
+  for (const [id, family, shortName, input, cache, output] of openaiCases) {
+    const info = h.resolveModelInfo(id, new Map(), '', '', '', dec19Ms);
+    assert.equal(info.family, family, `${id} family`);
+    assert.equal(info.shortName, shortName, `${id} shortName`);
+    assert.equal(info.pricing?.input, input, `${id} input`);
+    assert.equal(info.pricing?.cache, cache, `${id} cache`);
+    assert.equal(info.pricing?.output, output, `${id} output`);
+  }
+
+  // 5) Review regressions: orchestrator-worker-helium/neon with leaked planner display + direct alias formatting
+  const leakedHeliumDirect = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M953',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Orchestrator (Neon)',
+    'orchestrator-worker-helium',
+    dec19Ms
+  );
+  assert.equal(leakedHeliumDirect.label, 'Orchestrator Worker (Helium)');
+  assert.equal(leakedHeliumDirect.shortName, 'helium');
+  assert.equal(leakedHeliumDirect.pricing?.input, 1.5);
+  assert.equal(leakedHeliumDirect.pricing?.output, 7.5);
+
+  const leakedNeonDirect = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M954',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Orchestrator (Carbon)',
+    'orchestrator-worker-neon',
+    dec19Ms
+  );
+  assert.equal(leakedNeonDirect.label, 'Orchestrator Worker (Neon)');
+  assert.equal(leakedNeonDirect.shortName, 'neon');
+  assert.equal(leakedNeonDirect.pricing?.input, 3.0);
+  assert.equal(leakedNeonDirect.pricing?.output, 15.0);
+
+  const hLeakedWorker = backendHarness({
+    clock: () => dec19Ms,
+    summaries: { leakedOrch: { stepCount: 1 } },
+    trajectories: {
+      leakedOrch: {
+        trajectory: {
+          steps: [step(1, 'MODEL_PLACEHOLDER_M953')],
+          generatorMetadata: [
+            {
+              stepIndices: [1],
+              chatModel: {
+                model: 'MODEL_PLACEHOLDER_M953',
+                responseModel: 'orchestrator-worker-helium',
+                modelDisplayName: 'Orchestrator (Neon)',
+              },
+            },
+          ],
+        },
+      },
+    },
+  });
+  const pLeaked = await hLeakedWorker.buildTelemetryPayloadInternal('leakedOrch');
+  const lw1 = pLeaked.activeConversation.recentSteps[0];
+  assert.equal(lw1.modelLabel, 'Orchestrator Worker (Helium)');
+  assert.equal(lw1.modelShort, 'helium');
+  assert.equal(lw1.modelUpstream, 'orchestrator-worker-helium');
+  assert.equal(lw1.costUsd, 0.0097);
+  assert.equal(
+    resolveModelDisplayInfo(
+      { modelKey: 'orchestrator-worker-helium', modelShort: 'helium', modelUpstream: 'orchestrator-worker-helium' },
+      { orchestratorIdMode: 'compact' }
+    ).text,
+    'worker-agy-helium'
+  );
+  assert.equal(
+    resolveModelDisplayInfo(
+      { modelKey: 'orchestrator-worker-helium', modelShort: 'helium', modelUpstream: 'orchestrator-worker-helium' },
+      { orchestratorIdMode: 'full' }
+    ).text,
+    'orchestrator-worker-helium'
+  );
+  assert.equal(
+    resolveModelDisplayInfo(
+      { modelKey: 'orchestrator-worker-neon', modelShort: 'neon-4', modelUpstream: 'orchestrator-worker-neon' },
+      { orchestratorIdMode: 'compact' }
+    ).text,
+    'worker-agy-neon'
+  );
+
+  // 6) Review regressions: Extra / Extra High / Minimal display & slug tiers
+  const extraHelium = h.resolveModelInfo('MODEL_PLACEHOLDER_M955', new Map(), 'API_PROVIDER_GOOGLE_GEMINI', 'Gemini Helium (Extra)', '', dec19Ms);
+  assert.equal(extraHelium.baseLabel, 'Gemini Helium');
+  assert.equal(extraHelium.shortName, 'helium-xhigh');
+  assert.equal(extraHelium.pricing?.input, 1.5);
+  assert.equal(extraHelium.pricing?.output, 7.5);
+  const extraNeon = h.resolveModelInfo('MODEL_PLACEHOLDER_M956', new Map(), 'API_PROVIDER_GOOGLE_GEMINI', 'Gemini Neon (Extra)', '', dec19Ms);
+  assert.equal(extraNeon.baseLabel, 'Gemini Neon');
+  assert.equal(extraNeon.shortName, 'neon-xhigh');
+  assert.equal(extraNeon.pricing?.input, 3.0);
+  const minimalHelium = h.resolveModelInfo('gemini-helium-minimal', new Map(), '', '', '', dec19Ms);
+  assert.equal(minimalHelium.label, 'Gemini Helium (Minimal)');
+  assert.equal(minimalHelium.baseLabel, 'Gemini Helium');
+  assert.equal(minimalHelium.shortName, 'helium-minimal');
+  assert.equal(minimalHelium.pricing?.input, 1.5);
+  const minimalHelium4 = h.resolveModelInfo('gemini-4-helium-minimal', new Map(), '', '', '', dec19Ms);
+  assert.equal(minimalHelium4.label, 'Gemini Helium (Minimal)');
+  assert.equal(minimalHelium4.shortName, 'helium-minimal');
+  assert.equal(
+    resolveModelDisplayInfo(
+      { modelLabel: 'Gemini Helium (Extra)', modelShort: 'helium', modelUpstream: 'gemini-helium' },
+      { modelDisplayMode: 'upstream' }
+    ).text,
+    'gemini-helium xhigh'
+  );
+  assert.equal(
+    resolveModelDisplayInfo(
+      { modelLabel: 'Gemini Helium (Extra)', modelShort: 'helium-xhigh', modelUpstream: 'gemini-helium-extra' },
+      { modelDisplayMode: 'upstream' }
+    ).text,
+    'gemini-helium-extra'
+  );
+  assert.deepEqual({ ...h.parseCliModelAndEffort('Gemini Helium (Extra)') }, {
+    modelName: 'Gemini Helium',
+    effort: 'xhigh',
+  });
+  assert.deepEqual({ ...h.parseCliModelAndEffort('Gemini Helium', 'EFFORT_EXTRA') }, {
+    modelName: 'Gemini Helium',
+    effort: 'xhigh',
+  });
+  assert.deepEqual({ ...h.parseCliModelAndEffort('Gemini Helium', 'EFFORT_EXTRA_HIGH') }, {
+    modelName: 'Gemini Helium',
+    effort: 'xhigh',
+  });
+
+  // Round-2 P1 regression: M537 (Neon planner placeholder) + orchestrator-worker-helium / gemini-helium-worker-agy must price as Helium ($0.0097), never Neon ($0.0193), and never append (neon-4)
+  const hM537HeliumWorker = backendHarness({
+    clock: () => dec19Ms,
+    summaries: { m537Helium: { stepCount: 2 } },
+    trajectories: {
+      m537Helium: {
+        trajectory: {
+          steps: [
+            step(1, 'MODEL_PLACEHOLDER_M537'),
+            step(2, 'MODEL_PLACEHOLDER_M537'),
+          ],
+          generatorMetadata: [
+            {
+              stepIndices: [1],
+              chatModel: {
+                model: 'MODEL_PLACEHOLDER_M537',
+                responseModel: 'orchestrator-worker-helium',
+                modelDisplayName: 'Orchestrator (Neon)',
+              },
+            },
+            {
+              stepIndices: [2],
+              chatModel: {
+                model: 'MODEL_PLACEHOLDER_M537',
+                responseModel: 'gemini-helium-worker-agy',
+                modelDisplayName: 'Orchestrator (Neon)',
+              },
+            },
+          ],
+        },
+      },
+    },
+  });
+  const pM537 = await hM537HeliumWorker.buildTelemetryPayloadInternal('m537Helium');
+  const hw1 = pM537.activeConversation.recentSteps.find((s) => s.stepIndex === 1);
+  const hw2 = pM537.activeConversation.recentSteps.find((s) => s.stepIndex === 2);
+  assert.equal(hw1.modelLabel, 'Orchestrator Worker (Helium)');
+  assert.equal(hw1.modelShort, 'helium');
+  assert.equal(hw1.modelUpstream, 'orchestrator-worker-helium');
+  assert.equal(hw1.costUsd, 0.0097);
+  assert.equal(resolveModelDisplayInfo(hw1, { orchestratorIdMode: 'compact' }).text, 'worker-agy-helium');
+  assert.equal(resolveModelDisplayInfo(hw1, { orchestratorIdMode: 'full' }).text, 'orchestrator-worker-helium');
+  assert.equal(hw2.modelLabel, 'Orchestrator Worker (Helium)');
+  assert.equal(hw2.modelShort, 'helium');
+  assert.equal(hw2.modelUpstream, 'gemini-helium-worker-agy (helium)');
+  assert.equal(hw2.costUsd, 0.0097);
+  // Direct resolveModelInfo without pre-rewritten display name also overrides M537 planner with explicit worker responseModel
+  const directM537Worker = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M537',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Orchestrator (Neon)',
+    'orchestrator-worker-helium',
+    dec19Ms
+  );
+  assert.equal(directM537Worker.label, 'Orchestrator Worker (Helium)');
+  assert.equal(directM537Worker.shortName, 'helium');
+  assert.equal(directM537Worker.pricing?.input, 1.5);
+  assert.equal(h.formatUpstreamModelId('orchestrator-worker-helium', directM537Worker), 'orchestrator-worker-helium');
+
+  // 7) Review regressions: Long-context tiered pricing (GPT >272K, Claude Haiku 5.5 >100K, Gemini 3.1 Pro >200K)
+  const astraPricing = h.resolveModelInfo('gpt-6.3-astra').pricing;
+  // Exactly 272,000 total input tokens -> short context ($8 / $0.40 / $40)
+  assert.ok(
+    Math.abs(
+      h.computeStepCost({ inputTokens: 200_000, cacheReadTokens: 72_000, outputTokens: 10_000 }, astraPricing) -
+        (0.2 * 8 + 0.072 * 0.4 + 0.01 * 40)
+    ) < 1e-9
+  );
+  // 272,001 total input tokens -> long context ($16 / $0.80 / $60)
+  assert.ok(
+    Math.abs(
+      h.computeStepCost({ inputTokens: 200_001, cacheReadTokens: 72_000, outputTokens: 10_000 }, astraPricing) -
+        (0.200001 * 16 + 0.072 * 0.8 + 0.01 * 60)
+    ) < 1e-9
+  );
+  // 300,000 uncached input tokens on GPT-6.3 Astra -> $4.80 (not $2.40)
+  assert.ok(
+    Math.abs(h.computeStepCost({ inputTokens: 300_000, cacheReadTokens: 0, outputTokens: 0 }, astraPricing) - 4.8) < 1e-9
+  );
+  // GPT-6.1 Terra Healthcare & GPT-6 Luna Healthcare long-context rates
+  assert.ok(
+    Math.abs(
+      h.computeStepCost(
+        { inputTokens: 300_000, cacheReadTokens: 0, outputTokens: 100_000 },
+        h.resolveModelInfo('gpt-6.1-terra-healthcare').pricing
+      ) - (0.3 * 2.0 + 0.1 * 7.5)
+    ) < 1e-9
+  );
+  assert.ok(
+    Math.abs(
+      h.computeStepCost(
+        { inputTokens: 300_000, cacheReadTokens: 0, outputTokens: 100_000 },
+        h.resolveModelInfo('gpt-6-luna-healthcare').pricing
+      ) - (0.3 * 0.2 + 0.1 * 0.75)
+    ) < 1e-9
+  );
+  // Claude Haiku 5.5 (>100,000 prompt tokens -> $0.50 / $0.05 / $2.50)
+  const haiku55Pricing = h.resolveModelInfo('claude-haiku-5-5').pricing;
+  assert.ok(
+    Math.abs(h.computeStepCost({ inputTokens: 100_000, cacheReadTokens: 0, outputTokens: 10_000 }, haiku55Pricing) - (0.1 * 0.1 + 0.01 * 0.5)) < 1e-9
+  );
+  assert.ok(
+    Math.abs(h.computeStepCost({ inputTokens: 100_001, cacheReadTokens: 0, outputTokens: 10_000 }, haiku55Pricing) - (0.100001 * 0.5 + 0.01 * 2.5)) < 1e-9
+  );
+  // Gemini 3.1 Pro (>200,000 prompt tokens -> $4.00 / $0.40 / $18.00)
+  const pro31Pricing = h.resolveModelInfo('gemini-3.1-pro').pricing;
+  assert.ok(
+    Math.abs(h.computeStepCost({ inputTokens: 200_000, cacheReadTokens: 0, outputTokens: 10_000 }, pro31Pricing) - (0.2 * 2.0 + 0.01 * 12.0)) < 1e-9
+  );
+  assert.ok(
+    Math.abs(h.computeStepCost({ inputTokens: 200_001, cacheReadTokens: 0, outputTokens: 10_000 }, pro31Pricing) - (0.200001 * 4.0 + 0.01 * 18.0)) < 1e-9
+  );
+  // End-to-end telemetry consistency (inCostUsd + cacheCostUsd + outCostUsd === costUsd & savedCost uses longContext rates)
+  const hLongCtx = backendHarness({
+    clock: () => dec19Ms,
+    summaries: { longCtx: { stepCount: 1 } },
+    trajectories: {
+      longCtx: {
+        trajectory: {
+          steps: [
+            {
+              type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+              status: 'CORTEX_STEP_STATUS_DONE',
+              metadata: {
+                sourceTrajectoryStepInfo: { stepIndex: 1 },
+                createdAt: new Date(dec19Ms - 5_000).toISOString(),
+                completedAt: new Date(dec19Ms - 1_000).toISOString(),
+                modelUsage: {
+                  model: 'gpt-6.3-astra',
+                  apiProvider: 'API_PROVIDER_OPENAI',
+                  inputTokens: '200000',
+                  cacheReadTokens: '100000',
+                  outputTokens: '10000',
+                },
+              },
+            },
+          ],
+        },
+      },
+    },
+  });
+  const pLong = await hLongCtx.buildTelemetryPayloadInternal('longCtx');
+  const ls1 = pLong.activeConversation.recentSteps[0];
+  // 0.2M * $16 = $3.20; 0.1M * $0.80 = $0.08; 0.01M * $60 = $0.60 => total $3.88
+  assert.equal(ls1.inCostUsd, 3.2);
+  assert.equal(ls1.cacheCostUsd, 0.08);
+  assert.equal(ls1.outCostUsd, 0.6);
+  assert.equal(ls1.costUsd, 3.88);
+  assert.equal(pLong.consumption.account.costUsd, 3.88);
+
+  // 8) Review regressions: Nano Banana 3 direct upsampling billing (1,120 input tokens/image; actual output tier capped at requested tier)
+  const upscale512to4k = estimateImageGenStepUsage({
+    metadata: {
+      toolCall: {
+        argumentsJson: JSON.stringify({
+          generation_config: { image_config: { task: 'upscale' } },
+          response_format: { image_size: '4K' },
+          ImagePaths: ['small_512.png'],
+        }),
+      },
+    },
+    generateImage: {
+      modelName: 'gemini-nano-banana-3',
+      imageDimensions: { width: 2048, height: 2048 },
+    },
+  });
+  assert.equal(upscale512to4k.inputTokens, 1120);
+  assert.equal(upscale512to4k.resolutionTier, '2K');
+  assert.equal(upscale512to4k.outputTokens, 1680);
+
+  const upscaleDefaultTier = estimateImageGenStepUsage({
+    generateImage: {
+      modelName: 'gemini-nano-banana-3',
+      task: 'UPSCALE',
+    },
+  });
+  assert.equal(upscaleDefaultTier.inputTokens, 1120);
+  assert.equal(upscaleDefaultTier.resolutionTier, '2K');
+  assert.equal(upscaleDefaultTier.outputTokens, 1680);
+
+  const upscaleCappedAndMulti = estimateImageGenStepUsage({
+    metadata: {
+      toolCall: {
+        argumentsJson: JSON.stringify({
+          task: 'upscale',
+          imageSize: '2K',
+          ImagePaths: ['a.png', 'b.png'],
+        }),
+      },
+    },
+    generateImage: {
+      modelName: 'gemini-nano-banana-3',
+      imageDimensions: { width: 4096, height: 4096 },
+    },
+  });
+  assert.equal(upscaleCappedAndMulti.inputTokens, 2240);
+  assert.equal(upscaleCappedAndMulti.resolutionTier, '2K');
+  assert.equal(upscaleCappedAndMulti.outputTokens, 3360);
+
+  const upscaleGenConfig4k = estimateImageGenStepUsage({
+    metadata: {
+      toolCall: {
+        argumentsJson: JSON.stringify({
+          generationConfig: { imageConfig: { task: 'upscale', imageSize: '4K' } },
+          ImagePaths: ['photo_2k.png'],
+        }),
+      },
+    },
+    generateImage: {
+      modelName: 'gemini-nano-banana-3',
+      imageDimensions: { width: 4096, height: 4096 },
+    },
+  });
+  assert.equal(upscaleGenConfig4k.inputTokens, 1120);
+  assert.equal(upscaleGenConfig4k.resolutionTier, '4K');
+  assert.equal(upscaleGenConfig4k.outputTokens, 3780);
+
+  // resolveStepPricing idempotency: long-resolved pricing passed back with short step still resolves short rate
+  const astraLongResolved = h.resolveStepPricing(
+    { inputTokens: 300_000, cacheReadTokens: 0, outputTokens: 0 },
+    astraPricing
+  );
+  assert.equal(astraLongResolved.input, 16);
+  const astraShortReResolved = h.resolveStepPricing(
+    { inputTokens: 100_000, cacheReadTokens: 0, outputTokens: 0 },
+    astraLongResolved
+  );
+  assert.equal(astraShortReResolved.input, 8);
+
+  // Round-2 P2 regressions: gpt-5.6 / gpt-5.6-sol promo phase longContext ($8/$0.80/$30) & gpt-5.6-cyber longContext ($25/$2.50/$112.50)
+  const promoOctMs = Date.parse('2026-10-15T00:00:00Z');
+  const gpt56Pricing = h.resolveModelInfo('gpt-5.6', new Map(), '', '', '', dec19Ms).pricing;
+  assert.ok(
+    Math.abs(
+      h.computeStepCost({ createdAtMs: promoOctMs, inputTokens: 300_000, cacheReadTokens: 0, outputTokens: 0 }, gpt56Pricing) -
+        2.4
+    ) < 1e-9
+  );
+  assert.ok(
+    Math.abs(
+      h.computeStepCost({ createdAtMs: promoOctMs, inputTokens: 200_000, cacheReadTokens: 0, outputTokens: 0 }, gpt56Pricing) -
+        0.8
+    ) < 1e-9
+  );
+  const gpt56SolPricing = h.resolveModelInfo('gpt-5.6-sol', new Map(), '', '', '', dec19Ms).pricing;
+  assert.ok(
+    Math.abs(
+      h.computeStepCost(
+        { createdAtMs: promoOctMs, inputTokens: 300_000, cacheReadTokens: 100_000, outputTokens: 100_000 },
+        gpt56SolPricing
+      ) - (0.3 * 8 + 0.1 * 0.8 + 0.1 * 30)
+    ) < 1e-9
+  );
+  const gpt56CyberPricing = h.resolveModelInfo('gpt-5.6-cyber').pricing;
+  assert.ok(
+    Math.abs(
+      h.computeStepCost({ inputTokens: 300_000, cacheReadTokens: 100_000, outputTokens: 100_000 }, gpt56CyberPricing) -
+        (0.3 * 25 + 0.1 * 2.5 + 0.1 * 112.5)
+    ) < 1e-9
+  );
+
+  // Round-2 P2 regression: nested generateImage.generationConfig.imageConfig.imageSize & snake_case equivalent on direct upsampling
+  const upscaleGiNestedCamel = estimateImageGenStepUsage({
+    generateImage: {
+      modelName: 'gemini-nano-banana-3',
+      generationConfig: { imageConfig: { task: 'upscale', imageSize: '4K' } },
+      imageDimensions: { width: 4096, height: 4096 },
+    },
+  });
+  assert.equal(upscaleGiNestedCamel.inputTokens, 1120);
+  assert.equal(upscaleGiNestedCamel.resolutionTier, '4K');
+  assert.equal(upscaleGiNestedCamel.outputTokens, 3780);
+
+  const upscaleGiNestedSnake = estimateImageGenStepUsage({
+    generateImage: {
+      modelName: 'gemini-nano-banana-3',
+      generation_config: { image_config: { task: 'upscale', image_size: '4K' } },
+      imageDimensions: { width: 4096, height: 4096 },
+    },
+  });
+  assert.equal(upscaleGiNestedSnake.inputTokens, 1120);
+  assert.equal(upscaleGiNestedSnake.resolutionTier, '4K');
+  assert.equal(upscaleGiNestedSnake.outputTokens, 3780);
+
+  // Round-3 P2 regression: generateImage.input multi-image upsampling parity with args.input
+  const upscaleGiMultiInput = estimateImageGenStepUsage({
+    generateImage: {
+      modelName: 'gemini-nano-banana-3',
+      generation_config: { image_config: { task: 'upscale' } },
+      response_format: { image_size: '4K' },
+      input: [
+        { type: 'image', mime_type: 'image/png', data: 'aaa' },
+        { type: 'image', mime_type: 'image/png', data: 'bbb' },
+      ],
+      imageDimensions: { width: 4096, height: 4096 },
+    },
+  });
+  assert.equal(upscaleGiMultiInput.inputTokens, 2240);
+  assert.equal(upscaleGiMultiInput.resolutionTier, '4K');
+  assert.equal(upscaleGiMultiInput.outputTokens, 7560);
+
+  // Round-3 P1 regressions: explicit worker isolation (uncatalogued workers stay unpriced; hydrogen aliases resolve cleanly)
+  const orchNeonWithHydroWorker = h.resolveModelInfo(
+    'gemini-pro-orchestrator-neon',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    '',
+    'orchestrator-worker-hydrogen',
+    dec19Ms
+  );
+  assert.equal(orchNeonWithHydroWorker.label, 'Orchestrator Worker (Hydrogen)');
+  assert.equal(orchNeonWithHydroWorker.shortName, 'hydrogen');
+  assert.equal(orchNeonWithHydroWorker.pricing?.input, 1.5);
+
+  const m669WithHydroAlias = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M669',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    '',
+    'orchestrator-worker-hydrogen',
+    dec19Ms
+  );
+  assert.equal(m669WithHydroAlias.label, 'Orchestrator Worker (Hydrogen)');
+  assert.equal(m669WithHydroAlias.shortName, 'hydrogen');
+  assert.equal(m669WithHydroAlias.pricing?.input, 1.5);
+
+  const m537WithUncatWorker = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M537',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Gemini 4 Neon',
+    'orchestrator-worker-uncatalogued',
+    dec19Ms
+  );
+  assert.equal(m537WithUncatWorker.label, 'Orchestrator Worker (Uncatalogued)');
+  assert.equal(m537WithUncatWorker.pricing, null);
+  assert.equal(h.computeStepCost({ inputTokens: 1000, cacheReadTokens: 0, outputTokens: 1000 }, m537WithUncatWorker.pricing), null);
+
+  // Round-3 P2 regressions: M669 + gemini-helium-worker-agy conflict & M537 worker response not polluting subsequent planner step
+  const hWorkerIsolation = backendHarness({
+    clock: () => dec19Ms,
+    summaries: { workerIso: { stepCount: 4 } },
+    trajectories: {
+      workerIso: {
+        trajectory: {
+          steps: [
+            step(1, 'MODEL_PLACEHOLDER_M669'),
+            step(2, 'MODEL_PLACEHOLDER_M669'),
+            step(3, 'MODEL_PLACEHOLDER_M537'),
+            step(4, 'MODEL_PLACEHOLDER_M537'),
+          ],
+          generatorMetadata: [
+            {
+              stepIndices: [1],
+              chatModel: {
+                model: 'MODEL_PLACEHOLDER_M669',
+                responseModel: 'gemini-helium-worker-agy',
+                modelDisplayName: 'Gemini Flash',
+              },
+            },
+            {
+              stepIndices: [2],
+              chatModel: {
+                model: 'MODEL_PLACEHOLDER_M669',
+                responseModel: 'gemini-flash-worker-agy',
+                modelDisplayName: 'Gemini Flash',
+              },
+            },
+            {
+              stepIndices: [3],
+              chatModel: {
+                model: 'MODEL_PLACEHOLDER_M537',
+                responseModel: 'orchestrator-worker-helium',
+                modelDisplayName: 'Orchestrator (Neon)',
+              },
+            },
+            {
+              stepIndices: [4],
+              chatModel: {
+                model: 'MODEL_PLACEHOLDER_M537',
+                modelDisplayName: 'Orchestrator (Neon)',
+              },
+            },
+          ],
+        },
+      },
+    },
+  });
+  const pIso = await hWorkerIsolation.buildTelemetryPayloadInternal('workerIso');
+  const iso1 = pIso.activeConversation.recentSteps.find((s) => s.stepIndex === 1);
+  const iso2 = pIso.activeConversation.recentSteps.find((s) => s.stepIndex === 2);
+  const iso3 = pIso.activeConversation.recentSteps.find((s) => s.stepIndex === 3);
+  const iso4 = pIso.activeConversation.recentSteps.find((s) => s.stepIndex === 4);
+
+  assert.equal(iso1.modelLabel, 'Orchestrator Worker (Helium)');
+  assert.equal(iso1.modelShort, 'helium');
+  assert.equal(iso1.modelUpstream, 'gemini-helium-worker-agy (helium)');
+  assert.equal(resolveModelDisplayInfo(iso1, { orchestratorIdMode: 'compact' }).text, 'worker-agy-helium');
+  assert.equal(
+    resolveModelDisplayInfo(
+      { modelKey: 'MODEL_PLACEHOLDER_M669', modelUpstream: 'gemini-helium-worker-agy' },
+      { orchestratorIdMode: 'compact' }
+    ).text,
+    'worker-agy-helium'
+  );
+
+  assert.equal(iso2.modelLabel, 'Orchestrator Worker (Hydrogen)');
+  assert.equal(iso2.modelShort, 'hydrogen');
+  assert.equal(iso2.modelUpstream, 'gemini-flash-worker-agy (hydrogen)');
+  assert.equal(resolveModelDisplayInfo(iso2, { orchestratorIdMode: 'compact' }).text, 'worker-agy-hydrogen');
+  const breakdownLabels = new Set(pIso.activeConversation.modelBreakdown.map((r) => r.label));
+  assert.ok(breakdownLabels.has('Orchestrator Worker (Helium)'));
+  assert.ok(breakdownLabels.has('Orchestrator Worker (Hydrogen)'));
+  const globalBreakdownLabels = new Set(pIso.modelBreakdown.map((r) => r.label));
+  assert.ok(globalBreakdownLabels.has('Orchestrator Worker (Helium)'));
+  assert.ok(globalBreakdownLabels.has('Orchestrator Worker (Hydrogen)'));
+
+  assert.equal(iso3.modelShort, 'helium');
+  assert.equal(iso3.costUsd, 0.0097);
+  assert.equal(resolveModelDisplayInfo(iso3, { orchestratorIdMode: 'compact' }).text, 'worker-agy-helium');
+
+  assert.equal(iso4.modelLabel, 'Orchestrator (Neon)');
+  assert.equal(iso4.modelShort, 'orch-neon');
+  assert.equal(iso4.costUsd, 0.0193);
+  assert.equal(resolveModelDisplayInfo(iso4, { orchestratorIdMode: 'compact' }).text, 'orchestrator-neon');
+
+  // Round-3 P1 regression: stale imageGenTelemetry: 1 cache for Nano Banana 3 8K auto-upgrades to v2 (11,340 tokens / $0.3402)
+  const nb3ModIso = new Date(dec19Ms).toISOString();
+  const hNb3CacheUpgrade = backendHarness({
+    clock: () => dec19Ms,
+    summaries: {
+      nb3Cached8k: {
+        stepCount: 1,
+        lastModifiedTime: nb3ModIso,
+        status: 'CASCADE_RUN_STATUS_IDLE',
+      },
+    },
+    cache: {
+      nb3Cached8k: {
+        signature: `v10-model-identity:1:${nb3ModIso}`,
+        title: 'NB3 8K legacy v1 cache',
+        lastModifiedMs: dec19Ms,
+        rawStepCount: 1,
+        contextLimitTelemetry: true,
+        speedClearedTelemetry: true,
+        turnRailTelemetry: true,
+        wakeupTurnTelemetry: true,
+        contextGroupsTelemetry: 3,
+        anomalyTelemetry: 1,
+        imageGenTelemetry: 1,
+        subagentRefs: [],
+        steps: [
+          {
+            stepIndex: 1,
+            createdAtMs: dec19Ms - 5_000,
+            isComplete: true,
+            isImageGenStep: true,
+            modelKey: 'gemini-nano-banana-3',
+            modelIdentityVersion: 1,
+            modelSource: 'generateImage.modelName',
+            responseModel: 'gemini-nano-banana-3',
+            apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
+            inputTokens: 4,
+            cacheReadTokens: 0,
+            outputTokens: 2520,
+            thinkingTokens: 0,
+            responseTokens: 2520,
+            contextBreakdown: null,
+            toolResultsTokens: 0,
+            measurementVersion: 5,
+          },
+        ],
+      },
+    },
+    trajectories: {
+      nb3Cached8k: {
+        trajectory: {
+          steps: [
+            {
+              type: 'CORTEX_STEP_TYPE_GENERATE_IMAGE',
+              status: 'CORTEX_STEP_STATUS_DONE',
+              metadata: {
+                sourceTrajectoryStepInfo: { stepIndex: 1 },
+                createdAt: new Date(dec19Ms - 5_000).toISOString(),
+                completedAt: new Date(dec19Ms - 1_000).toISOString(),
+              },
+              generateImage: {
+                modelName: 'gemini-nano-banana-3',
+                prompt: 'ultra crisp 8K poster',
+                imageName: 'poster_8k.png',
+                imageSize: '8K',
+                imageDimensions: { width: 8192, height: 8192 },
+                generatedImageUri: 'file:///tmp/poster_8k.png',
+              },
+            },
+          ],
+        },
+      },
+    },
+  });
+  const pNb3Upgraded = await hNb3CacheUpgrade.buildTelemetryPayloadInternal('nb3Cached8k');
+  const upgradedStep = pNb3Upgraded.activeConversation.recentSteps[0];
+  assert.equal(upgradedStep.outputTokens, 11340);
+  assert.equal(Number(upgradedStep.outCostUsd.toFixed(4)), 0.3402);
+  assert.equal(hNb3CacheUpgrade.getCachedTrajectory('nb3Cached8k')?.imageGenTelemetry, 2);
+
+  // Round-4 P1 regression: uncatalogued *-worker-agy under M537 / M669 stays strictly unpriced and keeps its own upstream ID
+  const hUncatWorkerAgy = backendHarness({
+    clock: () => dec19Ms,
+    summaries: { uncatWorkerAgy: { stepCount: 5 } },
+    trajectories: {
+      uncatWorkerAgy: {
+        trajectory: {
+          steps: [
+            step(1, 'MODEL_PLACEHOLDER_M537'),
+            step(2, 'MODEL_PLACEHOLDER_M669'),
+            step(3, 'MODEL_PLACEHOLDER_M537'),
+            step(4, 'gemini-4-neon'),
+            step(5, 'gemini-4-neon'),
+          ],
+          generatorMetadata: [
+            {
+              stepIndices: [1],
+              chatModel: {
+                model: 'MODEL_PLACEHOLDER_M537',
+                responseModel: 'mystery-worker-agy',
+                modelDisplayName: 'Orchestrator (Neon)',
+              },
+            },
+            {
+              stepIndices: [2],
+              chatModel: {
+                model: 'MODEL_PLACEHOLDER_M669',
+                responseModel: 'mystery-worker-agy',
+                modelDisplayName: 'Gemini Flash',
+              },
+            },
+            {
+              stepIndices: [3],
+              chatModel: {
+                model: 'MODEL_PLACEHOLDER_M537',
+                responseModel: 'gemini-argon-worker-agy',
+                modelDisplayName: 'Orchestrator (Neon)',
+              },
+            },
+            {
+              stepIndices: [4],
+              chatModel: {
+                model: 'gemini-4-neon',
+                responseModel: 'gemini-helium-worker-agy',
+                modelDisplayName: 'Gemini 4 Neon',
+              },
+            },
+            {
+              stepIndices: [5],
+              chatModel: {
+                model: 'gemini-4-neon',
+                modelDisplayName: 'Gemini 4 Neon',
+              },
+            },
+          ],
+        },
+      },
+    },
+  });
+  const pR4 = await hUncatWorkerAgy.buildTelemetryPayloadInternal('uncatWorkerAgy');
+  const r4s1 = pR4.activeConversation.recentSteps.find((s) => s.stepIndex === 1);
+  const r4s2 = pR4.activeConversation.recentSteps.find((s) => s.stepIndex === 2);
+  const r4s3 = pR4.activeConversation.recentSteps.find((s) => s.stepIndex === 3);
+  const r4s4 = pR4.activeConversation.recentSteps.find((s) => s.stepIndex === 4);
+  const r4s5 = pR4.activeConversation.recentSteps.find((s) => s.stepIndex === 5);
+
+  assert.equal(r4s1.costUsd, null);
+  assert.equal(r4s1.modelUpstream, 'mystery-worker-agy');
+  assert.equal(r4s2.costUsd, null);
+  assert.equal(r4s2.modelUpstream, 'mystery-worker-agy');
+  assert.equal(r4s3.costUsd, null);
+  assert.equal(r4s3.modelUpstream, 'gemini-argon-worker-agy');
+
+  // Round-4 P2 regression: ordinary gemini-4-neon step never inherits prior worker upstream
+  assert.equal(r4s4.costUsd, 0.0097);
+  assert.equal(r4s4.modelShort, 'helium');
+  assert.equal(resolveModelDisplayInfo(r4s4, { orchestratorIdMode: 'compact' }).text, 'worker-agy-helium');
+  assert.equal(r4s5.costUsd, 0.0193);
+  assert.equal(r4s5.modelUpstream, 'gemini-4-neon');
+  assert.equal(resolveModelDisplayInfo(r4s5, { modelDisplayMode: 'short' }).text, 'neon');
+  assert.equal(resolveModelDisplayInfo(r4s5, { modelDisplayMode: 'upstream' }).text, 'gemini-4-neon');
+
+  // Round-4 P2 regression: empty ImagePaths: [] must not mask generateImage.input, and non-empty lists never double-count
+  const upscaleEmptyArgsMask = estimateImageGenStepUsage({
+    metadata: {
+      toolCall: {
+        argumentsJson: JSON.stringify({ ImagePaths: [] }),
+      },
+    },
+    generateImage: {
+      modelName: 'gemini-nano-banana-3',
+      generation_config: { image_config: { task: 'upscale' } },
+      response_format: { image_size: '4K' },
+      input: [
+        { type: 'image', mime_type: 'image/png', data: 'aaa' },
+        { type: 'image', mime_type: 'image/png', data: 'bbb' },
+      ],
+      imageDimensions: { width: 4096, height: 4096 },
+    },
+  });
+  assert.equal(upscaleEmptyArgsMask.inputTokens, 2240);
+  assert.equal(upscaleEmptyArgsMask.outputTokens, 7560);
+
+  const upscaleBothPopulatedNoDouble = estimateImageGenStepUsage({
+    metadata: {
+      toolCall: {
+        argumentsJson: JSON.stringify({ ImagePaths: ['a.png', 'b.png'] }),
+      },
+    },
+    generateImage: {
+      modelName: 'gemini-nano-banana-3',
+      generation_config: { image_config: { task: 'upscale' } },
+      response_format: { image_size: '4K' },
+      input: [
+        { type: 'image', mime_type: 'image/png', data: 'aaa' },
+        { type: 'image', mime_type: 'image/png', data: 'bbb' },
+      ],
+      imageDimensions: { width: 4096, height: 4096 },
+    },
+  });
+  assert.equal(upscaleBothPopulatedNoDouble.inputTokens, 2240);
+  assert.equal(upscaleBothPopulatedNoDouble.outputTokens, 7560);
+
+  // Round-4 P2 regression: Hydrogen worker aliases preserve true upstream IDs in orchestratorIdMode: 'full'
+  assert.equal(
+    resolveModelDisplayInfo(
+      { modelLabel: 'Orchestrator Worker (Hydrogen)', modelUpstream: 'orchestrator-worker-hydrogen' },
+      { orchestratorIdMode: 'full' }
+    ).text,
+    'orchestrator-worker-hydrogen'
+  );
+  assert.equal(
+    resolveModelDisplayInfo(
+      { modelLabel: 'Orchestrator Worker (Hydrogen)', modelUpstream: 'orchestrator-worker-hydrogen' },
+      { orchestratorIdMode: 'compact' }
+    ).text,
+    'worker-agy-hydrogen'
+  );
+  assert.equal(
+    resolveModelDisplayInfo(
+      { modelLabel: 'Orchestrator Worker (Hydrogen)', modelUpstream: 'gemini-hydrogen-worker-agy (hydrogen-4)' },
+      { orchestratorIdMode: 'full' }
+    ).text,
+    'gemini-hydrogen-worker-agy (hydrogen)'
+  );
+  assert.equal(
+    resolveModelDisplayInfo(
+      { modelLabel: 'Orchestrator Worker (Hydrogen)', modelUpstream: 'gemini-4-hydrogen-worker-agy' },
+      { orchestratorIdMode: 'full' }
+    ).text,
+    'gemini-4-hydrogen-worker-agy (hydrogen)'
+  );
+  assert.equal(
+    resolveModelDisplayInfo({ modelKey: 'MODEL_PLACEHOLDER_M669' }, { orchestratorIdMode: 'full' }).text,
+    'gemini-flash-worker-agy (hydrogen)'
+  );
+
+  // Round-5 regressions: dynamic catalog unknown worker stays unpriced, and cross-worker fallback refuses variant conflicts
+  const hR5 = backendHarness({
+    clock: () => dec19Ms,
+    userStatus: {
+      cascadeModelConfigData: {
+        clientModelConfigs: [
+          {
+            label: 'Mystery Worker',
+            modelId: 'mystery-worker-agy',
+            modelOrAlias: { model: 'MODEL_PLACEHOLDER_M951' },
+          },
+        ],
+      },
+    },
+    summaries: { r5: { stepCount: 3 } },
+    trajectories: {
+      r5: {
+        trajectory: {
+          steps: [
+            step(1, 'MODEL_PLACEHOLDER_M951'),
+            step(2, 'MODEL_PLACEHOLDER_M959'),
+            step(3, 'MODEL_PLACEHOLDER_M959'),
+          ],
+          generatorMetadata: [
+            {
+              stepIndices: [1],
+              chatModel: {
+                model: 'MODEL_PLACEHOLDER_M951',
+                modelDisplayName: 'Gemini 4 Neon',
+              },
+            },
+            {
+              stepIndices: [2],
+              chatModel: {
+                model: 'MODEL_PLACEHOLDER_M959',
+                responseModel: 'gemini-helium-worker-agy',
+                modelDisplayName: 'Orchestrator Worker (Helium)',
+              },
+            },
+            {
+              stepIndices: [3],
+              chatModel: {
+                model: 'MODEL_PLACEHOLDER_M959',
+                modelDisplayName: 'Orchestrator Worker (Neon)',
+              },
+            },
+          ],
+        },
+      },
+    },
+  });
+  const pR5 = await hR5.buildTelemetryPayloadInternal('r5');
+  const r5s1 = pR5.activeConversation.recentSteps.find((s) => s.stepIndex === 1);
+  const r5s3 = pR5.activeConversation.recentSteps.find((s) => s.stepIndex === 3);
+  assert.equal(r5s1.costUsd, null);
+  assert.equal(r5s1.modelUpstream, 'mystery-worker-agy');
+  assert.equal(r5s3.costUsd, 0.0193);
+  assert.equal(
+    resolveModelDisplayInfo(r5s3, { orchestratorIdMode: 'compact' }).text,
+    'worker-agy-neon'
+  );
+  assert.notEqual(
+    resolveModelDisplayInfo(r5s3, { orchestratorIdMode: 'full' }).text,
+    'gemini-helium-worker-agy (helium)'
+  );
+});
+
+test('Gemini non-4 transition: Carbon/Argon non-4 pricing, opaque Orchestrator precedence, tier-preserving lookup, and mixed historical/new aggregation', async () => {
+  const dec23Ms = Date.parse('2026-12-23T10:30:00Z');
+  const h = backendHarness({ clock: () => dec23Ms });
+
+  // 1) Non-4 Carbon & Argon slugs resolve post-Dec-1 and pre-Dec-1 phased rates & readable labels
+  for (const [slug, expectedLabel, expectedShort] of [
+    ['gemini-carbon', 'Gemini Carbon', 'carbon'],
+    ['gemini-carbon-xhigh', 'Gemini Carbon (XHigh)', 'carbon-xhigh'],
+    ['gemini-carbon-high', 'Gemini Carbon (High)', 'carbon-high'],
+    ['gemini-carbon-medium', 'Gemini Carbon (Medium)', 'carbon'],
+    ['gemini-carbon-low', 'Gemini Carbon (Low)', 'carbon-low'],
+    ['gemini-argon', 'Gemini Argon', 'argon'],
+    ['gemini-argon-high', 'Gemini Argon (High)', 'argon-high'],
+    ['gemini-argon-medium', 'Gemini Argon (Medium)', 'argon'],
+    ['gemini-argon-low', 'Gemini Argon (Low)', 'argon-low'],
+    ['gemini-argon-b', 'Gemini Argon', 'argon'],
+  ]) {
+    const infoPost = h.resolveModelInfo(slug, new Map(), '', '', '', dec23Ms);
+    assert.equal(infoPost.family, 'Gemini', `${slug} family`);
+    assert.equal(infoPost.label, expectedLabel, `${slug} label`);
+    assert.equal(infoPost.shortName, expectedShort, `${slug} shortName`);
+    assert.deepEqual(
+      [infoPost.pricing?.input, infoPost.pricing?.cache, infoPost.pricing?.output],
+      [4.0, 0.2, 20.0],
+      `${slug} post-Dec-1 rates`
+    );
+    const infoPre = h.resolveModelInfo(slug, new Map(), '', '', '', '2026-11-20T00:00:00Z');
+    assert.deepEqual(
+      [infoPre.pricing?.input, infoPre.pricing?.cache, infoPre.pricing?.output],
+      [2.0, 0.1, 10.0],
+      `${slug} pre-Dec-1 rates`
+    );
+  }
+  // Unmapped placeholder + Gemini Carbon (Medium) display name prices cleanly instead of null
+  const unmappedCarbon = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M961',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Gemini Carbon (Medium)',
+    '',
+    dec23Ms
+  );
+  assert.equal(unmappedCarbon.shortName, 'carbon');
+  assert.equal(unmappedCarbon.pricing?.input, 4.0);
+  assert.equal(unmappedCarbon.pricing?.output, 20.0);
+
+  // 2) P0 opaque Orchestrator fix: gemini-pro-orchestrator as modelKey with Orchestrator (Neon) / Orchestrator Gemini Neon High prices at Neon ($3/$15), NEVER Carbon ($4/$20)
+  const opaqueNeonParen = h.resolveModelInfo(
+    'gemini-pro-orchestrator',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Orchestrator (Neon)',
+    'gemini-pro-orchestrator',
+    dec23Ms
+  );
+  assert.equal(opaqueNeonParen.shortName, 'orch-neon');
+  assert.equal(opaqueNeonParen.baseLabel, 'Orchestrator (Neon)');
+  assert.equal(opaqueNeonParen.pricing?.input, 3.0);
+  assert.equal(opaqueNeonParen.pricing?.output, 15.0);
+  assert.equal(
+    h.formatUpstreamModelId('gemini-pro-orchestrator', opaqueNeonParen),
+    'gemini-pro-orchestrator (neon)'
+  );
+  assert.equal(
+    resolveModelDisplayInfo(
+      {
+        modelKey: 'gemini-pro-orchestrator',
+        modelShort: opaqueNeonParen.shortName,
+        modelLabel: opaqueNeonParen.label,
+        modelUpstream: 'gemini-pro-orchestrator (neon)',
+        responseModel: 'gemini-pro-orchestrator',
+      },
+      { orchestratorIdMode: 'full' }
+    ).text,
+    'gemini-pro-orchestrator (neon)',
+    'Preserves real bare gemini-pro-orchestrator upstream route instead of fabricating -neon'
+  );
+
+  const opaqueNeonSpace = h.resolveModelInfo(
+    'gemini-pro-orchestrator',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Orchestrator Gemini Neon High',
+    'gemini-pro-orchestrator',
+    dec23Ms
+  );
+  assert.equal(opaqueNeonSpace.shortName, 'orch-neon');
+  assert.equal(opaqueNeonSpace.baseLabel, 'Orchestrator (Neon)');
+  assert.equal(opaqueNeonSpace.pricing?.input, 3.0);
+  assert.equal(opaqueNeonSpace.pricing?.output, 15.0);
+  assert.equal(
+    resolveModelDisplayInfo(
+      { modelLabel: 'Orchestrator Gemini Neon High', modelUpstream: 'gemini-pro-orchestrator' },
+      { orchestratorIdMode: 'compact' }
+    ).text,
+    'orchestrator-neon'
+  );
+  assert.equal(
+    resolveModelDisplayInfo(
+      { modelLabel: 'Orchestrator Gemini Neon High', modelUpstream: 'gemini-pro-orchestrator' },
+      { orchestratorIdMode: 'full' }
+    ).text,
+    'gemini-pro-orchestrator (neon)'
+  );
+
+  // Unknown space-separated Orchestrator variant stays unpriced and never falls back to Carbon
+  const opaqueXenonSpace = h.resolveModelInfo(
+    'gemini-pro-orchestrator',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Orchestrator Gemini Xenon High',
+    'gemini-pro-orchestrator',
+    dec23Ms
+  );
+  assert.equal(opaqueXenonSpace.baseLabel, 'Orchestrator (Xenon)');
+  assert.equal(opaqueXenonSpace.pricing, null);
+  assert.equal(h.formatUpstreamModelId('gemini-pro-orchestrator', opaqueXenonSpace), 'gemini-pro-orchestrator');
+
+  // Bare gemini-pro-orchestrator without conflicting variant still resolves to Carbon
+  const bareCarbonOrch = h.resolveModelInfo(
+    'gemini-pro-orchestrator',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    '',
+    'gemini-pro-orchestrator',
+    dec23Ms
+  );
+  assert.equal(bareCarbonOrch.shortName, 'orch-carbon');
+  assert.equal(bareCarbonOrch.pricing?.input, 4.0);
+
+  // 3) P1 same-model tier-preserving lookup: tierless responseModel (gemini-4-neon / gemini-neon / gemini-3.8-flash-n)
+  // preserves explicit display effort while keeping raw upstream responseModel intact in Full mode
+  const neonHighOverTierless = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M962',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Gemini Neon (High)',
+    'gemini-4-neon',
+    dec23Ms
+  );
+  assert.equal(neonHighOverTierless.shortName, 'neon-high');
+  assert.equal(neonHighOverTierless.baseLabel, 'Gemini Neon');
+  const neonHighDispShort = resolveModelDisplayInfo(
+    {
+      modelShort: neonHighOverTierless.shortName,
+      modelLabel: neonHighOverTierless.label,
+      modelUpstream: 'gemini-4-neon',
+    },
+    { modelDisplayMode: 'short' }
+  );
+  assert.equal(neonHighDispShort.text, 'neon high');
+  const neonHighDispFull = resolveModelDisplayInfo(
+    {
+      modelShort: neonHighOverTierless.shortName,
+      modelLabel: neonHighOverTierless.label,
+      modelUpstream: 'gemini-4-neon',
+    },
+    { modelDisplayMode: 'upstream' }
+  );
+  assert.equal(neonHighDispFull.text, 'gemini-4-neon high');
+  assert.equal(neonHighDispFull.title, 'gemini-4-neon');
+
+  const neonSpaceExtraHigh = h.resolveModelInfo(
+    'gemini-neon',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Gemini Neon Extra High',
+    'gemini-neon',
+    dec23Ms
+  );
+  assert.equal(neonSpaceExtraHigh.shortName, 'neon-xhigh');
+  assert.equal(neonSpaceExtraHigh.baseLabel, 'Gemini Neon');
+
+  // Mismatched display name must NEVER hijack pricing, grouping label, or Full-mode effort of a different model
+  const mismatchedDisplay = h.resolveModelInfo(
+    'gemini-4-neon',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Gemini Carbon (High)',
+    'gemini-4-neon',
+    dec23Ms
+  );
+  assert.equal(mismatchedDisplay.shortName, 'neon');
+  assert.equal(mismatchedDisplay.label, 'Gemini Neon');
+  assert.equal(mismatchedDisplay.baseLabel, 'Gemini Neon');
+  assert.equal(mismatchedDisplay.pricing?.input, 3.0);
+  assert.equal(
+    resolveModelDisplayInfo(
+      {
+        modelShort: mismatchedDisplay.shortName,
+        modelLabel: mismatchedDisplay.label,
+        modelUpstream: 'gemini-4-neon',
+      },
+      { modelDisplayMode: 'upstream' }
+    ).text,
+    'gemini-4-neon',
+    'Mismatched Carbon (High) display does not leak -high onto Neon in Full mode'
+  );
+
+  // Review P0 #1: M667 historical planner placeholder with explicit non-Carbon variants
+  const m667Neon = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M667',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Orchestrator Gemini Neon High',
+    'gemini-pro-orchestrator',
+    dec23Ms
+  );
+  assert.equal(m667Neon.shortName, 'orch-neon');
+  assert.equal(m667Neon.baseLabel, 'Orchestrator (Neon)');
+  assert.equal(m667Neon.pricing?.input, 3.0);
+  assert.equal(m667Neon.pricing?.output, 15.0);
+  assert.equal(h.formatUpstreamModelId('gemini-pro-orchestrator', m667Neon), 'gemini-pro-orchestrator (neon)');
+
+  const m667Xenon = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M667',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Orchestrator Gemini Xenon High',
+    'gemini-pro-orchestrator',
+    dec23Ms
+  );
+  assert.equal(m667Xenon.baseLabel, 'Orchestrator (Xenon)');
+  assert.equal(m667Xenon.pricing, null);
+  assert.equal(h.formatUpstreamModelId('gemini-pro-orchestrator', m667Xenon), 'gemini-pro-orchestrator');
+  assert.equal(
+    resolveModelDisplayInfo(
+      {
+        modelKey: 'MODEL_PLACEHOLDER_M667',
+        modelLabel: 'Orchestrator Gemini Xenon High',
+        modelUpstream: 'gemini-pro-orchestrator',
+      },
+      { orchestratorIdMode: 'compact' }
+    ).text,
+    'orchestrator-xenon'
+  );
+  assert.equal(
+    resolveModelDisplayInfo(
+      {
+        modelKey: 'MODEL_PLACEHOLDER_M667',
+        modelLabel: 'Orchestrator Gemini Xenon High',
+        modelUpstream: 'gemini-pro-orchestrator',
+      },
+      { orchestratorIdMode: 'full' }
+    ).text,
+    'gemini-pro-orchestrator (xenon)'
+  );
+
+  // Review P0 #2: Unknown Argon shards stay unpriced even when paired with a recognizable display label
+  for (const unknownShard of ['gemini-argon-z', 'gemini-4-argon-z']) {
+    const directUnknown = h.resolveModelInfo(
+      unknownShard,
+      new Map(),
+      'API_PROVIDER_GOOGLE_GEMINI',
+      'Gemini Argon Medium',
+      '',
+      dec23Ms
+    );
+    assert.equal(directUnknown.pricing, null, `${unknownShard} must stay unpriced with display label`);
+    const respUnknown = h.resolveModelInfo(
+      'MODEL_PLACEHOLDER_M968',
+      new Map(),
+      'API_PROVIDER_GOOGLE_GEMINI',
+      'Gemini Argon Medium',
+      unknownShard,
+      dec23Ms
+    );
+    assert.equal(respUnknown.pricing, null, `unmapped placeholder + ${unknownShard} must stay unpriced`);
+  }
+
+  // Review P0 #3: Leaked Orchestrator display must not override a concrete non-Orchestrator responseModel
+  const leakedOrchOverCarbon = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M969',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Orchestrator Gemini Neon High',
+    'gemini-4-carbon',
+    dec23Ms
+  );
+  assert.equal(leakedOrchOverCarbon.shortName, 'carbon');
+  assert.equal(leakedOrchOverCarbon.label, 'Gemini Carbon');
+  assert.equal(leakedOrchOverCarbon.baseLabel, 'Gemini Carbon');
+  assert.equal(leakedOrchOverCarbon.pricing?.input, 4.0);
+  assert.equal(h.formatUpstreamModelId('gemini-4-carbon', leakedOrchOverCarbon), 'gemini-4-carbon');
+  const leakedOrchOverUnknown = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M969',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Orchestrator Gemini Neon High',
+    'gemini-argon-z',
+    dec23Ms
+  );
+  assert.equal(leakedOrchOverUnknown.pricing, null);
+
+  // Review P1 #4: Tierless modelKey with explicit tiered responseModel must honor responseModel tier over conflicting display
+  const flashHighRespOverLowDisplay = h.resolveModelInfo(
+    'gemini-3.8-flash',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Gemini 3.8 Flash Low',
+    'gemini-3.8-flash-high',
+    dec23Ms
+  );
+  assert.equal(flashHighRespOverLowDisplay.shortName, 'flash-3.8-high');
+  assert.equal(flashHighRespOverLowDisplay.label, 'Gemini 3.8 Flash (High)');
+  assert.equal(flashHighRespOverLowDisplay.pricing?.input, 0.75);
+
+  // Review P2 #6: Genuine orchestrator-* responseModel stays preserved in Full mode (never fabricated as gemini-pro-orchestrator-*)
+  const realOrchNeonInfo = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M537',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Orchestrator (Neon)',
+    'orchestrator-neon',
+    dec23Ms
+  );
+  assert.equal(h.formatUpstreamModelId('orchestrator-neon', realOrchNeonInfo), 'orchestrator-neon');
+  assert.equal(
+    resolveModelDisplayInfo(
+      {
+        modelKey: 'MODEL_PLACEHOLDER_M537',
+        modelShort: 'orch-neon',
+        modelLabel: 'Orchestrator (Neon)',
+        modelUpstream: 'orchestrator-neon',
+        responseModel: 'orchestrator-neon',
+      },
+      { orchestratorIdMode: 'full' }
+    ).text,
+    'orchestrator-neon'
+  );
+
+  // Review P1 #5 end-to-end: mislabeled Neon step alongside real Carbon step stays in separate Gemini Neon & Gemini Carbon rows
+  const hSep = backendHarness({
+    clock: () => dec23Ms,
+    summaries: { sep: { stepCount: 2 } },
+    trajectories: {
+      sep: {
+        trajectory: {
+          steps: [
+            {
+              type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+              status: 'CORTEX_STEP_STATUS_DONE',
+              metadata: {
+                sourceTrajectoryStepInfo: { stepIndex: 1 },
+                createdAt: '2026-12-23T10:00:00Z',
+                completedAt: '2026-12-23T10:00:04Z',
+                modelUsage: {
+                  model: 'gemini-4-carbon',
+                  apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
+                  inputTokens: '1000000',
+                  cacheReadTokens: '0',
+                  outputTokens: '0',
+                },
+              },
+            },
+            {
+              type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+              status: 'CORTEX_STEP_STATUS_DONE',
+              metadata: {
+                sourceTrajectoryStepInfo: { stepIndex: 2 },
+                createdAt: '2026-12-23T10:05:00Z',
+                completedAt: '2026-12-23T10:05:04Z',
+                modelUsage: {
+                  model: 'gemini-4-neon',
+                  apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
+                  inputTokens: '1000000',
+                  cacheReadTokens: '0',
+                  outputTokens: '0',
+                },
+              },
+            },
+          ],
+          generatorMetadata: [
+            {
+              stepIndices: [1],
+              chatModel: {
+                model: 'gemini-4-carbon',
+                responseModel: 'gemini-4-carbon',
+                modelDisplayName: 'Gemini Carbon (High)',
+              },
+            },
+            {
+              stepIndices: [2],
+              chatModel: {
+                model: 'gemini-4-neon',
+                responseModel: 'gemini-4-neon',
+                modelDisplayName: 'Gemini Carbon (High)',
+              },
+            },
+          ],
+        },
+      },
+    },
+  });
+  const pSep = await hSep.buildTelemetryPayloadInternal('sep');
+  assert.equal(pSep.modelBreakdown.length, 2, 'Mislabeled Neon never merges into Gemini Carbon');
+  const sepCarbon = pSep.modelBreakdown.find((m) => m.label === 'Gemini Carbon');
+  const sepNeon = pSep.modelBreakdown.find((m) => m.label === 'Gemini Neon');
+  assert.ok(sepCarbon && sepNeon);
+  assert.equal(sepCarbon.calls, 1);
+  assert.equal(sepCarbon.costUsd, 4.0);
+  assert.equal(sepCarbon.shortName, 'carbon-high');
+  assert.equal(sepNeon.calls, 1);
+  assert.equal(sepNeon.costUsd, 3.0);
+  assert.equal(sepNeon.shortName, 'neon');
+
+  // Gemini 3.8 Flash (Low) over tierless gemini-3.8-flash-n gets accurate Low rate ($0.30, not $0.75)
+  const flashLowOverShard = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M963',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Gemini 3.8 Flash (Low)',
+    'gemini-3.8-flash-n',
+    dec23Ms
+  );
+  assert.equal(flashLowOverShard.shortName, 'flash-3.8-low');
+  assert.equal(flashLowOverShard.pricing?.input, 0.3);
+
+  // 4) Hydrogen worker with non-4 vague display name ("Gemini Hydrogen") still resolves to Orchestrator Worker (Hydrogen)
+  const hydroWorkerNon4Display = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M669',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Gemini Hydrogen',
+    '',
+    dec23Ms
+  );
+  assert.equal(hydroWorkerNon4Display.label, 'Orchestrator Worker (Hydrogen)');
+  assert.equal(hydroWorkerNon4Display.shortName, 'hydrogen');
+
+  // 5) End-to-end mixed historical (Gemini 4 Neon) + new (Gemini Neon / Gemini Neon Extra High) aggregation
+  // merges into ONE Gemini Neon bucket with tierless base shortName ('neon'), zero duplicate rows, and accurate costs.
+  const makeTimedStep = (idx, model, createdIso) => ({
+    type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+    status: 'CORTEX_STEP_STATUS_DONE',
+    metadata: {
+      sourceTrajectoryStepInfo: { stepIndex: idx },
+      createdAt: createdIso,
+      completedAt: new Date(Date.parse(createdIso) + 4_000).toISOString(),
+      modelUsage: {
+        model,
+        apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
+        inputTokens: '1000000',
+        cacheReadTokens: '0',
+        outputTokens: '0',
+      },
+    },
+  });
+  const hMixed = backendHarness({
+    clock: () => dec23Ms,
+    summaries: { mixed: { stepCount: 4 } },
+    trajectories: {
+      mixed: {
+        trajectory: {
+          steps: [
+            makeTimedStep(1, 'MODEL_PLACEHOLDER_M535', '2026-12-23T10:00:00Z'),
+            makeTimedStep(2, 'MODEL_PLACEHOLDER_M962', '2026-12-23T10:05:00Z'),
+            makeTimedStep(3, 'gemini-neon', '2026-12-23T10:10:00Z'),
+            makeTimedStep(4, 'gemini-pro-orchestrator', '2026-12-23T10:15:00Z'),
+          ],
+          generatorMetadata: [
+            {
+              stepIndices: [1],
+              chatModel: {
+                model: 'MODEL_PLACEHOLDER_M535',
+                responseModel: 'gemini-4-neon',
+                modelDisplayName: 'Gemini 4 Neon (XHigh)',
+              },
+            },
+            {
+              stepIndices: [2],
+              chatModel: {
+                model: 'MODEL_PLACEHOLDER_M962',
+                responseModel: 'gemini-4-neon',
+                modelDisplayName: 'Gemini Neon (High)',
+              },
+            },
+            {
+              stepIndices: [3],
+              chatModel: {
+                model: 'gemini-neon',
+                responseModel: 'gemini-neon',
+                modelDisplayName: 'Gemini Neon Extra High',
+              },
+            },
+            {
+              stepIndices: [4],
+              chatModel: {
+                model: 'gemini-pro-orchestrator',
+                responseModel: 'gemini-pro-orchestrator',
+                modelDisplayName: 'Orchestrator Gemini Neon High',
+              },
+            },
+          ],
+        },
+      },
+    },
+  });
+  const pMixed = await hMixed.buildTelemetryPayloadInternal('mixed');
+  assert.equal(pMixed.consumption.account.unpricedCalls, 0);
+  // 4 steps x 1M input @ $3.00 = $12.00 (step 4 MUST be $3 Neon, not $4 Carbon!)
+  assert.equal(pMixed.consumption.account.costUsd, 12.0);
+  const neonRows = pMixed.modelBreakdown.filter((m) => m.label === 'Gemini Neon');
+  assert.equal(neonRows.length, 1, 'Legacy Gemini 4 Neon + Gemini Neon + Gemini Neon Extra High merge into 1 row');
+  assert.equal(neonRows[0].calls, 3);
+  assert.equal(neonRows[0].shortName, 'neon', 'Mixed-tier group settles on tierless base shortName');
+  assert.equal(
+    pMixed.modelBreakdown.some((m) => /Gemini 4/i.test(m.label)),
+    false,
+    'No split Gemini 4 row remains'
+  );
+  const orchNeonRow = pMixed.modelBreakdown.find((m) => m.label === 'Orchestrator (Neon)');
+  assert.ok(orchNeonRow);
+  assert.equal(orchNeonRow.calls, 1);
+  assert.equal(orchNeonRow.costUsd, 3.0);
+
+  // MergeModelsByDisplayName also merges legacy synthetic Gemini 4 Carbon + Gemini Carbon payloads in ConsumptionView
+  const mergedLegacyAndNew = mergeModelsByDisplayName(
+    [
+      { label: 'Gemini 4 Carbon', shortName: 'carbon-4', calls: 2, totalTokens: 2000, costUsd: 0.02 },
+      { label: 'Gemini Carbon', shortName: 'carbon', calls: 3, totalTokens: 3000, costUsd: 0.03 },
+    ],
+    { modelDisplayMode: 'short' },
+    { preferLabelInShort: true }
+  );
+  assert.equal(mergedLegacyAndNew.length, 1);
+  assert.equal(mergedLegacyAndNew[0].displayText, 'Gemini Carbon');
+  assert.equal(mergedLegacyAndNew[0].calls, 5);
+
+  // Round-2 Review P0 #1: Mapped planner placeholders never override concrete responses
+  const m537OverCarbon = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M537',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Orchestrator Gemini Neon High',
+    'gemini-4-carbon',
+    dec23Ms
+  );
+  assert.equal(m537OverCarbon.shortName, 'carbon');
+  assert.equal(m537OverCarbon.label, 'Gemini Carbon');
+  assert.equal(m537OverCarbon.baseLabel, 'Gemini Carbon');
+  assert.equal(m537OverCarbon.pricing?.input, 4.0);
+
+  const m667OverUnknownArgon = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M667',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Orchestrator Gemini Neon High',
+    'gemini-argon-z',
+    dec23Ms
+  );
+  assert.equal(m667OverUnknownArgon.pricing, null);
+
+  // Round-2 Review P0 #2: Unknown shards never acquire pricing through Orchestrator display or dynamic catalog label
+  for (const unknownShard of ['gemini-argon-z', 'gemini-4-argon-z']) {
+    const keyUnknownWithOrchDisplay = h.resolveModelInfo(
+      unknownShard,
+      new Map(),
+      'API_PROVIDER_GOOGLE_GEMINI',
+      'Orchestrator Gemini Neon High',
+      '',
+      dec23Ms
+    );
+    assert.equal(keyUnknownWithOrchDisplay.pricing, null, `${unknownShard} + Orch display stays unpriced`);
+    assert.notEqual(
+      keyUnknownWithOrchDisplay.baseLabel,
+      'Orchestrator (Neon)',
+      `${unknownShard} does not merge into Orchestrator (Neon) row`
+    );
+  }
+  const dynOrchNeonMap = new Map([
+    ['MODEL_PLACEHOLDER_M969', { modelId: '', label: 'Orchestrator Gemini Neon High' }],
+  ]);
+  const dynOrchOverUnknownShard = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M969',
+    dynOrchNeonMap,
+    'API_PROVIDER_GOOGLE_GEMINI',
+    '',
+    'gemini-argon-z',
+    dec23Ms
+  );
+  assert.equal(dynOrchOverUnknownShard.pricing, null);
+  const dynOrchOverCarbon = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M969',
+    dynOrchNeonMap,
+    'API_PROVIDER_GOOGLE_GEMINI',
+    '',
+    'gemini-4-carbon',
+    dec23Ms
+  );
+  assert.equal(dynOrchOverCarbon.shortName, 'carbon');
+  assert.equal(dynOrchOverCarbon.pricing?.input, 4.0);
+
+  // Concrete Carbon key with leaked Orchestrator display & empty response keeps Carbon pricing and Carbon baseLabel
+  const concreteCarbonKeyLeakedOrch = h.resolveModelInfo(
+    'gemini-4-carbon',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Orchestrator Gemini Neon High',
+    '',
+    dec23Ms
+  );
+  assert.equal(concreteCarbonKeyLeakedOrch.shortName, 'carbon');
+  assert.equal(concreteCarbonKeyLeakedOrch.baseLabel, 'Gemini Carbon');
+  assert.equal(concreteCarbonKeyLeakedOrch.pricing?.input, 4.0);
+
+  // Explicit uncatalogued Orchestrator key never gets priced via leaked Neon display
+  const explicitXenonKeyLeakedNeon = h.resolveModelInfo(
+    'orchestrator-xenon',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Orchestrator Gemini Neon High',
+    '',
+    dec23Ms
+  );
+  assert.equal(explicitXenonKeyLeakedNeon.baseLabel, 'Orchestrator (Xenon)');
+  assert.equal(explicitXenonKeyLeakedNeon.pricing, null);
+
+  // Round-2 Review P0 #3: Explicit planner routes beat historical placeholders (M667/M681)
+  const m667ExplicitOrchNeon = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M667',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    '',
+    'orchestrator-neon',
+    dec23Ms
+  );
+  assert.equal(m667ExplicitOrchNeon.shortName, 'orch-neon');
+  assert.equal(m667ExplicitOrchNeon.baseLabel, 'Orchestrator (Neon)');
+  assert.equal(m667ExplicitOrchNeon.pricing?.input, 3.0);
+  assert.equal(h.formatUpstreamModelId('orchestrator-neon', m667ExplicitOrchNeon), 'orchestrator-neon');
+
+  const m667ExplicitOrchXenon = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M667',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    '',
+    'orchestrator-xenon',
+    dec23Ms
+  );
+  assert.equal(m667ExplicitOrchXenon.baseLabel, 'Orchestrator (Xenon)');
+  assert.equal(m667ExplicitOrchXenon.pricing, null);
+  assert.equal(h.formatUpstreamModelId('orchestrator-xenon', m667ExplicitOrchXenon), 'orchestrator-xenon');
+
+  const m681BareOrchNeonDisplay = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M681',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Orchestrator Gemini Neon High',
+    'gemini-pro-orchestrator',
+    dec23Ms
+  );
+  assert.equal(m681BareOrchNeonDisplay.shortName, 'orch-neon');
+  assert.equal(m681BareOrchNeonDisplay.baseLabel, 'Orchestrator (Neon)');
+  assert.equal(m681BareOrchNeonDisplay.pricing?.input, 3.0);
+  assert.equal(
+    h.formatUpstreamModelId('gemini-pro-orchestrator', m681BareOrchNeonDisplay),
+    'gemini-pro-orchestrator (neon)'
+  );
+
+  const m681BareOrchXenonDisplay = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M681',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Orchestrator Gemini Xenon High',
+    'gemini-pro-orchestrator',
+    dec23Ms
+  );
+  assert.equal(m681BareOrchXenonDisplay.baseLabel, 'Orchestrator (Xenon)');
+  assert.equal(m681BareOrchXenonDisplay.pricing, null);
+  assert.equal(
+    h.formatUpstreamModelId('gemini-pro-orchestrator', m681BareOrchXenonDisplay),
+    'gemini-pro-orchestrator'
+  );
+
+  // Explicit orchestrator-neon response also overrides a non-orchestrator leaked display
+  const orchNeonOverCarbonDisplay = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M969',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Gemini Carbon (High)',
+    'orchestrator-neon',
+    dec23Ms
+  );
+  assert.equal(orchNeonOverCarbonDisplay.shortName, 'orch-neon');
+  assert.equal(orchNeonOverCarbonDisplay.baseLabel, 'Orchestrator (Neon)');
+  assert.equal(orchNeonOverCarbonDisplay.pricing?.input, 3.0);
+
+  // Round-2 Review P1 #4: Explicit tiered responseModel reconciles both pricing and label over tiered placeholders & unmapped keys
+  const m320FlashHighResp = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M320',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Gemini 3.8 Flash Low',
+    'gemini-3.8-flash-high',
+    dec23Ms
+  );
+  assert.equal(m320FlashHighResp.shortName, 'flash-3.8-high');
+  assert.equal(m320FlashHighResp.label, 'Gemini 3.8 Flash (High)');
+  assert.equal(m320FlashHighResp.pricing?.input, 0.75);
+
+  const unmappedFlashHighResp = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M969',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Gemini 3.8 Flash Low',
+    'gemini-3.8-flash-high',
+    dec23Ms
+  );
+  assert.equal(unmappedFlashHighResp.shortName, 'flash-3.8-high');
+  assert.equal(unmappedFlashHighResp.label, 'Gemini 3.8 Flash (High)');
+  assert.equal(unmappedFlashHighResp.pricing?.input, 0.75);
+
+  // Round-2 Review P1 #5: Genuine orchestrator-neon response with/without display merges into ONE Orchestrator (Neon) row
+  const hOrchMerge = backendHarness({
+    clock: () => dec23Ms,
+    summaries: { om: { stepCount: 2 } },
+    trajectories: {
+      om: {
+        trajectory: {
+          steps: [
+            makeTimedStep(1, 'MODEL_PLACEHOLDER_M969', '2026-12-23T10:00:00Z'),
+            makeTimedStep(2, 'MODEL_PLACEHOLDER_M969', '2026-12-23T10:05:00Z'),
+          ],
+          generatorMetadata: [
+            {
+              stepIndices: [1],
+              chatModel: {
+                model: 'MODEL_PLACEHOLDER_M969',
+                responseModel: 'orchestrator-neon',
+                modelDisplayName: 'Orchestrator Gemini Neon High',
+              },
+            },
+            {
+              stepIndices: [2],
+              chatModel: {
+                model: 'MODEL_PLACEHOLDER_M969',
+                responseModel: 'orchestrator-neon',
+                modelDisplayName: '',
+              },
+            },
+          ],
+        },
+      },
+    },
+  });
+  const pOrchMerge = await hOrchMerge.buildTelemetryPayloadInternal('om');
+  assert.equal(pOrchMerge.modelBreakdown.length, 1, 'With/without display orchestrator-neon steps merge into 1 row');
+  assert.equal(pOrchMerge.modelBreakdown[0].label, 'Orchestrator (Neon)');
+  assert.equal(pOrchMerge.modelBreakdown[0].shortName, 'orch-neon');
+  assert.equal(pOrchMerge.modelBreakdown[0].calls, 2);
+  assert.equal(pOrchMerge.modelBreakdown[0].costUsd, 6.0);
+
+  // Round-3 Review P0 #1: Explicit Xenon key stays unpriced even when response is opaque gemini-pro-orchestrator + leaked Neon display
+  const explicitXenonOverOpaqueResp = h.resolveModelInfo(
+    'orchestrator-xenon',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Orchestrator Gemini Neon High',
+    'gemini-pro-orchestrator',
+    dec23Ms
+  );
+  assert.equal(explicitXenonOverOpaqueResp.baseLabel, 'Orchestrator (Xenon)');
+  assert.equal(explicitXenonOverOpaqueResp.pricing, null);
+  assert.equal(
+    h.formatUpstreamModelId('gemini-pro-orchestrator', explicitXenonOverOpaqueResp),
+    'gemini-pro-orchestrator'
+  );
+
+  // Round-3 Review P0 #2: M669 worker placeholder + uncatalogued concrete response stays strictly unpriced (never $1.50 Hydrogen)
+  const m669UnknownDirect = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M669',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    '',
+    'gemini-argon-z',
+    dec23Ms
+  );
+  assert.equal(m669UnknownDirect.pricing, null);
+  assert.equal(m669UnknownDirect.baseLabel, 'gemini-argon-z');
+
+  // Cached M669 with leaked worker/vague display + concrete Carbon response still prices & groups as Carbon
+  const m669LeakedWorkerOverCarbon = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M669',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Orchestrator Worker (Hydrogen)',
+    'gemini-4-carbon',
+    dec23Ms
+  );
+  assert.equal(m669LeakedWorkerOverCarbon.shortName, 'carbon');
+  assert.equal(m669LeakedWorkerOverCarbon.baseLabel, 'Gemini Carbon');
+  assert.equal(m669LeakedWorkerOverCarbon.pricing?.input, 4.0);
+
+  // Round-3 Review P0 #3: Label-only dynamic catalog entry overrides conflicting static placeholder pricing (M681 -> Neon / Xenon)
+  const dynM681Neon = new Map([
+    ['MODEL_PLACEHOLDER_M681', { modelId: '', label: 'Orchestrator Gemini Neon High' }],
+  ]);
+  const m681DynNeon = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M681',
+    dynM681Neon,
+    'API_PROVIDER_GOOGLE_GEMINI',
+    '',
+    'gemini-pro-orchestrator',
+    dec23Ms
+  );
+  assert.equal(m681DynNeon.shortName, 'orch-neon');
+  assert.equal(m681DynNeon.baseLabel, 'Orchestrator (Neon)');
+  assert.equal(m681DynNeon.pricing?.input, 3.0);
+  assert.equal(
+    h.formatUpstreamModelId('gemini-pro-orchestrator', m681DynNeon),
+    'gemini-pro-orchestrator (neon)'
+  );
+
+  const dynM681Xenon = new Map([
+    ['MODEL_PLACEHOLDER_M681', { modelId: '', label: 'Orchestrator Gemini Xenon High' }],
+  ]);
+  const m681DynXenon = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M681',
+    dynM681Xenon,
+    'API_PROVIDER_GOOGLE_GEMINI',
+    '',
+    'gemini-pro-orchestrator',
+    dec23Ms
+  );
+  assert.equal(m681DynXenon.baseLabel, 'Orchestrator (Xenon)');
+  assert.equal(m681DynXenon.pricing, null);
+  assert.equal(
+    h.formatUpstreamModelId('gemini-pro-orchestrator', m681DynXenon),
+    'gemini-pro-orchestrator'
+  );
+
+  // Round-3 Review P1 #4: Dotted Claude model IDs (claude-opus-5.5 / claude-opus-4.6) remain priced; unknown dotted Claude stays unpriced
+  const dottedOpus55 = h.resolveModelInfo(
+    'claude-opus-5.5',
+    new Map(),
+    'API_PROVIDER_ANTHROPIC',
+    '',
+    'claude-opus-5.5',
+    dec23Ms
+  );
+  assert.equal(dottedOpus55.shortName, 'opus-5.5');
+  assert.equal(dottedOpus55.pricing?.input, 4.0);
+  const dottedOpus46 = h.resolveModelInfo(
+    'claude-opus-4.6',
+    new Map(),
+    'API_PROVIDER_ANTHROPIC',
+    '',
+    'claude-opus-4.6',
+    dec23Ms
+  );
+  assert.equal(dottedOpus46.shortName, 'opus-4.6');
+  assert.equal(dottedOpus46.pricing?.input, 5.0);
+  const dottedOpusUnknown = h.resolveModelInfo(
+    'claude-opus-9.9',
+    new Map(),
+    'API_PROVIDER_ANTHROPIC',
+    '',
+    'claude-opus-9.9',
+    dec23Ms
+  );
+  assert.equal(dottedOpusUnknown.pricing, null);
+
+  // Round-3 Review P0 #1/#2 & P1 #5/#6 end-to-end telemetry + frontend display modes verification
+  const hR3 = backendHarness({
+    clock: () => dec23Ms,
+    summaries: { r3: { stepCount: 5 } },
+    trajectories: {
+      r3: {
+        trajectory: {
+          steps: [
+            makeTimedStep(1, 'MODEL_PLACEHOLDER_M537', '2026-12-23T10:00:00Z'),
+            makeTimedStep(2, 'MODEL_PLACEHOLDER_M669', '2026-12-23T10:01:00Z'),
+            makeTimedStep(3, 'MODEL_PLACEHOLDER_M427', '2026-12-23T10:02:00Z'),
+            makeTimedStep(4, 'orchestrator-xenon', '2026-12-23T10:03:00Z'),
+            makeTimedStep(5, 'orchestrator-xenon', '2026-12-23T10:04:00Z'),
+          ],
+          generatorMetadata: [
+            {
+              stepIndices: [1],
+              chatModel: {
+                model: 'MODEL_PLACEHOLDER_M537',
+                responseModel: 'gemini-4-carbon',
+                modelDisplayName: 'Orchestrator Gemini Neon High',
+              },
+            },
+            {
+              stepIndices: [2],
+              chatModel: {
+                model: 'MODEL_PLACEHOLDER_M669',
+                responseModel: 'gemini-argon-z',
+                modelDisplayName: '',
+              },
+            },
+            {
+              stepIndices: [3],
+              chatModel: {
+                model: 'MODEL_PLACEHOLDER_M427',
+                responseModel: 'orchestrator-neon',
+                modelDisplayName: '',
+              },
+            },
+            {
+              stepIndices: [4],
+              chatModel: {
+                model: 'orchestrator-xenon',
+                responseModel: 'orchestrator-neon',
+                modelDisplayName: '',
+              },
+            },
+            {
+              stepIndices: [5],
+              chatModel: {
+                model: 'orchestrator-xenon',
+                responseModel: 'gemini-pro-orchestrator',
+                modelDisplayName: 'Orchestrator Gemini Neon High',
+              },
+            },
+          ],
+        },
+      },
+    },
+  });
+  const pR3 = await hR3.buildTelemetryPayloadInternal('r3');
+  const r3Steps = pR3.activeConversation.recentSteps;
+  const r3s1 = r3Steps.find((s) => s.stepIndex === 1);
+  const r3s2 = r3Steps.find((s) => s.stepIndex === 2);
+  const r3s3 = r3Steps.find((s) => s.stepIndex === 3);
+  const r3s4 = r3Steps.find((s) => s.stepIndex === 4);
+  const r3s5 = r3Steps.find((s) => s.stepIndex === 5);
+
+  // Step 1: M537 + gemini-4-carbon -> $4 Carbon in backend AND Carbon (not orchestrator-neon) in both display modes
+  assert.equal(r3s1.costUsd, 4.0);
+  assert.equal(r3s1.modelShort, 'carbon');
+  assert.equal(r3s1.modelLabel, 'Gemini Carbon');
+  assert.equal(
+    resolveModelDisplayInfo(r3s1, { modelDisplayMode: 'short', orchestratorIdMode: 'compact' }).text,
+    'carbon'
+  );
+  assert.equal(
+    resolveModelDisplayInfo(r3s1, { modelDisplayMode: 'upstream', orchestratorIdMode: 'full' }).text,
+    'gemini-4-carbon'
+  );
+
+  // Step 2: M669 + gemini-argon-z -> unpriced AND stays gemini-argon-z in both display modes
+  assert.equal(r3s2.costUsd, null);
+  assert.equal(r3s2.modelLabel, 'gemini-argon-z');
+  assert.equal(
+    resolveModelDisplayInfo(r3s2, { modelDisplayMode: 'short', orchestratorIdMode: 'compact' }).text,
+    'gemini-argon-z'
+  );
+  assert.equal(
+    resolveModelDisplayInfo(r3s2, { modelDisplayMode: 'upstream', orchestratorIdMode: 'full' }).text,
+    'gemini-argon-z'
+  );
+
+  // Steps 3 & 4: M427 + orchestrator-neon AND orchestrator-xenon + orchestrator-neon -> both $3 Neon in Orchestrator (Neon) row
+  for (const st of [r3s3, r3s4]) {
+    assert.equal(st.costUsd, 3.0);
+    assert.equal(st.modelShort, 'orch-neon');
+    assert.equal(st.modelLabel, 'Orchestrator (Neon)');
+    assert.equal(
+      resolveModelDisplayInfo(st, { modelDisplayMode: 'short', orchestratorIdMode: 'compact' }).text,
+      'orchestrator-neon'
+    );
+    assert.equal(
+      resolveModelDisplayInfo(st, { modelDisplayMode: 'upstream', orchestratorIdMode: 'full' }).text,
+      'orchestrator-neon'
+    );
+  }
+
+  // Step 5: orchestrator-xenon + gemini-pro-orchestrator + leaked Neon display -> unpriced Orchestrator (Xenon)
+  assert.equal(r3s5.costUsd, null);
+  assert.equal(r3s5.modelLabel, 'Orchestrator (Xenon)');
+  assert.equal(
+    resolveModelDisplayInfo(r3s5, { modelDisplayMode: 'short', orchestratorIdMode: 'compact' }).text,
+    'orchestrator-xenon'
+  );
+  assert.equal(
+    resolveModelDisplayInfo(r3s5, { modelDisplayMode: 'upstream', orchestratorIdMode: 'full' }).text,
+    'gemini-pro-orchestrator (xenon)'
+  );
+
+  // Breakdown verifies pricing & grouping match 1:1 with zero cross-bucket leakage
+  assert.equal(pR3.consumption.account.unpricedCalls, 2);
+  assert.equal(pR3.consumption.account.costUsd, 10.0);
+  const r3CarbonRow = pR3.modelBreakdown.find((m) => m.label === 'Gemini Carbon');
+  const r3OrchNeonRow = pR3.modelBreakdown.find((m) => m.label === 'Orchestrator (Neon)');
+  const r3OrchXenonRow = pR3.modelBreakdown.find((m) => m.label === 'Orchestrator (Xenon)');
+  const r3UnknownRow = pR3.modelBreakdown.find((m) => m.label === 'gemini-argon-z');
+  assert.equal(r3CarbonRow?.calls, 1);
+  assert.equal(r3CarbonRow?.costUsd, 4.0);
+  assert.equal(r3OrchNeonRow?.calls, 2);
+  assert.equal(r3OrchNeonRow?.costUsd, 6.0);
+  assert.equal(r3OrchXenonRow?.calls, 1);
+  assert.equal(r3OrchXenonRow?.costUsd, 0);
+  assert.equal(r3UnknownRow?.calls, 1);
+  assert.equal(r3UnknownRow?.costUsd, 0);
+  assert.equal(
+    pR3.modelBreakdown.some((m) => /Worker/i.test(m.label)),
+    false,
+    'M669 + gemini-argon-z never creates a Hydrogen worker row'
+  );
+
+  // Round-4 Review P0 #1: Explicit Worker keys never bypass unknown-response pricing protection
+  const workerKeyUnknownShard = h.resolveModelInfo(
+    'gemini-flash-worker-agy',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    '',
+    'gemini-argon-z',
+    dec23Ms
+  );
+  assert.equal(workerKeyUnknownShard.pricing, null);
+  assert.equal(workerKeyUnknownShard.baseLabel, 'gemini-argon-z');
+
+  const workerKeyUnknownOrch = h.resolveModelInfo(
+    'gemini-neon-worker-agy',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    '',
+    'orchestrator-xenon',
+    dec23Ms
+  );
+  assert.equal(workerKeyUnknownOrch.pricing, null);
+  assert.equal(workerKeyUnknownOrch.baseLabel, 'Orchestrator (Xenon)');
+
+  // Round-4 Review P0 #2: Explicit planner keys never override conflicting concrete responses
+  const orchNeonKeyOverCarbonResp = h.resolveModelInfo(
+    'orchestrator-neon',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    '',
+    'gemini-4-carbon',
+    dec23Ms
+  );
+  assert.equal(orchNeonKeyOverCarbonResp.shortName, 'carbon');
+  assert.equal(orchNeonKeyOverCarbonResp.baseLabel, 'Gemini Carbon');
+  assert.equal(orchNeonKeyOverCarbonResp.pricing?.input, 4.0);
+  assert.equal(
+    h.formatUpstreamModelId('gemini-4-carbon', orchNeonKeyOverCarbonResp),
+    'gemini-4-carbon'
+  );
+
+  const orchXenonKeyOverCarbonResp = h.resolveModelInfo(
+    'orchestrator-xenon',
+    new Map(),
+    'API_PROVIDER_GOOGLE_GEMINI',
+    '',
+    'gemini-4-carbon',
+    dec23Ms
+  );
+  assert.equal(orchXenonKeyOverCarbonResp.shortName, 'carbon');
+  assert.equal(orchXenonKeyOverCarbonResp.baseLabel, 'Gemini Carbon');
+  assert.equal(orchXenonKeyOverCarbonResp.pricing?.input, 4.0);
+
+  // Round-4 Review P0 #3: Label-only dynamic Worker override (M669 -> Neon Worker) gets Neon $3 pricing, not stale Hydrogen $1.50
+  const dynM669NeonWorker = new Map([
+    ['MODEL_PLACEHOLDER_M669', { modelId: '', label: 'Orchestrator Worker (Neon)' }],
+  ]);
+  const m669DynNeonWorker = h.resolveModelInfo(
+    'MODEL_PLACEHOLDER_M669',
+    dynM669NeonWorker,
+    'API_PROVIDER_GOOGLE_GEMINI',
+    'Orchestrator Worker (Neon)',
+    '',
+    dec23Ms
+  );
+  assert.equal(m669DynNeonWorker.shortName, 'neon');
+  assert.equal(m669DynNeonWorker.baseLabel, 'Orchestrator Worker (Neon)');
+  assert.equal(m669DynNeonWorker.pricing?.input, 3.0);
+  assert.equal(
+    resolveModelDisplayInfo(
+      {
+        modelKey: 'MODEL_PLACEHOLDER_M669',
+        modelShort: m669DynNeonWorker.shortName,
+        modelLabel: m669DynNeonWorker.label,
+        modelUpstream: 'MODEL_PLACEHOLDER_M669',
+      },
+      { orchestratorIdMode: 'full' }
+    ).text,
+    'gemini-neon-worker-agy (neon)'
+  );
+
+  // Round-4 Review P1 #4 & P0 #1/#2 end-to-end telemetry + frontend display verification
+  const hR4 = backendHarness({
+    clock: () => dec23Ms,
+    summaries: { r4: { stepCount: 5 } },
+    trajectories: {
+      r4: {
+        trajectory: {
+          steps: [
+            makeTimedStep(1, 'MODEL_PLACEHOLDER_M669', '2026-12-23T10:00:00Z'),
+            makeTimedStep(2, 'MODEL_PLACEHOLDER_M525', '2026-12-23T10:01:00Z'),
+            makeTimedStep(3, 'orchestrator-neon', '2026-12-23T10:02:00Z'),
+            makeTimedStep(4, 'gemini-flash-worker-agy', '2026-12-23T10:03:00Z'),
+            makeTimedStep(5, 'gemini-neon-worker-agy', '2026-12-23T10:04:00Z'),
+          ],
+          generatorMetadata: [
+            {
+              stepIndices: [1],
+              chatModel: {
+                model: 'MODEL_PLACEHOLDER_M669',
+                responseModel: 'orchestrator-neon',
+                modelDisplayName: '',
+              },
+            },
+            {
+              stepIndices: [2],
+              chatModel: {
+                model: 'MODEL_PLACEHOLDER_M525',
+                responseModel: 'gemini-pro-orchestrator-neon',
+                modelDisplayName: '',
+              },
+            },
+            {
+              stepIndices: [3],
+              chatModel: {
+                model: 'orchestrator-neon',
+                responseModel: 'gemini-4-carbon',
+                modelDisplayName: '',
+              },
+            },
+            {
+              stepIndices: [4],
+              chatModel: {
+                model: 'gemini-flash-worker-agy',
+                responseModel: 'gemini-argon-z',
+                modelDisplayName: '',
+              },
+            },
+            {
+              stepIndices: [5],
+              chatModel: {
+                model: 'gemini-neon-worker-agy',
+                responseModel: 'orchestrator-xenon',
+                modelDisplayName: '',
+              },
+            },
+          ],
+        },
+      },
+    },
+  });
+  const pR4 = await hR4.buildTelemetryPayloadInternal('r4');
+  const r4s1 = pR4.activeConversation.recentSteps.find((s) => s.stepIndex === 1);
+  const r4s2 = pR4.activeConversation.recentSteps.find((s) => s.stepIndex === 2);
+  const r4s3 = pR4.activeConversation.recentSteps.find((s) => s.stepIndex === 3);
+  const r4s4 = pR4.activeConversation.recentSteps.find((s) => s.stepIndex === 4);
+  const r4s5 = pR4.activeConversation.recentSteps.find((s) => s.stepIndex === 5);
+
+  // M669 + orchestrator-neon -> $3 Neon, renders orchestrator-neon (never worker-agy-hydrogen)
+  assert.equal(r4s1.costUsd, 3.0);
+  assert.equal(r4s1.modelLabel, 'Orchestrator (Neon)');
+  assert.equal(r4s1.modelUpstream, 'orchestrator-neon');
+  assert.equal(
+    resolveModelDisplayInfo(r4s1, { orchestratorIdMode: 'compact' }).text,
+    'orchestrator-neon'
+  );
+  assert.equal(
+    resolveModelDisplayInfo(r4s1, { orchestratorIdMode: 'full' }).text,
+    'orchestrator-neon'
+  );
+
+  // M525 + gemini-pro-orchestrator-neon -> $3 Neon, annotated (neon) (never (hydrogen))
+  assert.equal(r4s2.costUsd, 3.0);
+  assert.equal(r4s2.modelUpstream, 'gemini-pro-orchestrator-neon (neon)');
+  assert.equal(
+    resolveModelDisplayInfo(r4s2, { orchestratorIdMode: 'compact' }).text,
+    'orchestrator-neon'
+  );
+  assert.equal(
+    resolveModelDisplayInfo(r4s2, { orchestratorIdMode: 'full' }).text,
+    'gemini-pro-orchestrator-neon (neon)'
+  );
+
+  // orchestrator-neon + gemini-4-carbon -> $4 Carbon, renders carbon / gemini-4-carbon (never neon)
+  assert.equal(r4s3.costUsd, 4.0);
+  assert.equal(r4s3.modelLabel, 'Gemini Carbon');
+  assert.equal(r4s3.modelUpstream, 'gemini-4-carbon');
+  assert.equal(
+    resolveModelDisplayInfo(r4s3, { modelDisplayMode: 'short', orchestratorIdMode: 'compact' }).text,
+    'carbon'
+  );
+  assert.equal(
+    resolveModelDisplayInfo(r4s3, { modelDisplayMode: 'upstream', orchestratorIdMode: 'full' }).text,
+    'gemini-4-carbon'
+  );
+
+  // Worker keys with unknown responses stay strictly unpriced and never leak worker labels or frontend worker IDs
+  assert.equal(r4s4.costUsd, null);
+  assert.equal(r4s4.modelLabel, 'gemini-argon-z');
+  assert.equal(
+    resolveModelDisplayInfo(r4s4, { modelDisplayMode: 'short', orchestratorIdMode: 'compact' }).text,
+    'gemini-argon-z'
+  );
+  assert.equal(r4s5.costUsd, null);
+  assert.equal(r4s5.modelLabel, 'Orchestrator (Xenon)');
+  assert.equal(
+    resolveModelDisplayInfo(r4s5, { orchestratorIdMode: 'compact' }).text,
+    'orchestrator-xenon'
+  );
+  assert.equal(
+    resolveModelDisplayInfo(r4s5, { orchestratorIdMode: 'full' }).text,
+    'orchestrator-xenon'
+  );
+  assert.equal(pR4.consumption.account.unpricedCalls, 2);
+  assert.equal(pR4.consumption.account.costUsd, 10.0);
+
+  // Round-4 Review P1 #5: Dynamic catalog entries without labels (gemini-4-neon / gemini-neon)
+  // merge with labeled entries into ONE Gemini Neon breakdown row while preserving raw upstream IDs
+  const hDynUnlabeled = backendHarness({
+    clock: () => dec23Ms,
+    userStatus: {
+      cascadeModelConfigData: {
+        clientModelConfigs: [
+          { modelOrAlias: { model: 'MODEL_PLACEHOLDER_M971' }, modelId: 'gemini-4-neon' },
+          { modelOrAlias: { model: 'MODEL_PLACEHOLDER_M972' }, modelId: 'gemini-neon' },
+          {
+            modelOrAlias: { model: 'MODEL_PLACEHOLDER_M973' },
+            modelId: 'gemini-4-neon',
+            label: 'Gemini 4 Neon',
+          },
+          {
+            modelOrAlias: { model: 'MODEL_PLACEHOLDER_M974' },
+            modelId: 'gemini-neon',
+            label: 'Gemini Neon',
+          },
+        ],
+      },
+    },
+    summaries: { dynNeon: { stepCount: 4 } },
+    trajectories: {
+      dynNeon: {
+        trajectory: {
+          steps: [
+            makeTimedStep(1, 'MODEL_PLACEHOLDER_M971', '2026-12-23T10:00:00Z'),
+            makeTimedStep(2, 'MODEL_PLACEHOLDER_M972', '2026-12-23T10:01:00Z'),
+            makeTimedStep(3, 'MODEL_PLACEHOLDER_M973', '2026-12-23T10:02:00Z'),
+            makeTimedStep(4, 'MODEL_PLACEHOLDER_M974', '2026-12-23T10:03:00Z'),
+          ],
+          generatorMetadata: [
+            { stepIndices: [1], chatModel: { model: 'MODEL_PLACEHOLDER_M971', responseModel: '' } },
+            { stepIndices: [2], chatModel: { model: 'MODEL_PLACEHOLDER_M972', responseModel: '' } },
+            { stepIndices: [3], chatModel: { model: 'MODEL_PLACEHOLDER_M973', responseModel: 'gemini-4-neon' } },
+            { stepIndices: [4], chatModel: { model: 'MODEL_PLACEHOLDER_M974', responseModel: 'gemini-neon' } },
+          ],
+        },
+      },
+    },
+  });
+  const pDynNeon = await hDynUnlabeled.buildTelemetryPayloadInternal('dynNeon');
+  assert.equal(
+    pDynNeon.modelBreakdown.length,
+    1,
+    'Unlabeled and labeled dynamic gemini-4-neon / gemini-neon entries merge into ONE Gemini Neon row'
+  );
+  assert.equal(pDynNeon.modelBreakdown[0].label, 'Gemini Neon');
+  assert.equal(pDynNeon.modelBreakdown[0].calls, 4);
+  assert.equal(pDynNeon.modelBreakdown[0].costUsd, 12.0);
+  const dn1 = pDynNeon.activeConversation.recentSteps.find((s) => s.stepIndex === 1);
+  const dn2 = pDynNeon.activeConversation.recentSteps.find((s) => s.stepIndex === 2);
+  assert.equal(dn1.modelUpstream, 'gemini-4-neon');
+  assert.equal(dn2.modelUpstream, 'gemini-neon');
+
+  // End-to-end M669 + label-only dynamic Worker override (empty display & empty response)
+  // resolves to Neon $3 in both backend telemetry and frontend display modes
+  const hDynM669 = backendHarness({
+    clock: () => dec23Ms,
+    userStatus: {
+      cascadeModelConfigData: {
+        clientModelConfigs: [
+          {
+            modelOrAlias: { model: 'MODEL_PLACEHOLDER_M669' },
+            modelId: '',
+            label: 'Orchestrator Worker (Neon)',
+          },
+        ],
+      },
+    },
+    summaries: { dynM669: { stepCount: 1 } },
+    trajectories: {
+      dynM669: {
+        trajectory: {
+          steps: [makeTimedStep(1, 'MODEL_PLACEHOLDER_M669', '2026-12-23T10:00:00Z')],
+          generatorMetadata: [
+            {
+              stepIndices: [1],
+              chatModel: {
+                model: 'MODEL_PLACEHOLDER_M669',
+                responseModel: '',
+                modelDisplayName: '',
+              },
+            },
+          ],
+        },
+      },
+    },
+  });
+  const pDynM669 = await hDynM669.buildTelemetryPayloadInternal('dynM669');
+  const dm1 = pDynM669.activeConversation.recentSteps[0];
+  assert.equal(dm1.costUsd, 3.0);
+  assert.equal(dm1.modelShort, 'neon');
+  assert.equal(dm1.modelLabel, 'Orchestrator Worker (Neon)');
+  assert.equal(
+    resolveModelDisplayInfo(dm1, { orchestratorIdMode: 'compact' }).text,
+    'worker-agy-neon'
+  );
+  assert.equal(
+    resolveModelDisplayInfo(dm1, { orchestratorIdMode: 'full' }).text,
+    'gemini-neon-worker-agy (neon)'
+  );
+});
+
+test('Space-separated thinking effort formatting preserves model hyphens in short mode and avoids duplicating effort on raw upstream IDs', async (t) => {
+  const { i18nStore, setI18nLanguage } = await import('../src/i18n/index.js');
+  const prevLang = i18nStore.getState().language;
+  setI18nLanguage('zh-CN');
+  t.after(() => setI18nLanguage(prevLang));
+
+  // Short mode: separates effort with a space while keeping hyphens inside model names
+  const shortCases = [
+    [{ modelShort: 'neon-xhigh' }, 'neon xhigh'],
+    [{ modelShort: 'neon-high' }, 'neon high'],
+    [{ modelShort: 'neon-low' }, 'neon low'],
+    [{ modelShort: 'neon' }, 'neon'],
+    [{ modelShort: 'flash-3.8-high' }, '3.8-flash high'],
+    [{ modelShort: 'flash-3.5-xlow' }, '3.5-flash xlow'],
+    [{ modelShort: 'flash-3.5-lite' }, '3.5-flash-lite'],
+    [{ modelShort: 'pro-3.1-high' }, '3.1-pro high'],
+    [{ modelShort: 'opus-5.5-xhigh' }, 'opus-5.5 xhigh'],
+    [{ modelShort: 'sonnet-5.5-max' }, 'sonnet-5.5 max'],
+    [{ modelShort: 'helium-minimal' }, 'helium minimal'],
+    [{ modelShort: 'gpt-5.4-mini' }, 'gpt-5.4-mini'],
+    [{ modelShort: 'gpt-6.3-astra-hc' }, 'gpt-6.3-astra-hc'],
+    [{ modelShort: 'Qwen-Max' }, 'Qwen-Max'],
+    [{ modelShort: 'qwen-max' }, 'qwen-max'],
+    [{ modelShort: 'qwen3-max' }, 'qwen3-max'],
+  ];
+  for (const [input, expected] of shortCases) {
+    assert.equal(
+      resolveModelDisplayInfo(input, { modelDisplayMode: 'short' }).text,
+      expected,
+      `short mode: ${input.modelShort}`
+    );
+  }
+
+  // Color seeds stay identical between hyphenated and space-separated effort labels
+  const { getCanonicalModelColorSeed } = await import('../src/core/formatters.js');
+  assert.equal(getCanonicalModelColorSeed('neon-high'), getCanonicalModelColorSeed('neon high'));
+  assert.equal(getCanonicalModelColorSeed('4-neon-high'), getCanonicalModelColorSeed('neon high'));
+  assert.equal(getCanonicalModelColorSeed('opus-5.5-xhigh'), getCanonicalModelColorSeed('opus-5.5 xhigh'));
+  assert.equal(getCanonicalModelColorSeed('qwen-max'), 'qwen-max');
+
+  // Short mode with preferLabelInShort falling back to shortName or lowercase slug labels
+  assert.equal(
+    resolveModelDisplayInfo({ shortName: 'flash-3.8-high' }, { modelDisplayMode: 'short' }, { preferLabelInShort: true }).text,
+    '3.8-flash high'
+  );
+  assert.equal(
+    resolveModelDisplayInfo({ label: 'Gemini Neon', shortName: 'neon-xhigh' }, { modelDisplayMode: 'short' }, { preferLabelInShort: true }).text,
+    'Gemini Neon'
+  );
+
+  // Full / upstream mode: raw upstream ID already carrying effort stays untouched with no duplication
+  const upstreamWithEffortCases = [
+    { modelShort: 'carbon', modelLabel: 'Gemini Carbon (Medium)', modelUpstream: 'gemini-carbon-medium' },
+    { modelShort: 'flash-3.8-high', modelLabel: 'Gemini 3.8 Flash (High)', modelUpstream: 'gemini-3.8-flash-high' },
+    { modelShort: 'neon-xhigh', modelLabel: 'Gemini Neon Extra High', modelUpstream: 'gemini-neon-xhigh' },
+    { modelShort: 'opus-4.6', modelLabel: 'Claude Opus 4.6 (Thinking)', modelUpstream: 'claude-opus-4-6-thinking' },
+    { modelShort: 'sonnet-5.5-max', modelLabel: 'Claude Sonnet 5.5 (Max)', modelUpstream: 'claude-sonnet-5-5-max' },
+  ];
+  for (const item of upstreamWithEffortCases) {
+    const disp = resolveModelDisplayInfo(item, { modelDisplayMode: 'upstream' });
+    assert.equal(disp.text, item.modelUpstream, `upstream verbatim: ${item.modelUpstream}`);
+    assert.equal(disp.title, item.modelUpstream);
+  }
+
+  // Full / upstream mode: raw upstream ID without effort appends space-separated effort while keeping raw ID in title
+  const upstreamMissingEffortCases = [
+    [{ modelShort: 'neon-xhigh', modelLabel: 'Gemini Neon Extra High', modelUpstream: 'gemini-neon' }, 'gemini-neon xhigh', 'gemini-neon'],
+    [{ modelShort: 'neon-high', modelLabel: 'Gemini Neon (High)', modelUpstream: 'gemini-4-neon' }, 'gemini-4-neon high', 'gemini-4-neon'],
+    [{ modelShort: 'flash-3.8-high', modelLabel: 'Gemini 3.8 Flash (High)', modelUpstream: 'gemini-3.8-flash-n' }, 'gemini-3.8-flash-n high', 'gemini-3.8-flash-n'],
+    [{ modelShort: 'helium', modelLabel: 'Gemini Helium Medium', modelUpstream: 'gemini-helium' }, 'gemini-helium medium', 'gemini-helium'],
+    [{ modelShort: 'opus-5.5-max', modelLabel: 'Claude Opus 5.5 (Max)', modelUpstream: 'claude-opus-5-5' }, 'claude-opus-5-5 max', 'claude-opus-5-5'],
+  ];
+  for (const [item, expectedText, expectedTitle] of upstreamMissingEffortCases) {
+    const disp = resolveModelDisplayInfo(item, { modelDisplayMode: 'upstream' });
+    assert.equal(disp.text, expectedText, `upstream appended: ${item.modelUpstream}`);
+    assert.equal(disp.title, expectedTitle);
+  }
+
+  // Compaction suffix stays cleanly attached in both modes
+  const compactionShort = resolveModelDisplayInfo(
+    { modelShort: 'neon-xhigh·压缩', modelLabel: 'Gemini Neon (Extra High) [自动压缩]', modelUpstream: 'gemini-neon·压缩', isCompactionStep: true },
+    { modelDisplayMode: 'short' }
+  );
+  assert.equal(compactionShort.baseText, 'neon xhigh');
+  assert.equal(compactionShort.text, 'neon xhigh·压缩');
+  const compactionFull = resolveModelDisplayInfo(
+    { modelShort: 'neon-xhigh·压缩', modelLabel: 'Gemini Neon (Extra High) [自动压缩]', modelUpstream: 'gemini-neon·压缩', isCompactionStep: true },
+    { modelDisplayMode: 'upstream' }
+  );
+  assert.equal(compactionFull.baseText, 'gemini-neon xhigh');
+  assert.equal(compactionFull.text, 'gemini-neon xhigh·压缩');
+  assert.equal(compactionFull.title, 'gemini-neon·压缩');
 });

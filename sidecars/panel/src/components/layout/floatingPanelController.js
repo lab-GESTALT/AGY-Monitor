@@ -2,8 +2,8 @@ import { normalizeFloatingPanelState } from '../../../shared/settings-normalizat
 
 export const FLOATING_PANEL_STORAGE_KEY = 'agy-monitor.floating-panel.v1';
 
-const FLOATING_PANEL_WIDTH = 420;
-const FLOATING_PANEL_HEIGHT = 620;
+const FLOATING_PANEL_WIDTH = 418;
+const FLOATING_PANEL_HEIGHT = 618;
 const FLOATING_PANEL_MIN_WIDTH = 400;
 const FLOATING_PANEL_MIN_HEIGHT = 340;
 const FLOATING_PANEL_THRESHOLD = 4;
@@ -30,14 +30,14 @@ function fitFloatingRect(rect, bounds) {
 }
 
 function getDefaultFloatingRect(bounds, scale, sidebarRight) {
-  const right = Math.max(bounds.left + 1, bounds.right - 8);
+  const right = bounds.right;
   const sidebarClearance = sidebarRight + 12;
   const left = sidebarClearance < right ? Math.max(bounds.left, sidebarClearance) : bounds.left;
   const availW = Math.max(1, right - left);
   const topMin = clampFloatingValue(
     52, bounds.top, Math.max(bounds.top, bounds.bottom - FLOATING_PANEL_MIN_HEIGHT)
   );
-  const bottom = Math.max(topMin + 1, bounds.bottom - 8);
+  const bottom = bounds.bottom;
   const availH = Math.max(1, bottom - topMin);
   const widthScale = Math.min(scale, availW / FLOATING_PANEL_WIDTH);
   const heightScale = Math.min(scale, availH / FLOATING_PANEL_HEIGHT);
@@ -175,7 +175,7 @@ export function createFloatingPanelController({
         const availableWidth = Math.max(1, bounds.right - nextX);
         nextWidth = clampFloatingValue(
           rect.width + dx,
-          Math.min(FLOATING_PANEL_MIN_WIDTH, availableWidth),
+          Math.min(FLOATING_PANEL_MIN_WIDTH, rect.width, availableWidth),
           availableWidth
         );
       } else if (resizeLeft) {
@@ -183,7 +183,7 @@ export function createFloatingPanelController({
         const availableWidth = Math.max(1, rightEdge - bounds.left);
         nextWidth = clampFloatingValue(
           rect.width - dx,
-          Math.min(FLOATING_PANEL_MIN_WIDTH, availableWidth),
+          Math.min(FLOATING_PANEL_MIN_WIDTH, rect.width, availableWidth),
           availableWidth
         );
         nextX = rightEdge - nextWidth;
@@ -196,7 +196,7 @@ export function createFloatingPanelController({
         const availableHeight = Math.max(1, bounds.bottom - nextY);
         nextHeight = clampFloatingValue(
           rect.height + dy,
-          Math.min(FLOATING_PANEL_MIN_HEIGHT, availableHeight),
+          Math.min(FLOATING_PANEL_MIN_HEIGHT, rect.height, availableHeight),
           availableHeight
         );
       } else if (resizeTop) {
@@ -204,26 +204,41 @@ export function createFloatingPanelController({
         const availableHeight = Math.max(1, bottomEdge - bounds.top);
         nextHeight = clampFloatingValue(
           rect.height - dy,
-          Math.min(FLOATING_PANEL_MIN_HEIGHT, availableHeight),
+          Math.min(FLOATING_PANEL_MIN_HEIGHT, rect.height, availableHeight),
           availableHeight
         );
         nextY = bottomEdge - nextHeight;
       }
 
-      preferredRect = { x: nextX, y: nextY, width: nextWidth, height: nextHeight };
+      const changedX =
+        (resizeLeft || resizeRight) && (nextX !== rect.x || nextWidth !== rect.width);
+      const changedY =
+        (resizeTop || resizeBottom) && (nextY !== rect.y || nextHeight !== rect.height);
+      gesture.changed = changedX || changedY;
+      preferredRect = gesture.changed
+        ? {
+            x: changedX ? nextX : initialRect.x,
+            y: changedY ? nextY : initialRect.y,
+            width: changedX ? nextWidth : initialRect.width,
+            height: changedY ? nextHeight : initialRect.height,
+          }
+        : gesture.previousRect;
     } else {
       const fitted = fitFloatingRect({ ...rect, x: rect.x + dx, y: rect.y + dy }, bounds);
-      preferredRect = { ...initialRect, x: fitted.x, y: fitted.y };
+      gesture.changed = fitted.x !== rect.x || fitted.y !== rect.y;
+      preferredRect = gesture.changed
+        ? { ...initialRect, x: fitted.x, y: fitted.y }
+        : gesture.previousRect;
     }
     reflow();
   }
 
   function endGesture(commit) {
     if (!gesture) return;
-    const { moved, target, pointerId, previousRect } = gesture;
+    const { moved, changed, target, pointerId, previousRect } = gesture;
     gesture = null;
     if (target.hasPointerCapture?.(pointerId)) target.releasePointerCapture(pointerId);
-    if (moved && commit) {
+    if (moved && commit && changed) {
       hasDeferredExternalState = false;
       deferredExternalState = undefined;
       persist({ rect: preferredRect });
@@ -267,6 +282,7 @@ export function createFloatingPanelController({
         initialRect: rect,
         previousRect: preferredRect,
         moved: false,
+        changed: false,
       };
     };
     const onUp = (event) => {

@@ -933,6 +933,8 @@ function buildStepAnomalyRecord(step, meta, chat, pendingErrorSteps = []) {
  * @returns {Array<object>} 标准化并完成压缩步骤模型推断的步骤指标列表
  */
 const IMAGE_REF_INPUT_TOKENS = 560;
+const IMAGE_UPSAMPLE_INPUT_TOKENS = 1120;
+const IMAGE_RES_TIER_RANK = { '0.5K': 0, '1K': 1, '2K': 2, '4K': 3, '8K': 4 };
 
 function isGenerateImageStep(step) {
   if (!step || typeof step !== 'object') return false;
@@ -958,15 +960,39 @@ function estimatePromptTextTokens(text) {
   return Math.max(1, Math.round(asciiChars * 0.25 + nonAsciiChars * 0.6));
 }
 
-function resolveImageGenResolutionTier(gi = {}, args = {}) {
-  const rawSize = String(gi?.imageSize || args?.ImageSize || args?.imageSize || '')
+function parseExplicitImageSizeTier(gi = {}, args = {}) {
+  const rawSize = String(
+    gi?.ImageSize ||
+      gi?.imageSize ||
+      gi?.image_size ||
+      gi?.response_format?.image_size ||
+      gi?.responseFormat?.imageSize ||
+      gi?.imageConfig?.imageSize ||
+      gi?.image_config?.image_size ||
+      gi?.generationConfig?.imageConfig?.imageSize ||
+      gi?.generation_config?.image_config?.image_size ||
+      args?.ImageSize ||
+      args?.imageSize ||
+      args?.image_size ||
+      args?.response_format?.image_size ||
+      args?.responseFormat?.imageSize ||
+      args?.imageConfig?.imageSize ||
+      args?.image_config?.image_size ||
+      args?.generationConfig?.imageConfig?.imageSize ||
+      args?.generation_config?.image_config?.image_size ||
+      ''
+  )
     .trim()
     .toUpperCase();
   if (rawSize === '0.5K' || rawSize === '512' || rawSize === '512PX') return '0.5K';
   if (rawSize === '1K' || rawSize === '1024' || rawSize === '1024PX') return '1K';
   if (rawSize === '2K' || rawSize === '2048' || rawSize === '2048PX') return '2K';
   if (rawSize === '4K' || rawSize === '4096' || rawSize === '4096PX') return '4K';
+  if (rawSize === '8K' || rawSize === '8192' || rawSize === '8192PX') return '8K';
+  return '';
+}
 
+function inferImageSizeTierFromDimensions(gi = {}) {
   const w = Number(gi?.width || gi?.imageDimensions?.width) || 0;
   const h = Number(gi?.height || gi?.imageDimensions?.height) || 0;
   const pixels = w > 0 && h > 0 ? w * h : 0;
@@ -975,16 +1001,56 @@ function resolveImageGenResolutionTier(gi = {}, args = {}) {
     if (pixels <= 400_000) return '0.5K';
     if (pixels <= 1_800_000) return '1K';
     if (pixels <= 7_000_000) return '2K';
-    return '4K';
+    if (pixels <= 28_000_000) return '4K';
+    return '8K';
   }
   const maxDim = Math.max(w, h);
   if (maxDim > 0) {
     if (maxDim <= 640) return '0.5K';
     if (maxDim <= 1536) return '1K';
     if (maxDim <= 2816) return '2K';
-    return '4K';
+    if (maxDim <= 5632) return '4K';
+    return '8K';
   }
-  return '1K';
+  return '';
+}
+
+function isDirectUpsampleImageTask(gi = {}, args = {}) {
+  const rawTask = String(
+    gi?.Task ||
+      gi?.task ||
+      gi?.imageConfig?.task ||
+      gi?.image_config?.task ||
+      gi?.generationConfig?.imageConfig?.task ||
+      gi?.generation_config?.image_config?.task ||
+      args?.Task ||
+      args?.task ||
+      args?.imageConfig?.task ||
+      args?.image_config?.task ||
+      args?.generationConfig?.imageConfig?.task ||
+      args?.generation_config?.image_config?.task ||
+      ''
+  )
+    .trim()
+    .toLowerCase();
+  return rawTask === 'upscale';
+}
+
+function resolveImageGenResolutionTier(gi = {}, args = {}, isDirectUpsample = false) {
+  const requestedTier = parseExplicitImageSizeTier(gi, args);
+  const actualTier = inferImageSizeTierFromDimensions(gi);
+  if (isDirectUpsample) {
+    // Nano Banana 3 直接超分计费：按实际解码输出分辨率档计费，且不超过请求档位（未指定时 API 默认 2K）
+    const capTier = requestedTier || '2K';
+    if (actualTier) {
+      const normalizedActual = actualTier === '0.5K' ? '1K' : actualTier;
+      return IMAGE_RES_TIER_RANK[normalizedActual] <= IMAGE_RES_TIER_RANK[capTier]
+        ? normalizedActual
+        : capTier;
+    }
+    return capTier;
+  }
+  return requestedTier || actualTier || '1K';
 }
 
 function resolveImageGenOutputTokens(modelId, resTier) {
@@ -992,20 +1058,26 @@ function resolveImageGenOutputTokens(modelId, resTier) {
   if (/2[._-]5[-_]flash[-_]image/.test(m)) {
     return 1290;
   }
-  if (/nano[-_]banana[-_]2[._-]1/.test(m)) {
+  if (/nano[-_]banana[-_]3(?:$|[-_.])/.test(m)) {
     if (resTier === '2K') return 1680;
     if (resTier === '4K') return 3780;
+    if (resTier === '8K') return 11340;
+    return 1120;
+  }
+  if (/nano[-_]banana[-_]2[._-]1/.test(m)) {
+    if (resTier === '2K') return 1680;
+    if (resTier === '4K' || resTier === '8K') return 3780;
     return 1120;
   }
   if (/3[._-]1[-_]flash[-_]lite[-_]image/.test(m)) {
     return 1120;
   }
   if (/3(?:[._-]\d+)?[-_]pro[-_]image/.test(m)) {
-    return resTier === '4K' ? 2000 : 1120;
+    return resTier === '4K' || resTier === '8K' ? 2000 : 1120;
   }
   if (resTier === '0.5K') return 747;
   if (resTier === '2K') return 1680;
-  if (resTier === '4K') return 2520;
+  if (resTier === '4K' || resTier === '8K') return 2520;
   return 1120;
 }
 
@@ -1034,15 +1106,33 @@ export function estimateImageGenStepUsage(step, hasGeneratedResult = true) {
     String(gi.modelName || gi.model || args?.Model || args?.model || '').trim() ||
     'gemini-3.1-flash-image';
   const prompt = String(gi.prompt || args?.Prompt || args?.prompt || '').trim();
-  const refImages = Array.isArray(args?.ImagePaths)
-    ? args.ImagePaths.length
-    : Array.isArray(args?.imagePaths)
-      ? args.imagePaths.length
+  const countNonEmptyArray = (arr) => (Array.isArray(arr) ? arr.length : 0);
+  const countTypedImages = (arr) =>
+    Array.isArray(arr)
+      ? arr.filter(
+          (item) =>
+            item && typeof item === 'object' && String(item.type || '').trim().toLowerCase() === 'image'
+        ).length
       : 0;
-  const inputTokens = estimatePromptTextTokens(prompt) + refImages * IMAGE_REF_INPUT_TOKENS;
-  const resolutionTier = resolveImageGenResolutionTier(gi, args);
+  const refImages =
+    countNonEmptyArray(args?.ImagePaths) ||
+    countNonEmptyArray(args?.imagePaths) ||
+    countNonEmptyArray(args?.inputImages) ||
+    countNonEmptyArray(gi?.ImagePaths) ||
+    countNonEmptyArray(gi?.imagePaths) ||
+    countNonEmptyArray(gi?.inputImages) ||
+    countTypedImages(args?.input) ||
+    countTypedImages(gi?.input) ||
+    0;
+  const isDirectUpsample = isDirectUpsampleImageTask(gi, args);
+  const upsampleInputCount = isDirectUpsample ? (refImages > 0 ? refImages : 1) : 0;
+  const inputTokens = isDirectUpsample
+    ? estimatePromptTextTokens(prompt) + upsampleInputCount * IMAGE_UPSAMPLE_INPUT_TOKENS
+    : estimatePromptTextTokens(prompt) + refImages * IMAGE_REF_INPUT_TOKENS;
+  const resolutionTier = resolveImageGenResolutionTier(gi, args, isDirectUpsample);
   const outputTokens = hasGeneratedResult
-    ? resolveImageGenOutputTokens(modelName, resolutionTier)
+    ? resolveImageGenOutputTokens(modelName, resolutionTier) *
+      (isDirectUpsample ? upsampleInputCount : 1)
     : 0;
   const aspectRatio = String(gi.aspectRatio || args?.AspectRatio || args?.aspectRatio || '').trim();
   const imageName = String(gi.imageName || args?.ImageName || args?.imageName || '').trim();
@@ -1595,17 +1685,49 @@ export function extractModelSteps(rawSteps = [], generatorMetadata = []) {
       !rawDisplayName ||
       isLeakedPlannerOrchDisplay ||
       /^gemini\s+(?:flash|pro)(?:\s+worker)?$/i.test(rawDisplayName);
-    const isHydrogenWorkerStep =
-      resolvedModelKey === 'MODEL_PLACEHOLDER_M669' ||
-      /^gemini-flash-worker-agy$/i.test(rawResponseModel || '');
-    const isNeonWorkerStep = /^gemini-(?:4-)?neon-worker-agy$/i.test(rawResponseModel || '');
+    const EXPLICIT_WORKER_RESP_RE =
+      /^(?:orchestrator-worker-[a-z0-9.-]+|[a-z0-9][a-z0-9.-]*-worker-agy)$/i;
+    const hasExplicitWorkerResponse = Boolean(
+      rawResponseModel && EXPLICIT_WORKER_RESP_RE.test(rawResponseModel)
+    );
+    const hasConcreteNonWorkerResponse = Boolean(
+      rawResponseModel &&
+        !hasExplicitWorkerResponse &&
+        !/^(?:unknown|MODEL_)/i.test(rawResponseModel) &&
+        !/^gemini-pro-orchestrator$/i.test(rawResponseModel) &&
+        /^[a-z0-9][a-z0-9._-]*$/i.test(rawResponseModel)
+    );
+    const isHeliumWorkerStep = hasExplicitWorkerResponse
+      ? /^(?:gemini-(?:4-)?helium-worker-agy|orchestrator-worker-helium)$/i.test(rawResponseModel)
+      : !hasConcreteNonWorkerResponse &&
+        /^(?:gemini-(?:4-)?helium-worker-agy|orchestrator-worker-helium)$/i.test(resolvedModelKey);
+    const isNeonWorkerStep = hasExplicitWorkerResponse
+      ? /^(?:gemini-(?:4-)?neon-worker-agy|orchestrator-worker-neon)$/i.test(rawResponseModel)
+      : !hasConcreteNonWorkerResponse &&
+        /^(?:gemini-(?:4-)?neon-worker-agy|orchestrator-worker-neon)$/i.test(resolvedModelKey);
+    const isExplicitHydrogenWorkerSlug = hasExplicitWorkerResponse
+      ? /^(?:gemini-(?:flash|(?:4-)?hydrogen)-worker-agy|orchestrator-worker-hydrogen)$/i.test(
+          rawResponseModel
+        )
+      : !hasConcreteNonWorkerResponse &&
+        /^(?:gemini-(?:flash|(?:4-)?hydrogen)-worker-agy|orchestrator-worker-hydrogen)$/i.test(
+          resolvedModelKey
+        );
+    const isM669PlaceholderWorker =
+      !hasExplicitWorkerResponse &&
+      !hasConcreteNonWorkerResponse &&
+      resolvedModelKey === 'MODEL_PLACEHOLDER_M669';
     const isExecWorkerStep = orchestratorExecModels.has(resolvedModelKey);
 
     let resolvedDisplayName = rawDisplayName;
-    if (isHydrogenWorkerStep && isGenericWorkerDisplay) {
-      resolvedDisplayName = 'Orchestrator Worker (Hydrogen)';
+    if (isHeliumWorkerStep && isGenericWorkerDisplay) {
+      resolvedDisplayName = 'Orchestrator Worker (Helium)';
     } else if (isNeonWorkerStep && isGenericWorkerDisplay) {
       resolvedDisplayName = 'Orchestrator Worker (Neon)';
+    } else if (isExplicitHydrogenWorkerSlug && isGenericWorkerDisplay) {
+      resolvedDisplayName = 'Orchestrator Worker (Hydrogen)';
+    } else if ((hasExplicitWorkerResponse || isM669PlaceholderWorker) && isGenericWorkerDisplay) {
+      resolvedDisplayName = '';
     } else if (isExecWorkerStep && isLeakedPlannerOrchDisplay) {
       // 非 Hydrogen 执行模型（如 Neon / Claude Worker）若继承了主编排器展示名，清空以交由自身模型身份解析
       resolvedDisplayName = '';

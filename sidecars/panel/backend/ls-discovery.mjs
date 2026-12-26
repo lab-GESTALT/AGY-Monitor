@@ -130,11 +130,26 @@ export function parseSsListeningPorts(ssOutput, pid) {
 async function readLinuxProcListeningPorts(pid, customProcFs = null) {
   try {
     const fsMod = customProcFs || (await import('node:fs'));
-    const readlinkFn = fsMod.readlinkSync || fsMod.default?.readlinkSync;
-    const readdirFn = fsMod.readdirSync || fsMod.default?.readdirSync || readdirSync;
-    const readFileFn = fsMod.readFileSync || fsMod.default?.readFileSync || readFileSync;
-    const existsFn = fsMod.existsSync || fsMod.default?.existsSync || existsSync;
-    if (typeof readlinkFn !== 'function') return [];
+    const readlinkFn = customProcFs
+      ? customProcFs.readlinkSync
+      : fsMod.readlinkSync || fsMod.default?.readlinkSync;
+    const readdirFn = customProcFs
+      ? customProcFs.readdirSync
+      : fsMod.readdirSync || fsMod.default?.readdirSync || readdirSync;
+    const readFileFn = customProcFs
+      ? customProcFs.readFileSync
+      : fsMod.readFileSync || fsMod.default?.readFileSync || readFileSync;
+    const existsFn = customProcFs
+      ? customProcFs.existsSync
+      : fsMod.existsSync || fsMod.default?.existsSync || existsSync;
+    if (
+      typeof readlinkFn !== 'function' ||
+      typeof readdirFn !== 'function' ||
+      typeof readFileFn !== 'function' ||
+      typeof existsFn !== 'function'
+    ) {
+      return [];
+    }
 
     const fdDir = `/proc/${pid}/fd`;
     if (!existsFn(fdDir)) return [];
@@ -246,21 +261,31 @@ async function execLsDiscoveryCmd(file, args, timeoutMs = 5000) {
   });
 }
 
-function readLinuxProcCandidates() {
-  if (!existsSync('/proc')) return [];
+function readLinuxProcCandidates(procFs = null) {
+  const existsFn = procFs ? procFs.existsSync : existsSync;
+  const readdirFn = procFs ? procFs.readdirSync : readdirSync;
+  const readFileFn = procFs ? procFs.readFileSync : readFileSync;
+  if (
+    typeof existsFn !== 'function' ||
+    typeof readdirFn !== 'function' ||
+    typeof readFileFn !== 'function' ||
+    !existsFn('/proc')
+  ) {
+    return [];
+  }
   const results = [];
   try {
-    for (const entry of readdirSync('/proc')) {
+    for (const entry of readdirFn('/proc')) {
       if (!/^\d+$/.test(entry)) continue;
       const pid = Number(entry);
       try {
-        const rawCmd = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+        const rawCmd = readFileFn(`/proc/${pid}/cmdline`, 'utf8');
         if (!rawCmd) continue;
-        const commandLine = rawCmd.replace(/\0+/g, ' ').trim();
+        const commandLine = String(rawCmd).replace(/\0+/g, ' ').trim();
         if (!/agy|antigravity-cli|language_server/i.test(commandLine)) continue;
         let ppid = 0;
         try {
-          const statRaw = readFileSync(`/proc/${pid}/stat`, 'utf8');
+          const statRaw = String(readFileFn(`/proc/${pid}/stat`, 'utf8') || '');
           const afterComm = statRaw.slice(statRaw.lastIndexOf(')') + 1).trim();
           const parts = afterComm.split(/\s+/);
           ppid = Number(parts[1]) || 0;
@@ -278,7 +303,7 @@ function readLinuxProcCandidates() {
   return results;
 }
 
-async function listCandidateOsProcesses(platform, execCmdFn) {
+async function listCandidateOsProcesses(platform, execCmdFn, procFs = null) {
   if (platform === 'win32') {
     const psScript =
       "Get-CimInstance Win32_Process -Filter \"Name LIKE 'agy%' OR Name LIKE 'antigravity-cli%' OR Name LIKE 'language_server%'\" | Select-Object ProcessId,ParentProcessId,CommandLine | ConvertTo-Json -Compress";
@@ -301,8 +326,8 @@ async function listCandidateOsProcesses(platform, execCmdFn) {
       }));
   }
 
-  if (platform === 'linux') {
-    const procList = readLinuxProcCandidates();
+  if (platform === 'linux' && (procFs || execCmdFn === execLsDiscoveryCmd)) {
+    const procList = readLinuxProcCandidates(procFs);
     if (procList.length > 0) return procList;
   }
 
@@ -351,8 +376,10 @@ async function findListeningPortsForPid(pid, platform, execCmdFn, procFs = null)
   }
 
   if (platform === 'linux') {
-    const procPorts = await readLinuxProcListeningPorts(pid, procFs);
-    if (procPorts.length > 0) return procPorts;
+    if (procFs || execCmdFn === execLsDiscoveryCmd) {
+      const procPorts = await readLinuxProcListeningPorts(pid, procFs);
+      if (procPorts.length > 0) return procPorts;
+    }
     try {
       const ssOut = await execCmdFn('ss', ['-H', '-lntp']);
       const ssPorts = parseSsListeningPorts(ssOut, pid);
@@ -459,7 +486,7 @@ export async function discoverAntigravityLsEndpoint(options = {}) {
   // 2. 回退枚举操作系统进程并解析监听端口
   let rawProcs = [];
   try {
-    rawProcs = await listCandidateOsProcesses(platform, execCmdFn);
+    rawProcs = await listCandidateOsProcesses(platform, execCmdFn, procFs);
   } catch {
     return null;
   }

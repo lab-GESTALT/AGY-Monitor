@@ -9,7 +9,7 @@
  * 5. 调用 `aggregateMultiWindowUsage` 完成全量多窗口聚合，并组装精简的前端遥测 JSON。
  */
 
-import { existsSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { LOCAL_ENDPOINT_ID } from '../shared/window-bridge-protocol.mjs';
 import {
@@ -37,14 +37,21 @@ import { getCliStatusLineRuntimeStatus } from './cli-statusline-config.mjs';
 import { readLocalSummarySnapshot } from './cli-sqlite-reader.mjs';
 import { enumerateAndSyncConversations } from './local-scanner.mjs';
 import { ensureLsEndpointDiscovered } from './ls-discovery.mjs';
-import { callLsRpc } from './ls-rpc.mjs';
+import { callLsRpc, canRemoteEndpointTryTier1 } from './ls-rpc.mjs';
 import {
   buildDynamicModelMap,
   computeStepCost,
   createStepModelResolver,
   formatUpstreamModelId,
+  resolveEffectiveOutputRate,
+  resolveStepPricing,
 } from './model-pricing.mjs';
-import { getCloudStatus, getPricingPhaseEpoch, pricingCatalogRevision } from './pricing-catalog.mjs';
+import {
+  PLACEHOLDER_MAP,
+  getCloudStatus,
+  getPricingPhaseEpoch,
+  pricingCatalogRevision,
+} from './pricing-catalog.mjs';
 import { getDefaultWindowBridgeStatus } from './window-bridge.mjs';
 import {
   aggregateConsumptionPresetBundle,
@@ -60,45 +67,18 @@ const MAX_RECENT_QUICK_STATS = 30;
 const MAX_CONVERSATION_ASSEMBLY_CACHE = 8;
 const MAX_TELEMETRY_SNAPSHOT_ENDPOINTS = 8;
 const MAX_QUICK_STATS_CACHE = 128;
-const MAX_DYNAMIC_MODEL_MAP_CACHE = 4;
-const CLI_STATUS_SNAPSHOT_RUNNING_HEARTBEAT_MS = 12_000;
-const CLI_STATUS_SNAPSHOT_IDLE_HEARTBEAT_MS = 60_000;
 const inFlightTelemetrySources = new Map();
 const trajectoryModelFacts = new WeakMap();
 let agentStepPrepCache = new WeakMap();
 const conversationAssemblyCache = new Map();
 const lastCompletedTelemetrySnapshotsByEndpoint = new Map();
+const modelMaps = new Map();
+const MODEL_MAP_TTL_MS = 10_000;
+let lastCliWrite = null;
+const anomalyTotalsBySteps = new WeakMap();
+let rootQuickStats = new WeakMap();
 let tbFormattedUpstreamMemo = new WeakMap();
 const tbQuickStatsCache = new Map();
-const tbDynamicModelMapCache = [];
-let lastCliStatusSnapshotSig = '';
-let lastCliStatusSnapshotWrittenAtMs = 0;
-
-function tbSafeTokenCount(val) {
-  if (typeof val === 'number') {
-    return val > 0 && Number.isFinite(val) ? val : 0;
-  }
-  const n = Number(val);
-  return Number.isFinite(n) && n > 0 ? n : 0;
-}
-
-function tbComputeStepCostFast(step, pricing) {
-  if (!pricing) return null;
-  if (Array.isArray(pricing.phases) && pricing.phases.length > 0) {
-    return computeStepCost(step, pricing);
-  }
-  const outRate =
-    step?.isImageGenStep &&
-    typeof pricing.imageOutput === 'number' &&
-    Number.isFinite(pricing.imageOutput) &&
-    pricing.imageOutput > 0
-      ? pricing.imageOutput
-      : pricing.output;
-  const inCost = (tbSafeTokenCount(step?.inputTokens) / 1_000_000) * pricing.input;
-  const cacheCost = (tbSafeTokenCount(step?.cacheReadTokens) / 1_000_000) * pricing.cache;
-  const outCost = (tbSafeTokenCount(step?.outputTokens) / 1_000_000) * outRate;
-  return inCost + cacheCost + outCost;
-}
 
 function tbFormatUpstreamCached(rawUpstream, mInfo) {
   const key = rawUpstream ? String(rawUpstream) : '';
@@ -120,24 +100,11 @@ function tbFormatUpstreamCached(rawUpstream, mInfo) {
   return formatted;
 }
 
-function tbCanonicalizeDynamicModelMap(clientConfigs) {
-  const nextMap = buildDynamicModelMap(clientConfigs);
-  for (let i = 0; i < tbDynamicModelMapCache.length; i++) {
-    const candidate = tbDynamicModelMapCache[i];
-    if (candidate === nextMap || isDeepStrictEqual(candidate, nextMap)) {
-      return candidate;
-    }
-  }
-  if (tbDynamicModelMapCache.length >= MAX_DYNAMIC_MODEL_MAP_CACHE) {
-    tbDynamicModelMapCache.shift();
-  }
-  tbDynamicModelMapCache.push(nextMap);
-  return nextMap;
-}
-
 export function clearTelemetryBuilderMemo(endpointId = null) {
+  rootQuickStats = new WeakMap();
   if (endpointId) {
     const epKey = String(endpointId);
+    modelMaps.delete(epKey);
     lastCompletedTelemetrySnapshotsByEndpoint.delete(epKey);
     const prefix = `${epKey}::`;
     for (const key of Array.from(conversationAssemblyCache.keys())) {
@@ -156,9 +123,10 @@ export function clearTelemetryBuilderMemo(endpointId = null) {
   agentStepPrepCache = new WeakMap();
   tbFormattedUpstreamMemo = new WeakMap();
   conversationAssemblyCache.clear();
+  modelMaps.clear();
+  lastCliWrite = null;
   lastCompletedTelemetrySnapshotsByEndpoint.clear();
   tbQuickStatsCache.clear();
-  tbDynamicModelMapCache.length = 0;
   clearUsageAggregatorMemo();
 }
 
@@ -189,6 +157,80 @@ function findTrajectoryCacheEntry(cascadeId, cacheStore = null, { hydrate = fals
   return null;
 }
 
+const EXPLICIT_WORKER_RESPONSE_RE =
+  /^(?:orchestrator-worker-[a-z0-9.-]+|[a-z0-9][a-z0-9.-]*-worker-agy)$/i;
+
+function canRegisterUpstreamFallback(modelKey, responseModel) {
+  const key = String(modelKey || '').trim();
+  const resp = String(responseModel || '').trim();
+  if (!key || key === 'unknown' || !resp || resp === 'unknown') return false;
+  if (!EXPLICIT_WORKER_RESPONSE_RE.test(resp)) return true;
+  if (key.toLowerCase() === resp.toLowerCase()) return true;
+  if (!/^MODEL_PLACEHOLDER_/i.test(key)) return false;
+  const staticPh = PLACEHOLDER_MAP[key];
+  if (staticPh?.modelId && staticPh.modelId.toLowerCase() !== resp.toLowerCase()) {
+    return false;
+  }
+  return true;
+}
+
+function extractWorkerVariantKey(text = '') {
+  const s = String(text || '').trim();
+  if (!s) return '';
+  const paren = s.match(/\bOrchestrator\s+Worker\s*\(\s*([^)]+?)\s*\)/i);
+  if (paren) {
+    return paren[1]
+      .trim()
+      .toLowerCase()
+      .replace(/^gemini\s+(?:4\s+)?/i, '')
+      .replace(/\s+/g, '-');
+  }
+  const orchW = s.match(/\borchestrator-worker-([a-z0-9][a-z0-9.-]*)/i);
+  if (orchW) return orchW[1].toLowerCase();
+  const agyW = s.match(/\b([a-z0-9][a-z0-9.-]*?)-worker-agy\b/i);
+  if (agyW) {
+    const prefix = agyW[1].toLowerCase();
+    if (prefix === 'gemini-flash' || /^gemini-(?:4-)?hydrogen$/.test(prefix)) return 'hydrogen';
+    if (/^gemini-(?:4-)?helium$/.test(prefix)) return 'helium';
+    if (/^gemini-(?:4-)?neon$/.test(prefix)) return 'neon';
+    return prefix;
+  }
+  return '';
+}
+
+function resolveStepFallbackResponseModel(step, mInfo, knownUpstreamByModelKey) {
+  if (step?.responseModel) return step.responseModel;
+  if (!step?.modelKey || step.modelKey === 'unknown') return '';
+  const fallback = knownUpstreamByModelKey?.get(step.modelKey) || '';
+  if (!fallback) return '';
+  if (EXPLICIT_WORKER_RESPONSE_RE.test(fallback)) {
+    const modelId = String(mInfo?.modelId || '').trim();
+    const label = String(mInfo?.label || '').trim();
+    const key = String(step.modelKey || '').trim();
+    const stepHasWorkerIdentity =
+      EXPLICIT_WORKER_RESPONSE_RE.test(modelId) ||
+      /\bOrchestrator\s+Worker\b|\bworker-agy\b/i.test(label) ||
+      (/^MODEL_PLACEHOLDER_/i.test(key) &&
+        !PLACEHOLDER_MAP[key] &&
+        (!label || label === key || /\bworker\b/i.test(label)));
+    if (!stepHasWorkerIdentity) {
+      return '';
+    }
+    if (
+      EXPLICIT_WORKER_RESPONSE_RE.test(modelId) &&
+      modelId.toLowerCase() !== fallback.toLowerCase()
+    ) {
+      return '';
+    }
+    const fallbackVariant = extractWorkerVariantKey(fallback);
+    const stepVariant = extractWorkerVariantKey(modelId) || extractWorkerVariantKey(label);
+    if (fallbackVariant && stepVariant && fallbackVariant !== stepVariant) {
+      return '';
+    }
+  }
+  return fallback;
+}
+
 function readTrajectoryModelFacts(steps) {
   const cached = trajectoryModelFacts.get(steps);
   if (cached) return cached;
@@ -197,7 +239,9 @@ function readTrajectoryModelFacts(steps) {
   for (const step of steps) {
     if (step?.modelKey && step.modelKey !== 'unknown') {
       if (step.responseModel) {
-        upstream.set(step.modelKey, step.responseModel);
+        if (canRegisterUpstreamFallback(step.modelKey, step.responseModel)) {
+          upstream.set(step.modelKey, step.responseModel);
+        }
       } else {
         fallbackModelKeys.add(step.modelKey);
       }
@@ -245,7 +289,8 @@ function enrichActiveConversationSteps(
   const knownUpstreamByModelKey = sharedUpstreamMap;
   const enrichedActiveSteps = activeSteps.map((st) => {
     const mInfo = resolveStepModel(st);
-    const costUsd = tbComputeStepCostFast(st, mInfo.pricing);
+    const effectivePricing = resolveStepPricing(st, mInfo.pricing);
+    const costUsd = computeStepCost(st, effectivePricing);
     const metric = speedMetric(st);
 
     sessionCostUsd += costUsd ?? 0;
@@ -259,24 +304,20 @@ function enrichActiveConversationSteps(
     const totalPrompt = st.inputTokens + st.cacheReadTokens;
     const cacheHitPct = totalPrompt > 0 ? (st.cacheReadTokens / totalPrompt) * 100 : 0;
 
-    const inCostUsd = mInfo.pricing ? (st.inputTokens / 1_000_000) * mInfo.pricing.input : null;
-    const cacheCostUsd = mInfo.pricing
-      ? (st.cacheReadTokens / 1_000_000) * mInfo.pricing.cache
+    const inCostUsd = effectivePricing
+      ? (st.inputTokens / 1_000_000) * effectivePricing.input
       : null;
-    const effectiveOutRate = mInfo.pricing
-      ? st.isImageGenStep &&
-        typeof mInfo.pricing.imageOutput === 'number' &&
-        mInfo.pricing.imageOutput > 0
-        ? mInfo.pricing.imageOutput
-        : mInfo.pricing.output
+    const cacheCostUsd = effectivePricing
+      ? (st.cacheReadTokens / 1_000_000) * effectivePricing.cache
       : null;
+    const effectiveOutRate = resolveEffectiveOutputRate(effectivePricing, st);
     const outCostUsd =
       effectiveOutRate !== null ? (st.outputTokens / 1_000_000) * effectiveOutRate : null;
-    const resolvedResponseModel =
-      st.responseModel ||
-      (st.modelKey && st.modelKey !== 'unknown'
-        ? knownUpstreamByModelKey.get(st.modelKey) || ''
-        : '');
+    const resolvedResponseModel = resolveStepFallbackResponseModel(
+      st,
+      mInfo,
+      knownUpstreamByModelKey
+    );
     const rawUpstreamModel =
       resolvedResponseModel ||
       (mInfo.modelId && mInfo.modelId !== 'unknown' ? mInfo.modelId : mInfo.shortName);
@@ -964,18 +1005,49 @@ export function buildAgentUnitTelemetry({
   };
 }
 
+const REMOTE_TELEMETRY_TOTAL_BUDGET_MS = 22_000;
+
 async function readTelemetrySources(
   requestedConvId,
   forceRefresh,
-  endpoint = null
+  endpoint = null,
+  remoteDeadlineMs = 0,
+  remoteConnGen = 0
 ) {
   const isRemote = Boolean(endpoint && endpoint.isRemote);
+  const frozenRemoteConnGen = isRemote
+    ? Number(remoteConnGen > 0 ? remoteConnGen : endpoint.connectionGen || 0)
+    : 0;
+  if (
+    isRemote &&
+    frozenRemoteConnGen > 0 &&
+    Number(endpoint.connectionGen || 0) !== frozenRemoteConnGen
+  ) {
+    return {
+      conversations: [],
+      activeConvSummary: null,
+      activeCascadeId: '',
+      requestOnlyConversationId: '',
+    };
+  }
   const localSummaries = isRemote
     ? { available: false, summariesObj: {}, sideQuestionParents: {} }
     : readLocalSummarySnapshot(undefined, { forceRefresh });
-  const allTrajRes = localSummaries.available
-    ? null
-    : await callLsRpc('GetAllCascadeTrajectories', {}, 5000, endpoint).catch(() => ({}));
+  let allTrajRes = null;
+  if (!localSummaries.available) {
+    const remainingBudgetMs =
+      isRemote && remoteDeadlineMs > 0 ? remoteDeadlineMs - Date.now() : 12000;
+    if (isRemote && remoteDeadlineMs > 0 && remainingBudgetMs < 1000) {
+      allTrajRes = {};
+    } else {
+      const rpcTimeoutMs = isRemote
+        ? Math.max(1000, Math.min(12000, remainingBudgetMs))
+        : 5000;
+      allTrajRes = await callLsRpc('GetAllCascadeTrajectories', {}, rpcTimeoutMs, endpoint).catch(
+        () => ({})
+      );
+    }
+  }
 
   return enumerateAndSyncConversations({
     summariesObj: localSummaries.available
@@ -986,16 +1058,24 @@ async function readTelemetrySources(
     requestedConvId,
     forceRefresh,
     endpoint,
+    remoteDeadlineMs: isRemote ? remoteDeadlineMs : 0,
+    remoteConnGen: frozenRemoteConnGen,
   });
 }
 
 function getTelemetrySources(
   requestedConvId,
   forceRefresh,
-  endpoint = null
+  endpoint = null,
+  remoteDeadlineMs = 0,
+  remoteConnGen = 0,
+  frozenEndpointSig = ''
 ) {
-  const endpointKey = endpoint?.isRemote ? String(endpoint.id || 'remote') : LOCAL_ENDPOINT_ID;
-  const read = () => readTelemetrySources(requestedConvId, forceRefresh, endpoint);
+  const endpointKey = endpoint?.isRemote
+    ? `${endpoint.id || 'remote'}#${frozenEndpointSig || computeTelemetryEndpointConnectionSig(endpoint)}`
+    : LOCAL_ENDPOINT_ID;
+  const read = () =>
+    readTelemetrySources(requestedConvId, forceRefresh, endpoint, remoteDeadlineMs, remoteConnGen);
   if (forceRefresh) return read();
   const key = JSON.stringify([endpointKey, requestedConvId || '']);
   const existing = inFlightTelemetrySources.get(key);
@@ -1604,29 +1684,20 @@ function buildActiveConversationAssembly({
   return result;
 }
 
-/**
- * 构建完整的前端遥测载荷（核心内部实现，直接供单元测试沙箱调用）。
- *
- * @param {string} requestedConvId 请求指定的会话 ID（为空时自动选定最近活跃会话）
- * @param {boolean} [forceRefresh=false] 是否强制穿透本地轨迹缓存
- * @param {{ range?: string, startMs?: number, endMs?: number, endpoint?: object|null }} [filterOpts={}] 时间范围筛选选项与可选远端端点
- * @returns {Promise<object>}
- */
-export async function buildTelemetryPayloadInternal(
-  requestedConvId,
-  forceRefresh = false,
-  filterOpts = {}
-) {
-  const endpoint = filterOpts?.endpoint && filterOpts.endpoint.isRemote ? filterOpts.endpoint : null;
+async function queryTelemetryModels(endpoint, forceRefresh, remoteDeadlineMs = 0) {
   const isRemote = Boolean(endpoint);
-  const endpointId = isRemote ? String(endpoint.id || 'remote') : LOCAL_ENDPOINT_ID;
-  const endpointLabel = isRemote ? String(endpoint.label || 'SSH') : '';
-  const cacheStore = getEndpointCacheStore(endpoint);
-
-  const settings = loadSettings();
-  let userStatus = await callLsRpc('GetUserStatus', {}, 5000, endpoint)
-    .then((data) => data?.userStatus)
-    .catch(() => null);
+  const remainingBudgetMs = isRemote && remoteDeadlineMs > 0 ? remoteDeadlineMs - Date.now() : 8000;
+  let userStatus =
+    isRemote && remoteDeadlineMs > 0 && remainingBudgetMs < 1000
+      ? null
+      : await callLsRpc(
+          'GetUserStatus',
+          {},
+          isRemote ? Math.max(1000, Math.min(8000, remainingBudgetMs)) : 5000,
+          endpoint
+        )
+          .then((data) => data?.userStatus)
+          .catch(() => null);
   if (
     !isRemote &&
     !userStatus &&
@@ -1650,9 +1721,128 @@ export async function buildTelemetryPayloadInternal(
   }
   // 仅读取静态模型配置列表用于占位符名称映射（绝不提取用户身份或订阅配额信息）
   const clientConfigs = userStatus?.cascadeModelConfigData?.clientModelConfigs || [];
-  const sessions = await getTelemetrySources(requestedConvId, forceRefresh, endpoint);
+  return userStatus ? buildDynamicModelMap(clientConfigs) : null;
+}
+
+// Retain only model aliases, never the user status response. A replacement connection
+// (including a reused remote ID) must not inherit an earlier request or its result.
+function getTelemetryModels(endpoint, forceRefresh, remoteDeadlineMs = 0) {
+  const key = endpoint?.id || LOCAL_ENDPOINT_ID;
+  const connection = endpoint || lsRuntimeEndpoint;
+  const now = Date.now();
+  const old = modelMaps.get(key);
+  const connGen = Number(connection.connectionGen || 0);
+  const useMultiTargetGenOnly = Boolean(
+    endpoint?.isRemote && connGen > 0 && endpoint.targets instanceof Map && endpoint.targets.size > 1
+  );
+  const matches =
+    old &&
+    old.instance === connection.instanceId &&
+    old.connGen === connGen &&
+    (useMultiTargetGenOnly ||
+      (old.url === connection.baseUrl && old.token === connection.csrfToken)) &&
+    old.revision === pricingCatalogRevision;
+  if (!forceRefresh && matches) {
+    if (old.pending) return old.pending;
+    if (old.map && now >= old.at && now - old.at < MODEL_MAP_TTL_MS) return old.map;
+  }
+  if (!old && modelMaps.size >= MAX_TELEMETRY_SNAPSHOT_ENDPOINTS) {
+    modelMaps.delete(modelMaps.keys().next().value);
+  }
+  const entry = { url: connection.baseUrl, token: connection.csrfToken,
+    instance: connection.instanceId, connGen, revision: pricingCatalogRevision };
+  modelMaps.set(key, entry);
+  entry.pending = queryTelemetryModels(endpoint, forceRefresh, remoteDeadlineMs).then((map) => {
+    entry.at = Date.now();
+    entry.map = map;
+    return map || new Map();
+  }).finally(() => { entry.pending = null; });
+  return entry.pending;
+}
+
+function cliSnapshotStamp() {
+  const st = statSync(CLI_STATUS_SNAPSHOT_FILE, { throwIfNoEntry: false });
+  return st && [st.ino, st.size, st.mtimeMs, st.ctimeMs].join(':');
+}
+
+function persistCliSnapshot(payload, force) {
+  const now = Date.now();
+  const snapshot = buildCliStatusSnapshot(payload, now);
+  const signature = JSON.stringify({ ...snapshot, updatedAtMs: undefined });
+  // Keep the CLI's 20s freshness window, and notice other processes replacing the file.
+  if (!force && lastCliWrite?.stamp && lastCliWrite.signature === signature &&
+      now >= lastCliWrite.at && now - lastCliWrite.at < 10_000 &&
+      lastCliWrite.stamp === cliSnapshotStamp()) return;
+  if (saveJson(CLI_STATUS_SNAPSHOT_FILE, snapshot)) {
+    lastCliWrite = { at: now, signature, stamp: cliSnapshotStamp() };
+  }
+}
+
+function capsuleConversation(active) {
+  const compact = ({ recentSteps, modelBreakdown, ...metrics }) => metrics;
+  return {
+    ...compact(active),
+    agents: active.agents.map(compact),
+    aggregated: active.aggregated ? compact(active.aggregated) : active.aggregated,
+  };
+}
+
+function computeTelemetryEndpointConnectionSig(endpoint = null) {
+  if (endpoint?.isRemote) {
+    const connGen = Number(endpoint.connectionGen || 0);
+    if (connGen > 0 && endpoint.targets instanceof Map && endpoint.targets.size > 1) {
+      return `${Number(endpoint.instanceId || 0)}:${connGen}`;
+    }
+    return `${Number(endpoint.instanceId || 0)}:${connGen}|${String(endpoint.baseUrl || '')}|${String(endpoint.csrfToken || '')}`;
+  }
+  return String(lsRuntimeEndpoint.addr || '');
+}
+
+export async function buildTelemetryPayloadInternal(
+  requestedConvId,
+  forceRefresh = false,
+  filterOpts = {}
+) {
+  const endpoint = filterOpts?.endpoint?.isRemote ? filterOpts.endpoint : null;
+  const isRemote = Boolean(endpoint);
+  const endpointId = isRemote ? String(endpoint.id || 'remote') : LOCAL_ENDPOINT_ID;
+  const endpointLabel = isRemote ? String(endpoint.label || 'SSH') : '';
+  const initialEndpointSig =
+    typeof filterOpts?.frozenEndpointSig === 'string'
+      ? filterOpts.frozenEndpointSig
+      : computeTelemetryEndpointConnectionSig(endpoint);
+  const initialRemoteConnGen = isRemote ? Number(endpoint.connectionGen || 0) : 0;
+  const cacheStore = getEndpointCacheStore(endpoint);
+  const settings = loadSettings();
+  const remoteDeadlineMs = isRemote ? Date.now() + REMOTE_TELEMETRY_TOTAL_BUDGET_MS : 0;
+  const mayProbeTier1 = canRemoteEndpointTryTier1(endpoint);
+  let dynamicModelMap;
+  let sessions;
+  if (mayProbeTier1) {
+    dynamicModelMap = await getTelemetryModels(endpoint, forceRefresh, remoteDeadlineMs);
+    sessions = await getTelemetrySources(
+      requestedConvId,
+      forceRefresh,
+      endpoint,
+      remoteDeadlineMs,
+      initialRemoteConnGen,
+      initialEndpointSig
+    );
+  } else {
+    [dynamicModelMap, sessions] = await Promise.all([
+      getTelemetryModels(endpoint, forceRefresh, remoteDeadlineMs),
+      getTelemetrySources(
+        requestedConvId,
+        forceRefresh,
+        endpoint,
+        remoteDeadlineMs,
+        initialRemoteConnGen,
+        initialEndpointSig
+      ),
+    ]);
+  }
   const { conversations, activeConvSummary, activeCascadeId } = sessions;
-  const dynamicModelMap = tbCanonicalizeDynamicModelMap(clientConfigs);
+  const capsule = filterOpts.scope === 'capsule';
 
   const resolveStepModel = createStepModelResolver(dynamicModelMap);
 
@@ -1692,7 +1882,7 @@ export async function buildTelemetryPayloadInternal(
     modelBreakdown,
     topConversations,
     topWorkspaces,
-  } = aggregateMultiWindowUsage({
+  } = capsule ? {} : aggregateMultiWindowUsage({
     filterOpts,
     activeCascadeId,
     activeFamilyCascadeIds,
@@ -1786,14 +1976,32 @@ export async function buildTelemetryPayloadInternal(
       for (let i = 0; i < steps.length; i++) {
         const st = steps[i];
         const mInfo = resolveStepModel(st);
-        const c = tbComputeStepCostFast(st, mInfo.pricing);
+        const effectivePricing = resolveStepPricing(st, mInfo.pricing);
+        const c = computeStepCost(st, effectivePricing);
         if (c === null) unpricedCalls += 1;
         else totalCost += c;
       }
     };
-    accumulateStepsCost(rootSteps);
-
+    // Root step arrays are replaced on refresh. Cache the unrounded subtotal
+    // so subagent costs still accumulate in precisely the original order.
     const lastRootStep = rootSteps.length > 0 ? rootSteps[rootSteps.length - 1] : null;
+    const staticContext = rootEntry?.lastKnownStaticContext || null;
+    const cachedRoot = !forceRefresh && rootQuickStats.get(rootSteps);
+    let contextUsedPct = null;
+    if (cachedRoot && cachedRoot.catalogRevision === modelInputs.catalogRevision &&
+        cachedRoot.phaseEpoch === modelInputs.phaseEpoch &&
+        cachedRoot.staticContext === staticContext &&
+        isDeepStrictEqual(cachedRoot.dynamicModelMap, dynamicModelMap)) {
+      ({ totalCost, unpricedCalls, contextUsedPct } = cachedRoot);
+    } else if (lastRootStep) {
+      accumulateStepsCost(rootSteps);
+      contextUsedPct = extractActiveContextTelemetry(
+        rootSteps, lastRootStep, 0, 0, staticContext
+      ).context.compactionUsedPct;
+      rootQuickStats.set(rootSteps, {
+        ...modelInputs, staticContext, totalCost, unpricedCalls, contextUsedPct,
+      });
+    }
     let bestMetricStep = lastRootStep;
     let bestMetricSteps = rootSteps;
     let bestMetricRunning = isMainRunning && Boolean(lastRootStep);
@@ -1819,17 +2027,6 @@ export async function buildTelemetryPayloadInternal(
       }
     }
 
-    let contextUsedPct = null;
-    if (lastRootStep) {
-      contextUsedPct = extractActiveContextTelemetry(
-        rootSteps,
-        lastRootStep,
-        0,
-        0,
-        rootEntry?.lastKnownStaticContext || null
-      ).context.compactionUsedPct;
-    }
-
     let modelShort = '';
     let modelUpstream = '';
     let latestTokPerSec = null;
@@ -1837,11 +2034,14 @@ export async function buildTelemetryPayloadInternal(
     let fallbackUpstreamVal = '';
     if (bestMetricStep) {
       const mInfo = resolveStepModel(bestMetricStep);
-      let resolvedResp = bestMetricStep.responseModel || '';
-      if (!resolvedResp && bestMetricStep.modelKey && bestMetricStep.modelKey !== 'unknown') {
+      const resolvedResp = resolveStepFallbackResponseModel(
+        bestMetricStep,
+        mInfo,
+        knownUpstreamByModelKey
+      );
+      if (!bestMetricStep.responseModel && bestMetricStep.modelKey && bestMetricStep.modelKey !== 'unknown') {
         fallbackModelKey = bestMetricStep.modelKey;
         fallbackUpstreamVal = knownUpstreamByModelKey.get(fallbackModelKey) || '';
-        resolvedResp = fallbackUpstreamVal;
       }
       modelShort = mInfo.shortName || '';
       const rawQuickUpstream =
@@ -2004,7 +2204,7 @@ export async function buildTelemetryPayloadInternal(
       const pendingIndex = subItems.length + 1;
       const pendingCustomRole = mainLiveAct.detail || '';
       if (isPendingSwarmSpawn) {
-        const pendingSwarmOrd = ++runSwarmIdx;
+        const pendingSwarmOrd = ++runCounters.swarm;
         const pendingRole = pendingCustomRole || `蜂群 #${pendingSwarmOrd}`;
         subItems.push({
           cascadeId: `${rootConv.cascadeId}:pending-swarm-${pendingIndex}`,
@@ -2034,7 +2234,7 @@ export async function buildTelemetryPayloadInternal(
           },
         });
       } else {
-        const pendingNormOrd = ++runNormalSubIdx;
+        const pendingNormOrd = ++runCounters.normal;
         const pendingRole = pendingCustomRole || '子代理';
         subItems.push({
           cascadeId: `${rootConv.cascadeId}:pending-sub-${pendingIndex}`,
@@ -2136,6 +2336,21 @@ export async function buildTelemetryPayloadInternal(
       : {}),
     totalConversations: conversations.length,
     runningConversations,
+    activeConversation: assembledActiveConversation,
+  };
+  if (!isRemote && lsRuntimeEndpoint.addr !== 'test.invalid') {
+    try {
+      persistCliSnapshot(finalPayload, forceRefresh);
+    } catch {
+      // Failures in the auxiliary CLI snapshot must not interrupt a poll.
+    }
+  }
+  if (capsule) {
+    return { ...finalPayload, scope: 'capsule',
+      activeConversation: capsuleConversation(assembledActiveConversation) };
+  }
+
+  Object.assign(finalPayload, {
     conversations: conversations.map((c, idx) => {
       const rawSubs = Array.isArray(c.subagents) ? c.subagents : [];
       let runningSubCount = 0;
@@ -2189,7 +2404,6 @@ export async function buildTelemetryPayloadInternal(
           : {}),
       };
     }),
-    activeConversation: assembledActiveConversation,
     consumption: {
       revision: usageRevision,
       selectedRange: {
@@ -2207,57 +2421,35 @@ export async function buildTelemetryPayloadInternal(
       topWorkspaces: enrichTopWorkspaces(topWorkspaces, conversations, summaryIndex),
     },
     modelBreakdown,
-  };
-
-  const endpointSig = isRemote
-    ? `${Number(endpoint?.instanceId || 0)}|${String(endpoint?.baseUrl || '')}|${String(endpoint?.csrfToken || '')}`
-    : String(lsRuntimeEndpoint.addr || '');
-  lastCompletedTelemetrySnapshotsByEndpoint.delete(endpointId);
-  if (lastCompletedTelemetrySnapshotsByEndpoint.size >= MAX_TELEMETRY_SNAPSHOT_ENDPOINTS) {
-    const oldestKey = lastCompletedTelemetrySnapshotsByEndpoint.keys().next().value;
-    if (oldestKey !== undefined) {
-      lastCompletedTelemetrySnapshotsByEndpoint.delete(oldestKey);
-    }
-  }
-  lastCompletedTelemetrySnapshotsByEndpoint.set(endpointId, {
-    endpointId,
-    isRemote,
-    endpointSig,
-    catalogRevision: modelInputs.catalogRevision,
-    phaseEpoch: modelInputs.phaseEpoch,
-    basePayload: finalPayload,
-    sessions,
-    summaryIndex,
-    knownUpstreamByModelKey,
-    aggContext: {
-      activeCascadeId,
-      activeFamilyCascadeIds,
-      resolveStepModel,
-      modelInputs,
-      endpoint,
-    },
   });
 
-  if (!isRemote && lsRuntimeEndpoint.addr !== 'test.invalid') {
-    try {
-      const snapNowMs = Date.now();
-      const cliSnap = buildCliStatusSnapshot(finalPayload, snapNowMs);
-      const semanticSig = JSON.stringify({ ...cliSnap, updatedAtMs: 0 });
-      const heartbeatMs =
-        Number(cliSnap?.runningCount || 0) > 0
-          ? CLI_STATUS_SNAPSHOT_RUNNING_HEARTBEAT_MS
-          : CLI_STATUS_SNAPSHOT_IDLE_HEARTBEAT_MS;
-      const shouldPersist =
-        semanticSig !== lastCliStatusSnapshotSig ||
-        snapNowMs - lastCliStatusSnapshotWrittenAtMs >= heartbeatMs ||
-        !existsSync(CLI_STATUS_SNAPSHOT_FILE);
-      if (shouldPersist && saveJson(CLI_STATUS_SNAPSHOT_FILE, cliSnap)) {
-        lastCliStatusSnapshotSig = semanticSig;
-        lastCliStatusSnapshotWrittenAtMs = snapNowMs;
+  const liveEndpointSig = computeTelemetryEndpointConnectionSig(endpoint);
+  if (liveEndpointSig === initialEndpointSig) {
+    lastCompletedTelemetrySnapshotsByEndpoint.delete(endpointId);
+    if (lastCompletedTelemetrySnapshotsByEndpoint.size >= MAX_TELEMETRY_SNAPSHOT_ENDPOINTS) {
+      const oldestKey = lastCompletedTelemetrySnapshotsByEndpoint.keys().next().value;
+      if (oldestKey !== undefined) {
+        lastCompletedTelemetrySnapshotsByEndpoint.delete(oldestKey);
       }
-    } catch {
-      // 快照落盘属于旁路辅助能力，任何异常绝不阻断主遥测响应
     }
+    lastCompletedTelemetrySnapshotsByEndpoint.set(endpointId, {
+      endpointId,
+      isRemote,
+      endpointSig: initialEndpointSig,
+      catalogRevision: modelInputs.catalogRevision,
+      phaseEpoch: modelInputs.phaseEpoch,
+      basePayload: finalPayload,
+      sessions,
+      summaryIndex,
+      knownUpstreamByModelKey,
+      aggContext: {
+        activeCascadeId,
+        activeFamilyCascadeIds,
+        resolveStepModel,
+        modelInputs,
+        endpoint,
+      },
+    });
   }
 
   return finalPayload;
@@ -2268,9 +2460,7 @@ function resolveValidFastSnapshot(endpoint = null) {
   const endpointId = isRemote ? String(endpoint.id || 'remote') : LOCAL_ENDPOINT_ID;
   const snap = lastCompletedTelemetrySnapshotsByEndpoint.get(endpointId);
   if (!snap || !snap.basePayload || !snap.aggContext) return null;
-  const expectedSig = isRemote
-    ? `${Number(endpoint?.instanceId || 0)}|${String(endpoint?.baseUrl || '')}|${String(endpoint?.csrfToken || '')}`
-    : String(lsRuntimeEndpoint.addr || '');
+  const expectedSig = computeTelemetryEndpointConnectionSig(endpoint);
   if (snap.endpointSig !== expectedSig) return null;
   if (
     snap.catalogRevision !== pricingCatalogRevision ||
@@ -2288,10 +2478,18 @@ function entryNeedsLazyTelemetryUpgrade(entry) {
   const grpVer = Number(entry.contextGroupsTelemetry || 0);
   const needsUndoCtxUpgrade =
     grpVer < 2 || (grpVer === 2 && !entry.steps.some((st) => Boolean(st?.contextBreakdown)));
+  const isImgGenEntry =
+    String(entry.subagentSpec?.typeName || entry.agentTypeName || '')
+      .trim()
+      .toLowerCase() === 'image-generator';
+  const needsImageGenUpgrade =
+    Number(entry.imageGenTelemetry || 0) < 2 &&
+    (isImgGenEntry || entry.steps.some((st) => Boolean(st?.isImageGenStep)));
   return (
     !entry.turnRailTelemetry ||
     !entry.anomalyTelemetry ||
-    needsUndoCtxUpgrade
+    needsUndoCtxUpgrade ||
+    needsImageGenUpgrade
   );
 }
 
@@ -2571,14 +2769,16 @@ export function buildCliStatusSnapshot(finalPayload, updatedAtMs = Date.now()) {
     ? finalPayload.runningConversations
     : [];
   const activeSteps = Array.isArray(ac.recentSteps) ? ac.recentSteps : [];
-  let sessionAnomalyCount = 0;
-  let latestAnomaly = null;
-  for (let i = 0; i < activeSteps.length; i += 1) {
-    const a = activeSteps[i]?.anomaly;
-    if (a && Number(a.count) > 0) {
-      sessionAnomalyCount += Number(a.count);
+  let sessionAnomalyCount = anomalyTotalsBySteps.get(activeSteps);
+  if (sessionAnomalyCount === undefined) {
+    sessionAnomalyCount = 0;
+    for (const step of activeSteps) {
+      const count = Number(step?.anomaly?.count || 0);
+      if (count > 0) sessionAnomalyCount += count;
     }
+    anomalyTotalsBySteps.set(activeSteps, sessionAnomalyCount);
   }
+  let latestAnomaly = null;
   const lastStepAnomaly = activeSteps.length > 0 ? activeSteps[activeSteps.length - 1]?.anomaly : null;
   if (lastStepAnomaly && Number(lastStepAnomaly.count) > 0) {
     latestAnomaly = {
@@ -2642,9 +2842,11 @@ export function buildTelemetryPayload(
   forceRefresh = false,
   filterOpts = {}
 ) {
-  const endpointKey = filterOpts?.endpoint?.isRemote
-    ? String(filterOpts.endpoint.id || 'remote')
-    : LOCAL_ENDPOINT_ID;
+  const endpoint = filterOpts?.endpoint?.isRemote ? filterOpts.endpoint : null;
+  const frozenEndpointSig = computeTelemetryEndpointConnectionSig(endpoint);
+  const endpointKey = endpoint
+    ? `${String(endpoint.id || 'remote')}#${frozenEndpointSig}`
+    : `${LOCAL_ENDPOINT_ID}#${frozenEndpointSig}`;
   if (!forceRefresh) {
     if (filterOpts?.scope === 'conversation') {
       const convPayload = tryBuildFastConversationPayload(requestedConvId, filterOpts);
@@ -2662,10 +2864,10 @@ export function buildTelemetryPayload(
         return inFlightRequests.get(key);
       }
       const coldFilterOpts = filterOpts?.endpoint
-        ? { range: 'today', endpoint: filterOpts.endpoint }
-        : { range: 'today' };
+        ? { range: 'today', endpoint: filterOpts.endpoint, frozenEndpointSig }
+        : { range: 'today', frozenEndpointSig };
       const p = buildTelemetryPayloadInternal(requestedConvId, false, coldFilterOpts)
-        .then(() => tryBuildConsumptionPresetsPayload(requestedConvId, filterOpts))
+        .then((payload) => tryBuildConsumptionPresetsPayload(requestedConvId, filterOpts) || payload)
         .finally(() => {
           inFlightRequests.delete(key);
         });
@@ -2679,12 +2881,13 @@ export function buildTelemetryPayload(
       }
     }
   }
-  const rangeSig = `${filterOpts.range || 'all'}:${filterOpts.startMs || 0}:${filterOpts.endMs || 0}`;
+  const rangeSig = filterOpts.scope === 'capsule' ? 'capsule' : `${filterOpts.range || 'all'}:${filterOpts.startMs || 0}:${filterOpts.endMs || 0}`;
   const key = `${endpointKey}::${requestedConvId || '__auto__'}::${forceRefresh ? 'force' : 'normal'}::${rangeSig}`;
   if (inFlightRequests.has(key)) {
     return inFlightRequests.get(key);
   }
-  const p = buildTelemetryPayloadInternal(requestedConvId, forceRefresh, filterOpts).finally(
+  const internalFilterOpts = { ...filterOpts, frozenEndpointSig };
+  const p = buildTelemetryPayloadInternal(requestedConvId, forceRefresh, internalFilterOpts).finally(
     () => {
       inFlightRequests.delete(key);
     }

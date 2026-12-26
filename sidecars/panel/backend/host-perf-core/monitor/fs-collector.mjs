@@ -53,7 +53,7 @@ function setBounded(map, key, value, maxEntries) {
 
 function statOrNull(targetPath) {
   try {
-    return fs.statSync(targetPath);
+    return fs.statSync(targetPath, { throwIfNoEntry: false }) || null;
   } catch {
     return null;
   }

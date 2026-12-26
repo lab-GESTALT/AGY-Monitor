@@ -9,6 +9,7 @@ import vm from 'node:vm';
 import { MockMutationObserver, createMockDom } from './mock-dom.mjs';
 import {
   associateIdeIframeRoutes,
+  buildWindowRemoteRpcExpression,
   compareBundleVersions,
   createWindowBridgeController,
   ensureIdeRemoteDebuggingArgv,
@@ -16,6 +17,8 @@ import {
   extractIdeExtensionCascadeId,
   isAllowedBridgeOrigin,
   isAntigravityMainPageTarget,
+  isConfirmedDesktopTarget,
+  isConfirmedIdeChatTarget,
   isIdeExtensionChatTarget,
   parseDevToolsPortFile,
   resolveDevToolsPortCandidates,
@@ -47,7 +50,7 @@ import {
 import { handleMcpJsonRpcMessage } from '../mcp-entry.mjs';
 import { computeCapsuleLayoutMode } from '../src/components/layout/WindowOverlayShell.js';
 import { callSidecarApi, deliverCdpBridgeResponses } from '../src/core/httpClient.js';
-import { isLocalHostRequest } from '../backend/http-helpers.mjs';
+import { isLocalHostRequest, isTrustedSidecarRequest } from '../backend/http-helpers.mjs';
 import {
   getCacheToneClass,
   getSpeedToneClass,
@@ -244,7 +247,65 @@ test('DevToolsActivePort parsing, cross-platform discovery (2.0 + IDE), and stri
     true
   );
 
-  // Reject auxiliary webviews, sharedProcess, non-HTTPS pages, and non-loopback debugger sockets
+  // Antigravity 2.40.0+ HTTP loopback desktop pages (Home, Conversation, localhost, IPv6)
+  assert.equal(
+    isAntigravityMainPageTarget({
+      type: 'page',
+      url: 'http://127.0.0.1:56117/',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/http-home',
+    }),
+    true
+  );
+  assert.equal(
+    isAntigravityMainPageTarget({
+      type: 'page',
+      url: 'http://127.0.0.1:56117/c/d284914f-586d-4a77-bffa-a0078e1c3f20?project=928641ca-fd2a-44b1-a163-d198d832b1c3',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/http-conv',
+    }),
+    true
+  );
+  assert.equal(
+    isAntigravityMainPageTarget({
+      type: 'page',
+      url: 'http://localhost:56117/',
+      webSocketDebuggerUrl: 'ws://localhost:9222/devtools/page/http-local',
+    }),
+    true
+  );
+  assert.equal(
+    isAntigravityMainPageTarget({
+      type: 'page',
+      url: 'http://[::1]:56117/c/12345678-1234-1234-1234-123456789abc',
+      webSocketDebuggerUrl: 'ws://[::1]:9222/devtools/page/http-v6',
+    }),
+    true
+  );
+
+  // Reject IDE extension chat targets (both HTTP & HTTPS) from main-page matching so they stay in isIdeExtensionChatTarget
+  const httpExtChat = {
+    type: 'page',
+    url: 'http://127.0.0.1:41362/c/12345678-1234-1234-1234-123456789abc?extensionView=true',
+    webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/ide-chat-http',
+  };
+  const httpsExtChat = {
+    type: 'page',
+    url: 'https://127.0.0.1:41362/c/12345678-1234-1234-1234-123456789abc?extensionVariant=vs-code',
+    webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/ide-chat-https',
+  };
+  assert.equal(isAntigravityMainPageTarget(httpExtChat), false);
+  assert.equal(isIdeExtensionChatTarget(httpExtChat), true);
+  assert.equal(isAntigravityMainPageTarget(httpsExtChat), false);
+  assert.equal(isIdeExtensionChatTarget(httpsExtChat), true);
+  assert.equal(
+    isIdeExtensionChatTarget({
+      type: 'page',
+      url: 'http://127.0.0.1:56117/c/12345678-1234-1234-1234-123456789abc',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/desktop-http',
+    }),
+    false
+  );
+
+  // Reject auxiliary webviews, sharedProcess, data: splash, sidecar, invalid ports, and non-loopback sockets
   assert.equal(
     isAntigravityMainPageTarget({
       type: 'iframe',
@@ -272,8 +333,40 @@ test('DevToolsActivePort parsing, cross-platform discovery (2.0 + IDE), and stri
   assert.equal(
     isAntigravityMainPageTarget({
       type: 'page',
-      url: 'http://127.0.0.1:51234/',
-      webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/http1',
+      url: 'data:text/html,<html>loading</html>',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/splash',
+    }),
+    false
+  );
+  assert.equal(
+    isAntigravityMainPageTarget({
+      type: 'page',
+      url: 'sidecar://agy-monitor/panel/',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/sidecar',
+    }),
+    false
+  );
+  assert.equal(
+    isAntigravityMainPageTarget({
+      type: 'page',
+      url: 'http://127.0.0.1:0/',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/port0',
+    }),
+    false
+  );
+  assert.equal(
+    isAntigravityMainPageTarget({
+      type: 'page',
+      url: 'http://127.0.0.1:70000/',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/port70k',
+    }),
+    false
+  );
+  assert.equal(
+    isAntigravityMainPageTarget({
+      type: 'page',
+      url: 'http://127.0.0.1/',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/noport',
     }),
     false
   );
@@ -286,6 +379,7 @@ test('DevToolsActivePort parsing, cross-platform discovery (2.0 + IDE), and stri
     false
   );
 
+  // Static bridge origin remains strict (HTTP loopback origins are granted dynamically per verified target)
   assert.equal(isAllowedBridgeOrigin('https://127.0.0.1:58123'), true);
   assert.equal(isAllowedBridgeOrigin('https://localhost:58123'), true);
   assert.equal(isAllowedBridgeOrigin('vscode-file://vscode-app'), true);
@@ -593,8 +687,16 @@ test('CDP multi-window sync injects, skips healthy windows, hot-upgrades on vers
     })();
   `;
 
+  const requestedScopes = [];
+  let releaseSlowSeed;
   const controller = createWindowBridgeController({
-    handleApiRequest: async () => ({ status: 200, body: '{}' }),
+    handleApiRequest: async (_path, _method, data) => {
+      requestedScopes.push(data.scope);
+      if (requestedScopes.length === 1) {
+        await new Promise(resolve => { releaseSlowSeed = resolve; });
+      }
+      return { status: 200, body: '{"scope":"capsule"}' };
+    },
     readAssetFn: async (rel) => (rel === 'styles.css' ? ':host{}' : mockAppJs),
     getSettingsFn: () => ({ enableWindowOverlay: overlayEnabled }),
     getBundleVersionFn: () => currentVer,
@@ -610,6 +712,11 @@ test('CDP multi-window sync injects, skips healthy windows, hot-upgrades on vers
     assert.equal(first.injected, 2);
     assert.equal(first.aliveCount, 2);
     assert.equal(injectEvalCount, 2);
+
+    assert.deepEqual(requestedScopes, ['capsule', 'capsule']);
+    assert.equal(windowContexts.get('win1').__AGUsageMonitorBridge.initialTelemetry, null);
+    assert.equal(windowContexts.get('win2').__AGUsageMonitorBridge.initialTelemetry.scope, 'capsule');
+    releaseSlowSeed();
 
     // 2. Subsequent poll sees matching bundleVersion & port -> 0 re-injections
     const second = await controller.syncAllWindows();
@@ -1408,11 +1515,7 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
       'Hover HUD has optional update banner + decoupled .wm-hover-widgets host'
     );
     const hoverWidgetsHost = hoverTipEl.querySelector('.wm-hover-widgets');
-    assert.equal(
-      hoverWidgetsHost.children.length,
-      2,
-      'Hover HUD mounts 2 standalone widgets (metrics + context; quotas removed)'
-    );
+    assert.equal(hoverWidgetsHost.children.length, 0, 'Preview is lazy until first hover');
     assert.equal(
       multiPanelEl.querySelector('.wm-multi-empty-hint'),
       null,
@@ -1423,6 +1526,7 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     assert.equal(ov.isMultiOpen(), false, 'Mutual exclusion closes unpinned multi-session panel');
     assert.equal(ov.isHoverOpen(), true);
     assert.equal(hoverTipEl.hasAttribute('hidden'), false);
+    assert.equal(hoverWidgetsHost.children.length, 2, 'First hover mounts metrics and context');
 
     // Transient mouseleave while pointer remains inside capsule rect (900..1080 x 6..32) must NOT close hover HUD
     capsuleBtn.dispatchEvent({ type: 'mouseleave', clientX: 960, clientY: 18 });
@@ -1605,14 +1709,14 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     );
 
     // Toggle stepModelSelect: short -> upstream -> short (2-way concise/full selector)
-    assert.ok(modelFormatSelectEl.querySelector('.select-label').textContent.includes('简洁 (如 4-neon-high)'));
+    assert.ok(modelFormatSelectEl.querySelector('.select-label').textContent.includes('简洁 (如 neon high)'));
     modelFormatSelectEl.querySelector('.select-trigger').dispatchEvent({ type: 'click', stopPropagation() {} });
     assert.equal(modelFormatSelectEl.querySelectorAll('.select-option').length, 2);
     modelFormatSelectEl.querySelectorAll('.select-option')[1].dispatchEvent({ type: 'click', stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(mockSettings.modelDisplayMode, 'upstream');
     assert.equal(mockSettings.showUpstreamModel, true);
-    assert.ok(modelFormatSelectEl.querySelector('.select-label').textContent.includes('完整 (如 gemini-4-neon-high)'));
+    assert.ok(modelFormatSelectEl.querySelector('.select-label').textContent.includes('完整 (如 gemini-neon high)'));
     modelFormatSelectEl.querySelector('.select-trigger').dispatchEvent({ type: 'click', stopPropagation() {} });
     modelFormatSelectEl.querySelectorAll('.select-option')[0].dispatchEvent({ type: 'click', stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 30));
@@ -1721,7 +1825,7 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     );
 
     // Click '全部' ('all' in ConsumptionView timeFilterSwitch) to load 120-day series
-    const consPane = allPanes[1];
+    const consPane = popoverEl.querySelectorAll('.view-pane')[1];
     const consTimeSegBtns = consPane.querySelectorAll('.seg-btn');
     const allRangeBtn =
       consTimeSegBtns.find((btn) => btn.getAttribute('data-seg-value') === 'all') ||
@@ -1879,13 +1983,13 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     stepsModelSelectEl.querySelector('.select-trigger').dispatchEvent({ type: 'click', stopPropagation() {} });
     const hydroStepOpt = stepsModelSelectEl
       .querySelectorAll('.select-option')
-      .find((o) => o.getAttribute('data-value') === 'Gemini 4 Hydrogen');
-    assert.ok(hydroStepOpt, 'Gemini 4 Hydrogen option present in 明细 model filter');
+      .find((o) => o.getAttribute('data-value') === 'Gemini Hydrogen');
+    assert.ok(hydroStepOpt, 'Gemini Hydrogen option present in 明细 model filter');
     hydroStepOpt.dispatchEvent({ type: 'click', stopPropagation() {} });
     assert.equal(
       stepsPane.querySelectorAll('.data-table')[0].children[1].children.length,
       1,
-      'Filtering 明细 by Gemini 4 Hydrogen narrows table to 1 matching row'
+      'Filtering 明细 by Gemini Hydrogen narrows table to 1 matching row'
     );
     // Reset 明细 model filter back to 全部模型
     stepsModelSelectEl
@@ -3786,10 +3890,85 @@ test('Headless CLI LS discovery reads daemon/hub_*.json without subprocesses and
   assert.equal(foundViaProcFs?.addr, '127.0.0.1:42195');
   assert.equal(foundViaProcFs?.csrfToken, 'proc-tok-1');
 
+  // 3b. Pure virtual /proc discovery enumerates processes & sockets without touching host /proc or spawning ps
+  const foundPureVirtualProc = await discoverAntigravityLsEndpoint({
+    platform: 'linux',
+    daemonDirs: [],
+    procFs: {
+      existsSync: (p) =>
+        p === '/proc' || p === '/proc/7799/fd' || p === '/proc/7799/net/tcp',
+      readdirSync: (p) => {
+        if (p === '/proc') return ['1', '7799', 'self'];
+        if (p === '/proc/7799/fd') return ['3', '4'];
+        return [];
+      },
+      readlinkSync: (p) => (p === '/proc/7799/fd/4' ? 'socket:[554433]' : '/dev/null'),
+      readFileSync: (p) => {
+        if (p === '/proc/7799/cmdline') {
+          return '/opt/agy/language_server_linux_x64\0--csrf_token\0pure-proc-tok\0';
+        }
+        if (p === '/proc/7799/stat') return '7799 (language_server) S 1 7799 7799 0';
+        if (p === '/proc/7799/net/tcp') return tcpSample;
+        throw new Error(`Unexpected proc read: ${p}`);
+      },
+    },
+    execCmdFn: async (cmd) => {
+      throw new Error(`Pure virtual /proc discovery should not invoke ${cmd}`);
+    },
+    fetchFn: async (url, init) => ({
+      ok:
+        url.startsWith('http://127.0.0.1:42195/') &&
+        init?.headers?.['x-codeium-csrf-token'] === 'pure-proc-tok',
+    }),
+  });
+  assert.equal(foundPureVirtualProc?.addr, '127.0.0.1:42195');
+  assert.equal(foundPureVirtualProc?.csrfToken, 'pure-proc-tok');
+  assert.equal(foundPureVirtualProc?.pid, 7799);
+
   // 4. Linux ss -H -lntp fallback when /proc net is restricted and lsof is not installed
   const ssSample =
     'LISTEN 0 4096 127.0.0.1:38899 0.0.0.0:* users:(("language_server",pid=8899,fd=7))\n';
   assert.deepEqual(parseSsListeningPorts(ssSample, 8899), [38899]);
+
+  // 4b. Mocked execCmdFn without procFs or with partial procFs must never touch real host /proc
+  const foundWithoutProcFs = await discoverAntigravityLsEndpoint({
+    platform: 'linux',
+    daemonDirs: [],
+    execCmdFn: async (cmd) => {
+      if (cmd === 'ps') {
+        return '8899 1 /opt/agy/language_server_linux_x64 --csrf_token ss-only-tok\n';
+      }
+      if (cmd === 'ss') return ssSample;
+      throw new Error(`Unexpected command ${cmd}`);
+    },
+    fetchFn: async (url, init) => ({
+      ok:
+        url.startsWith('http://127.0.0.1:38899/') &&
+        init?.headers?.['x-codeium-csrf-token'] === 'ss-only-tok',
+    }),
+  });
+  assert.equal(foundWithoutProcFs?.addr, '127.0.0.1:38899');
+  assert.equal(foundWithoutProcFs?.csrfToken, 'ss-only-tok');
+
+  const foundWithPartialProcFs = await discoverAntigravityLsEndpoint({
+    platform: 'linux',
+    daemonDirs: [],
+    procFs: { existsSync: () => true },
+    execCmdFn: async (cmd) => {
+      if (cmd === 'ps') {
+        return '8899 1 /opt/agy/language_server_linux_x64 --csrf_token partial-proc-tok\n';
+      }
+      if (cmd === 'ss') return ssSample;
+      throw new Error(`Unexpected command ${cmd}`);
+    },
+    fetchFn: async (url, init) => ({
+      ok:
+        url.startsWith('http://127.0.0.1:38899/') &&
+        init?.headers?.['x-codeium-csrf-token'] === 'partial-proc-tok',
+    }),
+  });
+  assert.equal(foundWithPartialProcFs?.addr, '127.0.0.1:38899');
+  assert.equal(foundWithPartialProcFs?.csrfToken, 'partial-proc-tok');
 });
 
 test('Standalone Web server enforces loopback/non-loopback security boundaries, serves full assets, and supports token cookie/Bearer auth', async () => {
@@ -3809,6 +3988,164 @@ test('Standalone Web server enforces loopback/non-loopback security boundaries, 
       headers: { host: `${host}:9090`, origin: `http://${host}:9000` },
     }), false);
   }
+  // Built-in SidecarApp trust boundary: allow cross-port loopback & same-host RFC1918, reject cross-host LAN, public origins/hosts, and simple non-JSON POSTs
+  assert.equal(
+    isTrustedSidecarRequest({
+      headers: { host: '127.0.0.1:41892', origin: 'http://127.0.0.1:52341', 'sec-fetch-site': 'cross-site' },
+    }),
+    true
+  );
+  assert.equal(
+    isLocalHostRequest({
+      headers: { host: '127.0.0.1:41892', origin: 'http://127.0.0.1:52341', 'sec-fetch-site': 'cross-site' },
+    }),
+    false
+  );
+  assert.equal(
+    isTrustedSidecarRequest({
+      headers: { host: '10.11.98.15:41892', origin: 'http://127.0.0.1:52341', 'sec-fetch-site': 'cross-site' },
+    }),
+    true
+  );
+  assert.equal(
+    isTrustedSidecarRequest({
+      headers: { host: '10.11.98.15:41892', origin: 'http://10.11.98.15:52341', 'sec-fetch-site': 'cross-site' },
+    }),
+    true
+  );
+  assert.equal(
+    isTrustedSidecarRequest({
+      headers: { host: '127.0.0.1:41892', origin: 'http://192.168.1.99:8080', 'sec-fetch-site': 'cross-site' },
+    }),
+    false
+  );
+  assert.equal(
+    isTrustedSidecarRequest({
+      headers: { host: '10.11.98.15:41892', origin: 'http://192.168.1.99:8080', 'sec-fetch-site': 'cross-site' },
+    }),
+    false
+  );
+  assert.equal(
+    isTrustedSidecarRequest({
+      headers: { origin: 'http://10.11.98.15:52341' },
+    }),
+    false
+  );
+  assert.equal(
+    isTrustedSidecarRequest({
+      headers: { host: '192.168.1.25:41892', origin: 'vscode-webview://abc123' },
+    }),
+    true
+  );
+  assert.equal(
+    isTrustedSidecarRequest({
+      headers: { host: '127.0.0.1:41892', origin: 'vscode-file://vscode-app' },
+    }),
+    true
+  );
+  assert.equal(
+    isTrustedSidecarRequest({
+      headers: { host: '[::ffff:127.0.0.1]:41892', origin: 'http://[::ffff:7f00:1]:52341' },
+    }),
+    true
+  );
+  assert.equal(
+    isTrustedSidecarRequest({
+      headers: { host: '[0:0:0:0:0:ffff:7f00:1]:41892', origin: 'http://[0:0:0:0:0:ffff:127.0.0.1]:52341' },
+    }),
+    true
+  );
+  // SDK internal / headless calls with Host only (no browser Origin/Sec-Fetch-Site) remain compatible
+  assert.equal(
+    isTrustedSidecarRequest({ headers: { host: '127.0.0.1:41892' } }, { method: 'POST' }),
+    true
+  );
+  assert.equal(
+    isTrustedSidecarRequest({
+      headers: { host: '[0::1]:41892', origin: 'http://[::1]:52341' },
+    }),
+    true
+  );
+  assert.equal(
+    isTrustedSidecarRequest(
+      {
+        headers: {
+          host: '127.0.0.1:41892',
+          origin: 'http://127.0.0.1:52341',
+          'content-type': 'application/json; charset=utf-8',
+        },
+      },
+      { method: 'POST' }
+    ),
+    true
+  );
+  assert.equal(
+    isTrustedSidecarRequest(
+      {
+        headers: {
+          host: '127.0.0.1:41892',
+          origin: 'http://127.0.0.1:52341',
+          'content-type': 'text/plain',
+        },
+      },
+      { method: 'POST' }
+    ),
+    false
+  );
+  assert.equal(
+    isTrustedSidecarRequest(
+      {
+        headers: {
+          host: '127.0.0.1:41892',
+          origin: 'http://127.0.0.1:52341',
+        },
+      },
+      { method: 'POST' }
+    ),
+    false
+  );
+  assert.equal(
+    isTrustedSidecarRequest({
+      headers: { host: '127.0.0.1:41892', origin: 'https://evil.com', 'sec-fetch-site': 'cross-site' },
+    }),
+    false
+  );
+  assert.equal(
+    isTrustedSidecarRequest({
+      headers: { host: 'evil.com:41892' },
+    }),
+    false
+  );
+  assert.equal(
+    isTrustedSidecarRequest({
+      headers: { host: '10.01.02.03:41892' },
+    }),
+    false
+  );
+  assert.equal(
+    isTrustedSidecarRequest({
+      headers: { host: '[10.0.0.1]:41892' },
+    }),
+    false
+  );
+  assert.equal(
+    isTrustedSidecarRequest({
+      headers: { host: '127.0.0.1:99999' },
+    }),
+    false
+  );
+  assert.equal(
+    isTrustedSidecarRequest({
+      headers: { host: '   ' },
+    }),
+    false
+  );
+  assert.equal(
+    isTrustedSidecarRequest({
+      headers: { host: '127.0.0.1:41892', 'sec-fetch-site': 'cross-site' },
+    }),
+    false
+  );
   for (const args of [['--port'], ['--port='], ['-p', ' ']]) {
     assert.throws(() => parseStandaloneCliArgs(args, {}), /Invalid --port value/);
   }
@@ -6290,5 +6627,1495 @@ test('compareBundleVersions prioritizes SemVer over cross-timezone mtime and pre
   } finally {
     await new Promise((resolve) => cdpSrv.close(resolve));
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity 2.40.0 HTTP desktop verification, dynamic HTTP origin lifecycle, hot-restart recovery, and origin-mismatch guard', async () => {
+  const localHubInfo = {
+    allPorts: new Set([56116, 56117]),
+    httpPorts: new Set([56117]),
+    httpsPorts: new Set([56116]),
+    csrfTokens: new Set(['hub-csrf-240']),
+  };
+
+  // 1. Pure unit checks for Stage-2 desktop identity confirmation
+  assert.equal(
+    isConfirmedDesktopTarget({
+      target: { url: 'http://127.0.0.1:56117/c/d284914f-586d-4a77-bffa-a0078e1c3f20' },
+      probedInfo: {
+        origin: 'http://127.0.0.1:56117',
+        csrfToken: 'hub-csrf-240',
+        appConfig: { productName: 'Antigravity', appVersion: '2.40.0' },
+        hostDom: { hasTitlebar: true },
+      },
+      localHubInfo,
+    }),
+    true
+  );
+  assert.equal(
+    isConfirmedDesktopTarget({
+      target: { url: 'http://127.0.0.1:52099/c/22222222-2222-2222-2222-222222222222' },
+      probedInfo: {
+        origin: 'http://127.0.0.1:52099',
+        csrfToken: 'remote-csrf',
+        appConfig: { productName: 'Antigravity', appVersion: '2.40.0', isRemoteControl: true, sshHost: 'gpu-box' },
+        hostDom: { hasTitlebar: true },
+      },
+      localHubInfo,
+    }),
+    true
+  );
+  // Reject unrelated dev server, fake conversation route, standalone monitor UI, failed probe, origin mismatch,
+  // and populated non-Antigravity config objects on unknown HTTP ports (Blocker #1)
+  assert.equal(
+    isConfirmedDesktopTarget({
+      target: { url: 'http://localhost:3000/' },
+      probedInfo: { origin: 'http://localhost:3000', csrfToken: '', appConfig: null, hostDom: {} },
+      localHubInfo,
+    }),
+    false
+  );
+  assert.equal(
+    isConfirmedDesktopTarget({
+      target: { url: 'http://127.0.0.1:3000/c/11111111-1111-1111-1111-111111111111' },
+      probedInfo: { origin: 'http://127.0.0.1:3000', csrfToken: '', appConfig: null, hostDom: {} },
+      localHubInfo,
+    }),
+    false
+  );
+  assert.equal(
+    isConfirmedDesktopTarget({
+      target: { url: 'http://127.0.0.1:3000/' },
+      probedInfo: {
+        origin: 'http://127.0.0.1:3000',
+        csrfToken: '',
+        appConfig: { isRemote: true },
+        hostDom: {},
+      },
+      localHubInfo,
+    }),
+    false,
+    'Generic { isRemote: true } without Antigravity DOM/identity must not pass Stage-2'
+  );
+  assert.equal(
+    isConfirmedDesktopTarget({
+      target: { url: 'http://127.0.0.1:3000/' },
+      probedInfo: {
+        origin: 'http://127.0.0.1:3000',
+        csrfToken: 'unrelated-csrf',
+        appConfig: { productName: 'Other', appVersion: '1.2.3' },
+        hostDom: {},
+      },
+      localHubInfo,
+    }),
+    false,
+    'Non-Antigravity productName + generic semver + arbitrary CSRF must not pass Stage-2'
+  );
+  assert.equal(
+    isConfirmedDesktopTarget({
+      target: { url: 'http://127.0.0.1:56116/' },
+      probedInfo: {
+        origin: 'http://127.0.0.1:56116',
+        csrfToken: '',
+        appConfig: {},
+        hostDom: {},
+      },
+      localHubInfo,
+    }),
+    false,
+    'HTTP target matching only httpsPorts (not httpPorts) must not pass local Hub match'
+  );
+  assert.equal(
+    isConfirmedDesktopTarget({
+      target: { url: 'http://127.0.0.1:56117/' },
+      probedInfo: null,
+      localHubInfo,
+    }),
+    false
+  );
+  assert.equal(
+    isConfirmedDesktopTarget({
+      target: { url: 'http://127.0.0.1:56117/' },
+      probedInfo: {
+        origin: 'http://127.0.0.1:3000',
+        csrfToken: 'hub-csrf-240',
+        appConfig: { productName: 'Antigravity', appVersion: '2.40.0' },
+        hostDom: { hasTitlebar: true },
+      },
+      localHubInfo,
+    }),
+    false
+  );
+
+  // IDE ancestry vs unanchored page target checks (Blocker #2 & Should Fix #6)
+  const ideParentRaw = [
+    {
+      id: 'WB-1',
+      type: 'page',
+      url: 'vscode-file://vscode-app/c:/Antigravity%20IDE/resources/app/out/vs/code/electron-browser/workbench/workbench.html',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/WB-1',
+    },
+    {
+      id: 'IDE-CHILD-PAGE',
+      parentId: 'WB-1',
+      type: 'page',
+      url: 'http://127.0.0.1:41362/c/11111111-2222-3333-4444-555555555555',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/IDE-CHILD-PAGE',
+    },
+  ];
+  const ideParentAssoc = associateIdeIframeRoutes(
+    ideParentRaw,
+    ideParentRaw.filter(isAntigravityMainPageTarget),
+    { cdpPort: 9222 }
+  );
+  assert.equal(ideParentAssoc.length, 1, 'Parent-linked IDE HTTP page is not treated as a standalone Desktop target');
+  assert.equal(ideParentAssoc[0].isIdeWorkbench, true);
+  assert.equal(ideParentAssoc[0].ideChatTargets.length, 1);
+  assert.equal(ideParentAssoc[0].ideChatTargets[0].id, 'IDE-CHILD-PAGE');
+  assert.equal(ideParentAssoc[0].ideChatTargets[0].hasVerifiedIdeAncestry, true);
+
+  // Unanchored synthetic page with ?extensionView=true fails isConfirmedIdeChatTarget without Antigravity identity
+  assert.equal(
+    isConfirmedIdeChatTarget({
+      chatTarget: {
+        id: 'FAKE-EXT',
+        url: 'http://127.0.0.1:3999/?extensionView=true',
+        origin: 'http://127.0.0.1:3999',
+        hasVerifiedIdeAncestry: false,
+      },
+      probedInfo: { origin: 'http://127.0.0.1:3999', csrfToken: '', appConfig: null, hostDom: {} },
+      localHubInfo,
+    }),
+    false
+  );
+
+  // 2. End-to-end controller test with 2.40.0 HTTP desktop + dev server + splash + hot restart + mid-flight navigation
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-wm-240-'));
+  const portFile = path.join(tmpDir, 'DevToolsActivePort');
+  const leaseFile = path.join(tmpDir, 'window-bridge-lease.json');
+
+  const makePageCtx = (href, appConfig, selectors = []) => {
+    const u = new URL(href);
+    const selSet = new Set(selectors);
+    const ctxObj = {
+      location: { origin: u.origin, pathname: u.pathname, search: u.search, href: u.href },
+      innerWidth: 1558,
+      innerHeight: 930,
+      __APP_CONFIG__: appConfig,
+      document: {
+        title: appConfig ? 'Antigravity' : 'Local Dev App',
+        hidden: false,
+        querySelector: (sel) => (selSet.has(sel) ? {} : null),
+      },
+    };
+    ctxObj.window = ctxObj;
+    return vm.createContext(ctxObj);
+  };
+
+  const desktopCtx = makePageCtx(
+    'http://127.0.0.1:56117/c/d284914f-586d-4a77-bffa-a0078e1c3f20?project=proj-1',
+    { productName: 'Antigravity', appVersion: '2.40.0', csrfToken: 'hub-csrf-240' },
+    ['[class*="@container/titlebar"]', '[data-testid="agent-input-box"]']
+  );
+  const devServerCtx = makePageCtx('http://127.0.0.1:3000/', null, []);
+  const navRaceCtx = makePageCtx(
+    'http://127.0.0.1:56118/',
+    { productName: 'Antigravity', appVersion: '2.40.0', csrfToken: 'remote-240' },
+    ['[class*="@container/titlebar"]']
+  );
+
+  const contexts = new Map([
+    ['desktop240', desktopCtx],
+    ['dev3000', devServerCtx],
+    ['navrace', navRaceCtx],
+  ]);
+
+  let exposeTargets = 'normal';
+  let triggerMidFlightNav = false;
+
+  const cdpSrv = http.createServer((req, res) => {
+    if (req.url === '/json/list') {
+      const cdpPort = cdpSrv.address().port;
+      let list = [];
+      if (exposeTargets === 'normal') {
+        list = [
+          {
+            id: 'splash',
+            type: 'page',
+            url: 'data:text/html,<html>loading</html>',
+            webSocketDebuggerUrl: `ws://127.0.0.1:${cdpPort}/devtools/page/splash`,
+          },
+          {
+            id: 'desktop240',
+            type: 'page',
+            url: 'http://127.0.0.1:56117/c/d284914f-586d-4a77-bffa-a0078e1c3f20?project=proj-1',
+            webSocketDebuggerUrl: `ws://127.0.0.1:${cdpPort}/devtools/page/desktop240`,
+          },
+          {
+            id: 'dev3000',
+            type: 'page',
+            url: 'http://127.0.0.1:3000/',
+            webSocketDebuggerUrl: `ws://127.0.0.1:${cdpPort}/devtools/page/dev3000`,
+          },
+        ];
+      } else if (exposeTargets === 'navrace') {
+        list = [
+          {
+            id: 'navrace',
+            type: 'page',
+            url: 'http://127.0.0.1:56118/',
+            webSocketDebuggerUrl: `ws://127.0.0.1:${cdpPort}/devtools/page/navrace`,
+          },
+        ];
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(list));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  class Mock240Ws {
+    constructor(url) {
+      this.pageId = String(url).split('/').pop();
+      this.listeners = new Map();
+      queueMicrotask(() => this._emit('open', {}));
+    }
+    addEventListener(evt, fn) {
+      const arr = this.listeners.get(evt) || [];
+      arr.push(fn);
+      this.listeners.set(evt, arr);
+    }
+    _emit(evt, payload) {
+      for (const fn of this.listeners.get(evt) || []) fn(payload);
+    }
+    send(raw) {
+      const msg = JSON.parse(raw);
+      const ctx = contexts.get(this.pageId);
+      if (
+        this.pageId === 'navrace' &&
+        triggerMidFlightNav &&
+        String(msg.params?.expression || '').includes('__AGUsageMonitorOverlay') &&
+        String(msg.params?.expression || '').includes('originMismatch')
+      ) {
+        // Trigger right when the final injectionScript executes (after classifyExpr and probeExpr passed!)
+        ctx.location.origin = 'http://127.0.0.1:3000';
+      }
+      const val = ctx ? vm.runInContext(msg.params.expression, ctx) : undefined;
+      queueMicrotask(() =>
+        this._emit('message', { data: JSON.stringify({ id: msg.id, result: { result: { value: val } } }) })
+      );
+    }
+    close() {}
+  }
+
+  await new Promise((resolve) => cdpSrv.listen(0, '127.0.0.1', resolve));
+  fs.writeFileSync(portFile, `${cdpSrv.address().port}\n/devtools/browser/mock240`, 'utf8');
+
+  const mockAppJs = `
+    (() => {
+      const br = window.__AGUsageMonitorBridge;
+      window.__AGUsageMonitorOverlay = {
+        bundleVersion: br.bundleVersion,
+        ensureAlive: () => true,
+        dispose: () => {},
+      };
+    })();
+  `;
+
+  const makeController = (extra = {}) =>
+    createWindowBridgeController({
+      leaseFilePath: leaseFile,
+      handleApiRequest: async (pathname, method) => ({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ ok: true, pathname, method }),
+      }),
+      readAssetFn: async (rel) => (rel === 'styles.css' ? ':host{}' : mockAppJs),
+      getSettingsFn: () => ({ enableWindowOverlay: true, windowMountMode: 'dual' }),
+      getBundleVersionFn: () => '1.3.4:1000',
+      getLocalHubPortsFn: () => localHubInfo,
+      env: { ANTIGRAVITY_DEVTOOLS_PORT_FILE: portFile },
+      WebSocketImpl: Mock240Ws,
+      ...extra,
+    });
+
+  const ctrl1 = makeController();
+  let ctrl2 = null;
+  let ctrl3 = null;
+  try {
+    const sync1 = await ctrl1.syncAllWindows();
+    assert.equal(sync1.ok, true);
+    assert.equal(sync1.targets, 1, 'Only verified 2.40.0 Desktop target is counted');
+    assert.equal(sync1.injected, 1);
+    assert.equal(sync1.aliveCount, 1);
+    assert.ok(desktopCtx.__AGUsageMonitorBridge?.token, 'Verified 2.40.0 desktop receives bridge config');
+    assert.equal(devServerCtx.__AGUsageMonitorBridge, undefined, 'Unrelated dev server never receives token or telemetry');
+
+    const { port, token } = ctrl1.getBridgeInfo();
+
+    const requestBridge = (targetPort, reqPath, { method = 'GET', headers = {}, body = null } = {}) =>
+      new Promise((resolve, reject) => {
+        const req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port: targetPort,
+            path: reqPath,
+            method,
+            headers: { Connection: 'close', ...headers },
+            agent: false,
+          },
+          (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () =>
+              resolve({
+                status: res.statusCode,
+                headers: res.headers,
+                body: Buffer.concat(chunks).toString('utf8'),
+              })
+            );
+          }
+        );
+        req.on('error', reject);
+        if (body !== null && body !== undefined) req.write(body);
+        req.end();
+      });
+
+    // Exact verified HTTP origin succeeds on OPTIONS & GET; other HTTP origins rejected
+    const optRes = await requestBridge(port, '/api/telemetry', {
+      method: 'OPTIONS',
+      headers: { Origin: 'http://127.0.0.1:56117' },
+    });
+    assert.equal(optRes.status, 204);
+    assert.equal(optRes.headers['access-control-allow-origin'], 'http://127.0.0.1:56117');
+
+    const okRes = await requestBridge(port, '/api/telemetry', {
+      headers: { Origin: 'http://127.0.0.1:56117', 'X-Usage-Monitor-Token': token },
+    });
+    assert.equal(okRes.status, 200);
+
+    const devOriginRes = await requestBridge(port, '/api/telemetry', {
+      headers: { Origin: 'http://127.0.0.1:3000', 'X-Usage-Monitor-Token': token },
+    });
+    assert.equal(devOriginRes.status, 403);
+
+    const otherPortRes = await requestBridge(port, '/api/telemetry', {
+      headers: { Origin: 'http://127.0.0.1:59999', 'X-Usage-Monitor-Token': token },
+    });
+    assert.equal(otherPortRes.status, 403);
+
+    // When desktop window closes, dynamic HTTP origin is pruned immediately
+    exposeTargets = 'empty';
+    await ctrl1.syncAllWindows();
+    const prunedRes = await requestBridge(port, '/api/telemetry', {
+      headers: { Origin: 'http://127.0.0.1:56117', 'X-Usage-Monitor-Token': token },
+    });
+    assert.equal(prunedRes.status, 403, 'Closed window HTTP origin is revoked');
+
+    // Hot-restart recovery: new controller binds persisted port/token and recovers verified HTTP origin before periodic timer
+    exposeTargets = 'normal';
+    await ctrl1.stop();
+    ctrl2 = makeController({
+      // Simulate remote/unseeded hub so single-flight CDP recovery is exercised end-to-end
+      getLocalHubPortsFn: () => ({ allPorts: new Set(), httpPorts: new Set(), httpsPorts: new Set(), csrfTokens: new Set() }),
+    });
+    const info2 = await ctrl2.ensureBridgeServer();
+    assert.equal(info2.port, port);
+    assert.equal(info2.token, token);
+    const hotRestartPost = await requestBridge(info2.port, '/api/cache/rebuild', {
+      method: 'POST',
+      headers: {
+        Origin: 'http://127.0.0.1:56117',
+        'Content-Type': 'application/json',
+        'X-Usage-Monitor-Token': info2.token,
+      },
+      body: '{}',
+    });
+    assert.equal(hotRestartPost.status, 200, 'Hot-reloaded bridge recovers verified HTTP origin via single-flight discovery');
+    const hotRestartBad = await requestBridge(info2.port, '/api/cache/rebuild', {
+      method: 'POST',
+      headers: {
+        Origin: 'http://127.0.0.1:3000',
+        'Content-Type': 'application/json',
+        'X-Usage-Monitor-Token': info2.token,
+      },
+      body: '{}',
+    });
+    assert.equal(hotRestartBad.status, 403, 'Unverified HTTP origin still rejected after hot-restart recovery');
+    await ctrl2.stop();
+
+    // Mid-flight navigation guard: injection script aborts without writing bridge token if origin changed
+    exposeTargets = 'navrace';
+    triggerMidFlightNav = true;
+    ctrl3 = makeController();
+    const navRes = await ctrl3.syncAllWindows();
+    assert.equal(navRes.injected, 0);
+    assert.equal(navRaceCtx.__AGUsageMonitorBridge, undefined, 'Origin-mismatch guard prevents token leak on mid-flight navigation');
+  } finally {
+    await ctrl1.stop().catch(() => {});
+    if (ctrl2) await ctrl2.stop().catch(() => {});
+    if (ctrl3) await ctrl3.stop().catch(() => {});
+    await new Promise((resolve) => cdpSrv.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity 2.40.0 DOM anchors (no top-0 aux wrapper, permissions-selector-trigger, computed paddingRight) and SettingsView no_targets diagnostics', async (t) => {
+  const { findNativeTopRightAnchor, resolveActiveDockTarget } = await import(
+    '../src/components/layout/overlayHostAnchors.js'
+  );
+  const { SettingsView } = await import('../src/views/SettingsView.js');
+  const { telemetryStore } = await import('../src/store/telemetryStore.js');
+  const { uiStore } = await import('../src/store/uiStore.js');
+  const { i18nStore } = await import('../src/i18n/index.js');
+
+  const prevLocale = i18nStore.getState().language;
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevGetComputedStyle = globalThis.getComputedStyle;
+  const prevTel = telemetryStore.getState();
+  const prevUi = uiStore.getState();
+
+  t.after(() => {
+    setI18nLanguage(prevLocale);
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.getComputedStyle = prevGetComputedStyle;
+    telemetryStore.setState(prevTel);
+    uiStore.setState(prevUi);
+  });
+
+  // 1. Anchor checks on Antigravity 2.40.0 DOM layout
+  const dom = createMockDom();
+  const mockGetComputedStyle = (el) => ({
+    display: el?.style?.display || 'flex',
+    flexDirection: el?.style?.flexDirection || 'row',
+    justifyContent: el?.style?.justifyContent || 'normal',
+    visibility: 'visible',
+    position: el?.style?.position || 'static',
+    marginLeft: el?.style?.marginLeft || '0px',
+    paddingRight: el?.style?.paddingRight || '0px',
+    getPropertyValue: () => '',
+  });
+  const mockWin = {
+    document: dom.document,
+    innerWidth: 1558,
+    innerHeight: 930,
+    location: new URL('http://127.0.0.1:56117/c/d284914f-586d-4a77-bffa-a0078e1c3f20'),
+    getComputedStyle: mockGetComputedStyle,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+  };
+  globalThis.window = mockWin;
+  globalThis.document = dom.document;
+  globalThis.getComputedStyle = mockGetComputedStyle;
+
+  // 1a. toggle-aux-sidebar inside `absolute right-0 z-50` (no `top-0`) resolves to that container,
+  //     and rejects offscreen containers above the viewport (r.bottom <= 0)
+  const offscreenAuxWrap = dom.document.createElement('div');
+  offscreenAuxWrap.className = 'absolute right-0 z-50 flex items-center shrink-0';
+  offscreenAuxWrap.getBoundingClientRect = () => ({ left: 1427, top: -40, right: 1455, bottom: -10, width: 28, height: 30 });
+  const offscreenAuxBtn = dom.document.createElement('button');
+  offscreenAuxBtn.setAttribute('data-testid', 'toggle-aux-sidebar');
+  offscreenAuxBtn.getBoundingClientRect = () => ({ left: 1427, top: 11, right: 1455, bottom: 39, width: 28, height: 28 });
+  offscreenAuxWrap.appendChild(offscreenAuxBtn);
+  dom.document.body.appendChild(offscreenAuxWrap);
+  assert.equal(findNativeTopRightAnchor(), offscreenAuxBtn, 'Offscreen container above viewport is rejected in favor of button');
+  dom.document.body.removeChild(offscreenAuxWrap);
+
+  const auxWrapper = dom.document.createElement('div');
+  auxWrapper.className = 'absolute right-0 z-50 flex items-center shrink-0';
+  auxWrapper.getBoundingClientRect = () => ({ left: 1427, top: 11, right: 1455, bottom: 39, width: 28, height: 28 });
+  const auxBtn = dom.document.createElement('button');
+  auxBtn.setAttribute('data-testid', 'toggle-aux-sidebar');
+  auxBtn.getBoundingClientRect = () => ({ left: 1427, top: 11, right: 1455, bottom: 39, width: 28, height: 28 });
+  auxWrapper.appendChild(auxBtn);
+  dom.document.body.appendChild(auxWrapper);
+  assert.equal(findNativeTopRightAnchor(), auxWrapper);
+
+  // 1a-2. Verify WindowOverlayShell prioritizes rightGroup computed paddingRight (136px) over stale --right-cluster-width (44px)
+  const { mountWindowOverlay } = await import('../src/components/layout/WindowOverlayShell.js');
+  const tb240 = dom.document.createElement('div');
+  tb240.className = 'flex w-full min-w-0 select-none items-center justify-between overflow-hidden @container/titlebar';
+  tb240.getBoundingClientRect = () => ({ left: 257, top: 4, right: 860, bottom: 46, width: 603, height: 42 });
+  const tbLeft = dom.document.createElement('div');
+  tbLeft.className = 'agy-layout-vars flex items-center gap-1 min-w-0 pl-2';
+  const tbLeftInner = dom.document.createElement('div');
+  tbLeftInner.getBoundingClientRect = () => ({ left: 265, top: 11, right: 420, bottom: 39, width: 155, height: 28 });
+  tbLeft.appendChild(tbLeftInner);
+  const tbRight = dom.document.createElement('div');
+  tbRight.className = 'agy-layout-vars flex items-center justify-end shrink-0';
+  tbRight.style.paddingRight = '136px';
+  const tbRightBtns = dom.document.createElement('div');
+  tbRightBtns.getBoundingClientRect = () => ({ left: 580, top: 11, right: 717, bottom: 39, width: 137, height: 28 });
+  tbRight.appendChild(tbRightBtns);
+  tb240.appendChild(tbLeft);
+  tb240.appendChild(tbRight);
+  dom.document.body.appendChild(tb240);
+  // Return conflicting --right-cluster-width: 44px vs computed paddingRight: 136px;
+  // avail with 136px pad = 603 - 8 - 180 - 136 - (137+8) = 134 (< 196 -> 'minimal');
+  // if 44px var erroneously won, avail would be 603 - 8 - 180 - 40 - 145 = 230 ('compact').
+  const prevMockCs = mockWin.getComputedStyle;
+  mockWin.getComputedStyle = (el) => ({
+    ...prevMockCs(el),
+    paddingRight: el === tbRight ? '136px' : el?.style?.paddingRight || '0px',
+    getPropertyValue: (prop) => (prop === '--right-cluster-width' ? '44px' : ''),
+  });
+  globalThis.getComputedStyle = mockWin.getComputedStyle;
+  mockWin.__AGUsageMonitorBridge = {
+    port: 0,
+    token: '',
+    bundleVersion: 'test-240',
+    platform: 'win32',
+    mountMode: 'dual',
+    stylesCss: '',
+  };
+  const ov240 = mountWindowOverlay();
+  try {
+    const capHost240 = dom.document.getElementById('ag-usage-monitor-capsule');
+    assert.ok(capHost240);
+    assert.equal(capHost240.getAttribute('data-dock'), 'flow');
+    assert.equal(capHost240.parentNode, tbRight);
+    assert.equal(
+      capHost240.getAttribute('data-layout'),
+      'minimal',
+      'Computed rightGroup paddingRight (136px) takes precedence over smaller --right-cluster-width (44px)'
+    );
+  } finally {
+    ov240?.dispose?.();
+    delete mockWin.__AGUsageMonitorBridge;
+    mockWin.getComputedStyle = prevMockCs;
+    globalThis.getComputedStyle = prevMockCs;
+    dom.document.body.removeChild(tb240);
+  }
+
+  // 1b. Composer bottom bar with permissions-selector-trigger (arbitrary localized label) + native context-usage-indicator
+  const composerCard = dom.document.createElement('div');
+  composerCard.className = 'surface-composer-card flex flex-col';
+  composerCard.getBoundingClientRect = () => ({ left: 425, top: 826, right: 1383, bottom: 906, width: 958, height: 80 });
+  const editor = dom.document.createElement('div');
+  editor.setAttribute('contenteditable', 'true');
+  editor.setAttribute('role', 'textbox');
+  editor.getBoundingClientRect = () => ({ left: 431, top: 834, right: 1370, bottom: 866, width: 939, height: 32 });
+  const footer = dom.document.createElement('div');
+  footer.className = 'agy-composer-footer flex w-full items-center justify-between';
+  footer.getBoundingClientRect = () => ({ left: 429, top: 870, right: 1379, bottom: 902, width: 950, height: 32 });
+  const leftCluster = dom.document.createElement('div');
+  leftCluster.className = 'flex items-center';
+  const modelBtn = dom.document.createElement('button');
+  modelBtn.setAttribute('data-testid', 'model-selector-trigger');
+  modelBtn.textContent = 'Orchestrator Gemini 4 Neon High';
+  modelBtn.getBoundingClientRect = () => ({ left: 459, top: 872, right: 676, bottom: 900, width: 217, height: 28 });
+  leftCluster.appendChild(modelBtn);
+  const rightCluster = dom.document.createElement('div');
+  rightCluster.className = 'shrink-0 flex items-center gap-0.5';
+  rightCluster.getBoundingClientRect = () => ({ left: 1204, top: 872, right: 1377, bottom: 900, width: 173, height: 28 });
+  const permBtn = dom.document.createElement('button');
+  permBtn.setAttribute('data-testid', 'permissions-selector-trigger');
+  permBtn.textContent = 'CustomPreset';
+  permBtn.getBoundingClientRect = () => ({ left: 1204, top: 872, right: 1283, bottom: 900, width: 79, height: 28 });
+  const nativeCtxBtn = dom.document.createElement('button');
+  nativeCtxBtn.setAttribute('data-testid', 'context-usage-indicator');
+  nativeCtxBtn.setAttribute('aria-label', 'Context window 30% full');
+  nativeCtxBtn.getBoundingClientRect = () => ({ left: 1285, top: 872, right: 1313, bottom: 900, width: 28, height: 28 });
+  const voiceBtn = dom.document.createElement('button');
+  voiceBtn.setAttribute('data-testid', 'voice-start-button');
+  voiceBtn.getBoundingClientRect = () => ({ left: 1349, top: 872, right: 1377, bottom: 900, width: 28, height: 28 });
+  rightCluster.appendChild(permBtn);
+  rightCluster.appendChild(nativeCtxBtn);
+  rightCluster.appendChild(voiceBtn);
+  footer.appendChild(leftCluster);
+  footer.appendChild(rightCluster);
+  composerCard.appendChild(editor);
+  composerCard.appendChild(footer);
+  dom.document.body.appendChild(composerCard);
+
+  const composerDock = resolveActiveDockTarget({ mountMode: 'composer' });
+  assert.ok(composerDock && composerDock.kind === 'composer');
+  assert.equal(composerDock.targetContainer, rightCluster);
+  assert.equal(composerDock.anchorNode, permBtn, 'Docks directly before permissions-selector-trigger even with custom preset label');
+
+  // 2. SettingsView lightweight no_targets diagnostics with debounce & locale switching
+  setI18nLanguage('en-US');
+  const origDateNow = Date.now;
+  let fakeNow = 1_700_000_000_000;
+  Date.now = () => fakeNow;
+  t.after(() => {
+    Date.now = origDateNow;
+  });
+
+  uiStore.setState({ activeView: 'settings', monitorVisible: true });
+  telemetryStore.setState({
+    telemetry: {
+      settings: { windowMountMode: 'dual', enableWindowOverlay: true, language: 'en-US' },
+      windowBridge: { state: 'no_targets', enabled: true, targets: 0, aliveCount: 0 },
+    },
+  });
+
+  const view = SettingsView({});
+  try {
+    const diagRow = view.el.querySelector('.settings-mount-diag');
+    assert.ok(diagRow, 'SettingsView renders lightweight mount diagnostic row');
+    assert.equal(diagRow.hasAttribute('hidden'), true, 'Diagnostic stays hidden during initial grace delay');
+
+    // Advance past 12s grace window -> shows waiting-for-window message
+    fakeNow += 13_000;
+    telemetryStore.setState(
+      {
+        telemetry: {
+          settings: { windowMountMode: 'dual', enableWindowOverlay: true, language: 'en-US' },
+          windowBridge: { state: 'no_targets', enabled: true, targets: 0, aliveCount: 0, updatedAtMs: fakeNow },
+        },
+      },
+      { sync: true }
+    );
+    assert.equal(diagRow.hasAttribute('hidden'), false);
+    assert.match(diagRow.textContent, /waiting for a mountable main window/i);
+    assert.equal(diagRow.classList.contains('is-warn'), false);
+
+    // When targets > 0 & aliveCount === 0 -> switches to mount-failed warning message
+    telemetryStore.setState(
+      {
+        telemetry: {
+          settings: { windowMountMode: 'dual', enableWindowOverlay: true, language: 'en-US' },
+          windowBridge: { state: 'no_targets', enabled: true, targets: 1, aliveCount: 0, updatedAtMs: fakeNow + 1000 },
+        },
+      },
+      { sync: true }
+    );
+    assert.match(diagRow.textContent, /mounting has not succeeded yet/i);
+    assert.equal(diagRow.classList.contains('is-warn'), true);
+
+    // Locale switch updates diagnostic text immediately
+    setI18nLanguage('zh-CN');
+    await Promise.resolve();
+    assert.match(diagRow.textContent, /已检测到主窗口/);
+
+    // Recovery to active hides diagnostic immediately
+    telemetryStore.setState(
+      {
+        telemetry: {
+          settings: { windowMountMode: 'dual', enableWindowOverlay: true, language: 'zh-CN' },
+          windowBridge: { state: 'active', enabled: true, targets: 1, aliveCount: 1, updatedAtMs: fakeNow + 2000 },
+        },
+      },
+      { sync: true }
+    );
+    assert.equal(diagRow.hasAttribute('hidden'), true);
+
+    // Tab-switch debounce reset (Should Fix #8):
+    // Start no_targets -> leave Settings -> recover to active -> new no_targets -> return to Settings after 10ms -> MUST stay hidden!
+    telemetryStore.setState(
+      {
+        telemetry: {
+          settings: { windowMountMode: 'dual', enableWindowOverlay: true, language: 'en-US' },
+          windowBridge: { state: 'no_targets', enabled: true, targets: 0, aliveCount: 0, updatedAtMs: fakeNow + 3000 },
+        },
+      },
+      { sync: true }
+    );
+    uiStore.setState({ activeView: 'overview', monitorVisible: true }, { sync: true });
+    fakeNow += 15_000;
+    telemetryStore.setState(
+      {
+        telemetry: {
+          settings: { windowMountMode: 'dual', enableWindowOverlay: true, language: 'en-US' },
+          windowBridge: { state: 'active', enabled: true, targets: 1, aliveCount: 1, updatedAtMs: fakeNow },
+        },
+      },
+      { sync: true }
+    );
+    fakeNow += 1000;
+    telemetryStore.setState(
+      {
+        telemetry: {
+          settings: { windowMountMode: 'dual', enableWindowOverlay: true, language: 'en-US' },
+          windowBridge: { state: 'no_targets', enabled: true, targets: 0, aliveCount: 0, updatedAtMs: fakeNow },
+        },
+      },
+      { sync: true }
+    );
+    fakeNow += 10;
+    uiStore.setState({ activeView: 'settings', monitorVisible: true }, { sync: true });
+    assert.equal(
+      diagRow.hasAttribute('hidden'),
+      true,
+      'Fresh no_targets episode after hidden recovery resets debounce timer instead of flashing immediately'
+    );
+    fakeNow += 13_000;
+    telemetryStore.setState(
+      {
+        telemetry: {
+          settings: { windowMountMode: 'dual', enableWindowOverlay: true, language: 'en-US' },
+          windowBridge: { state: 'no_targets', enabled: true, targets: 0, aliveCount: 0, updatedAtMs: fakeNow },
+        },
+      },
+      { sync: true }
+    );
+    assert.equal(diagRow.hasAttribute('hidden'), false);
+  } finally {
+    view.destroy();
+  }
+});
+
+test('Window bridge review regressions: disable revokes HTTP origins while CDP unreachable, per-port grace expiry, stop() vs startup race, unanchored IDE page guard, and live navigation guards', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-wm-review-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  // 1. stop() racing with ensureBridgeServer() leaves running === false (Should Fix #4)
+  {
+    const raceCtrl = createWindowBridgeController({
+      handleApiRequest: async () => ({ status: 200, body: '{}' }),
+      readAssetFn: async () => '',
+      getSettingsFn: () => ({ enableWindowOverlay: true, windowMountMode: 'dual' }),
+      getBundleVersionFn: () => '1.3.4:1',
+    });
+    const startP = raceCtrl.ensureBridgeServer();
+    await raceCtrl.stop();
+    await startP;
+    assert.equal(raceCtrl.getBridgeInfo().running, false, 'Server does not remain running when stop() races ensureBridgeServer()');
+  }
+
+  // 2. Remote RPC expression enforces expectedOrigin (Should Fix #5)
+  {
+    const expr = buildWindowRemoteRpcExpression('GetUserStatus', {}, 2000, 'http://127.0.0.1:56117');
+    const badCtx = vm.createContext({
+      window: { location: { origin: 'http://127.0.0.1:3000', host: '127.0.0.1:3000', protocol: 'http:' } },
+    });
+    const res = await vm.runInContext(expr, badCtx);
+    assert.equal(res.ok, false);
+    assert.match(res.error, /origin mismatch/i);
+  }
+
+  // 3. Multi-port per-port ownership, request-time grace expiry, disable while CDP unreachable, and unanchored IDE page rejection (#2, #3, #5)
+  const makeCtx = (href, appConfig, selectors = []) => {
+    const u = new URL(href);
+    const selSet = new Set(selectors);
+    const ctxObj = {
+      location: { origin: u.origin, pathname: u.pathname, search: u.search, href: u.href },
+      innerWidth: 1558,
+      innerHeight: 930,
+      __APP_CONFIG__: appConfig,
+      document: {
+        title: appConfig ? 'Antigravity' : 'Unrelated',
+        hidden: false,
+        querySelector: (sel) => (selSet.has(sel) ? {} : null),
+      },
+    };
+    ctxObj.window = ctxObj;
+    return vm.createContext(ctxObj);
+  };
+
+  const ctxA = makeCtx(
+    'http://127.0.0.1:56201/',
+    { productName: 'Antigravity', appVersion: '2.40.0', csrfToken: 'csrf-a' },
+    ['[class*="@container/titlebar"]']
+  );
+  const ctxB = makeCtx(
+    'http://127.0.0.1:56202/',
+    { productName: 'Antigravity', appVersion: '2.40.0', csrfToken: 'csrf-b' },
+    ['[class*="@container/titlebar"]']
+  );
+  const wbCtx = makeCtx(
+    'vscode-file://vscode-app/c:/Antigravity%20IDE/workbench.html',
+    null,
+    []
+  );
+  const fakeExtPageCtx = makeCtx('http://127.0.0.1:56299/?extensionView=true', null, []);
+
+  let portAUp = true;
+  let portBHasWindow = true;
+  let portBUp = true;
+  let exposeIdeWithFakeExt = false;
+  let overlayEnabled = true;
+  let mountMode = 'dual';
+  let triggerRebindNav = false;
+  let triggerDeliverNav = false;
+  let rebindRpcDelivered = false;
+
+  const makeCdpServer = (handler) => {
+    const srv = http.createServer(handler);
+    return srv;
+  };
+
+  const cdpA = makeCdpServer((req, res) => {
+    if (!portAUp) {
+      res.writeHead(500);
+      res.end();
+      return;
+    }
+    const p = cdpA.address().port;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify([
+        {
+          id: 'winA',
+          type: 'page',
+          url: 'http://127.0.0.1:56201/',
+          webSocketDebuggerUrl: `ws://127.0.0.1:${p}/devtools/page/winA`,
+        },
+      ])
+    );
+  });
+
+  const cdpB = makeCdpServer((req, res) => {
+    if (!portBUp) {
+      res.writeHead(500);
+      res.end();
+      return;
+    }
+    const p = cdpB.address().port;
+    const list = [];
+    if (portBHasWindow) {
+      list.push({
+        id: 'winB',
+        type: 'page',
+        url: 'http://127.0.0.1:56202/',
+        webSocketDebuggerUrl: `ws://127.0.0.1:${p}/devtools/page/winB`,
+      });
+    }
+    if (exposeIdeWithFakeExt) {
+      list.push(
+        {
+          id: 'WB-SOLO',
+          type: 'page',
+          url: 'vscode-file://vscode-app/c:/Antigravity%20IDE/workbench.html',
+          webSocketDebuggerUrl: `ws://127.0.0.1:${p}/devtools/page/WB-SOLO`,
+        },
+        {
+          id: 'FAKE-EXT',
+          type: 'page',
+          url: 'http://127.0.0.1:56299/?extensionView=true',
+          webSocketDebuggerUrl: `ws://127.0.0.1:${p}/devtools/page/FAKE-EXT`,
+        }
+      );
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(list));
+  });
+
+  await new Promise((r) => cdpA.listen(0, '127.0.0.1', r));
+  await new Promise((r) => cdpB.listen(0, '127.0.0.1', r));
+  t.after(async () => {
+    await new Promise((r) => cdpA.close(r));
+    await new Promise((r) => cdpB.close(r));
+  });
+
+  const ctxMap = new Map([
+    ['winA', ctxA],
+    ['winB', ctxB],
+    ['WB-SOLO', wbCtx],
+    ['FAKE-EXT', fakeExtPageCtx],
+  ]);
+
+  class ReviewMockWs {
+    constructor(url) {
+      this.pageId = String(url).split('/').pop();
+      this.listeners = new Map();
+      queueMicrotask(() => this._emit('open', {}));
+    }
+    addEventListener(evt, fn) {
+      const arr = this.listeners.get(evt) || [];
+      arr.push(fn);
+      this.listeners.set(evt, arr);
+    }
+    _emit(evt, payload) {
+      for (const fn of this.listeners.get(evt) || []) fn(payload);
+    }
+    send(raw) {
+      const msg = JSON.parse(raw);
+      const expr = String(msg.params?.expression || '');
+      const ctx = ctxMap.get(this.pageId);
+      if (this.pageId === 'winA' && triggerRebindNav && expr.includes('updateBridge')) {
+        ctx.location.origin = 'http://127.0.0.1:3000';
+      }
+      if (this.pageId === 'winA' && triggerDeliverNav && expr.includes('deliverRpc')) {
+        ctx.location.origin = 'http://127.0.0.1:3000';
+      }
+      const val = ctx ? vm.runInContext(expr, ctx) : undefined;
+      queueMicrotask(() =>
+        this._emit('message', { data: JSON.stringify({ id: msg.id, result: { result: { value: val } } }) })
+      );
+    }
+    close() {}
+  }
+
+  const mockAppJs = `
+    (() => {
+      const br = window.__AGUsageMonitorBridge;
+      window.__AGUsageMonitorOverlay = {
+        bundleVersion: br.bundleVersion,
+        ensureAlive: () => true,
+        getDockKind: () => 'flow',
+        updateBridge: (next) => { Object.assign(br, next); },
+        deliverRpc: () => { window.__rpcDelivered = true; },
+        dispose: () => {},
+      };
+    })();
+  `;
+
+  const ctrl = createWindowBridgeController({
+    handleApiRequest: async () => ({ status: 200, contentType: 'application/json', body: '{"ok":true}' }),
+    readAssetFn: async (rel) => (rel === 'styles.css' ? ':host{}' : mockAppJs),
+    getSettingsFn: () => ({ enableWindowOverlay: overlayEnabled, windowMountMode: mountMode }),
+    getBundleVersionFn: () => '1.3.4:10',
+    getLocalHubPortsFn: () => ({
+      allPorts: new Set([56201, 56202]),
+      httpPorts: new Set([56201, 56202]),
+      httpsPorts: new Set(),
+      csrfTokens: new Set(['csrf-a', 'csrf-b']),
+    }),
+    env: {
+      ANTIGRAVITY_DEVTOOLS_PORT: `${cdpA.address().port},${cdpB.address().port}`,
+    },
+    WebSocketImpl: ReviewMockWs,
+  });
+  t.after(() => ctrl.stop().catch(() => {}));
+
+  const s1 = await ctrl.syncAllWindows();
+  assert.equal(s1.aliveCount, 2);
+  const { port, token } = ctrl.getBridgeInfo();
+
+  // Partial CDP outage: port A unreachable while port B is reachable and closed winB ->
+  // winB's origin is revoked immediately, while winA stays within grace window!
+  portAUp = false;
+  portBHasWindow = false;
+  await ctrl.syncAllWindows();
+  const resBClosed = await fetch(`http://127.0.0.1:${port}/api/telemetry`, {
+    headers: { Origin: 'http://127.0.0.1:56202', 'X-Usage-Monitor-Token': token },
+  });
+  assert.equal(resBClosed.status, 403, 'Closed window on reachable port B is revoked even when port A is unreachable');
+  const resAGrace = await fetch(`http://127.0.0.1:${port}/api/telemetry`, {
+    headers: { Origin: 'http://127.0.0.1:56201', 'X-Usage-Monitor-Token': token },
+  });
+  assert.equal(resAGrace.status, 200, 'Origin on transiently unreachable port A stays within grace window');
+
+  // Advancing clock > 15s revokes grace-retained origin AT REQUEST TIME without another poll!
+  const origDateNow = Date.now;
+  let fakeNow = origDateNow() + 20_000;
+  Date.now = () => fakeNow;
+  try {
+    const resAExpired = await fetch(`http://127.0.0.1:${port}/api/telemetry`, {
+      headers: { Origin: 'http://127.0.0.1:56201', 'X-Usage-Monitor-Token': token },
+    });
+    assert.equal(resAExpired.status, 403, 'Grace-retained HTTP origin expires at request time without another poll');
+  } finally {
+    Date.now = origDateNow;
+  }
+
+  // Re-establish winA, then disconnect BOTH CDP ports and disable overlay -> origin MUST be revoked immediately!
+  portAUp = true;
+  await ctrl.syncAllWindows();
+  const resARestored = await fetch(`http://127.0.0.1:${port}/api/telemetry`, {
+    headers: { Origin: 'http://127.0.0.1:56201', 'X-Usage-Monitor-Token': token },
+  });
+  assert.equal(resARestored.status, 200);
+
+  portAUp = false;
+  portBUp = false;
+  overlayEnabled = false;
+  await ctrl.notifySettingChanged(false);
+  const resAfterDisable = await fetch(`http://127.0.0.1:${port}/api/telemetry`, {
+    headers: { Origin: 'http://127.0.0.1:56201', 'X-Usage-Monitor-Token': token },
+  });
+  assert.equal(resAfterDisable.status, 403, 'Disabling overlay revokes HTTP origins even when CDP is unreachable');
+
+  // Unanchored synthetic page with ?extensionView=true in composer mode MUST NOT get origin grant or injection (Blocker #2)
+  overlayEnabled = true;
+  mountMode = 'composer';
+  portBUp = true;
+  exposeIdeWithFakeExt = true;
+  await ctrl.syncAllWindows();
+  assert.equal(fakeExtPageCtx.__AGUsageMonitorBridge, undefined, 'Unanchored fake extensionView page is never injected');
+  const fakeExtOriginRes = await fetch(`http://127.0.0.1:${port}/api/telemetry`, {
+    headers: { Origin: 'http://127.0.0.1:56299', 'X-Usage-Monitor-Token': token },
+  });
+  assert.equal(fakeExtOriginRes.status, 403, 'Unanchored fake extensionView page never receives dynamic HTTP origin grant');
+
+  // Rebind & RPC delivery navigation guards (Should Fix #5)
+  exposeIdeWithFakeExt = false;
+  mountMode = 'dual';
+  portAUp = true;
+  await ctrl.syncAllWindows();
+  // Trigger rebind mismatch: force port mismatch in bridge + navigate during rebind
+  ctxA.__AGUsageMonitorBridge.port = 1;
+  ctxA.__AGUsageMonitorBridge.rpcQueue = [{ id: 'rpc-1', path: '/api/telemetry', method: 'GET' }];
+  ctxA.__rpcDelivered = false;
+  triggerRebindNav = true;
+  const rebindRes = await ctrl.syncAllWindows();
+  assert.equal(rebindRes.aliveCount, 0, 'Failed rebind on navigated page does not count as alive');
+  assert.equal(ctxA.__rpcDelivered, false, 'Failed rebind aborts before RPC relay');
+  triggerRebindNav = false;
+
+  // Restore origin, test RPC delivery navigation guard specifically
+  ctxA.location.origin = 'http://127.0.0.1:56201';
+  ctxA.__AGUsageMonitorBridge.port = port;
+  ctxA.__AGUsageMonitorBridge.rpcQueue = [{ id: 'rpc-2', path: '/api/telemetry', method: 'GET' }];
+  ctxA.__rpcDelivered = false;
+  triggerDeliverNav = true;
+  const deliverRes = await ctrl.syncAllWindows();
+  assert.equal(deliverRes.aliveCount, 0, 'Navigated page during RPC delivery aborts cleanly');
+  assert.equal(ctxA.__rpcDelivered, false, 'RPC results are not delivered after mid-flight navigation');
+  triggerDeliverNav = false;
+
+  // Probe identity guard runs BEFORE draining rpcQueue (Round-2 P2 #5)
+  ctxA.location.origin = 'http://127.0.0.1:3000';
+  ctxA.__AGUsageMonitorBridge.rpcQueue = [{ id: 'rpc-preserved', path: '/api/telemetry', method: 'GET' }];
+  const mismatchProbeRes = await ctrl.syncAllWindows();
+  assert.equal(mismatchProbeRes.aliveCount, 0);
+  assert.equal(
+    ctxA.__AGUsageMonitorBridge.rpcQueue.length,
+    1,
+    'Mismatched window rpcQueue is NOT drained during probe'
+  );
+  assert.equal(ctxA.__AGUsageMonitorBridge.rpcQueue[0].id, 'rpc-preserved');
+  ctxA.location.origin = 'http://127.0.0.1:56201';
+  assert.equal(rebindRpcDelivered, false);
+});
+
+test('Window bridge round-2 review regressions: disable invalidates in-flight sync, stop aborts pending injection WS, rejected unanchored IDE chat does not hijack route, and multi-tunnel SSH failover uses per-target origin', async (t) => {
+  const { registerRemoteEndpoint, pruneStaleRemoteEndpoints } = await import(
+    '../backend/endpoint-registry.mjs'
+  );
+  t.after(() => pruneStaleRemoteEndpoints(new Set()));
+
+  // 1. Multi-tunnel SSH failover uses each registered target's own origin (Round-2 P1 #3)
+  {
+    pruneStaleRemoteEndpoints(new Set());
+    const ep = registerRemoteEndpoint({
+      origin: 'http://127.0.0.1:56301',
+      baseUrl: 'http://127.0.0.1:56301',
+      wsUrl: 'ws://127.0.0.1:9333/devtools/page/ssh-dead',
+      stableHostKey: 'multi-tunnel-host',
+      label: 'multi-tunnel-host',
+    });
+    registerRemoteEndpoint({
+      origin: 'http://127.0.0.1:56302',
+      baseUrl: 'http://127.0.0.1:56302',
+      wsUrl: 'ws://127.0.0.1:9333/devtools/page/ssh-live',
+      stableHostKey: 'multi-tunnel-host',
+      label: 'multi-tunnel-host',
+    });
+    // Force endpoint-wide origin to the first port so a shared expectedOrigin would fail on ssh-live (56302)
+    ep.origin = 'http://127.0.0.1:56301';
+    ep.baseUrl = 'http://127.0.0.1:56301';
+
+    class MultiTunnelWs {
+      constructor(url) {
+        this.url = url;
+        this.listeners = new Map();
+        queueMicrotask(() => {
+          if (this.url.endsWith('/ssh-dead')) {
+            this._emit('error', new Error('target dead'));
+          } else {
+            this._emit('open', {});
+          }
+        });
+      }
+      addEventListener(evt, fn) {
+        const arr = this.listeners.get(evt) || [];
+        arr.push(fn);
+        this.listeners.set(evt, arr);
+      }
+      _emit(evt, payload) {
+        for (const fn of this.listeners.get(evt) || []) fn(payload);
+      }
+      send(raw) {
+        const msg = JSON.parse(raw);
+        const liveCtx = vm.createContext({
+          window: {
+            location: { origin: 'http://127.0.0.1:56302', host: '127.0.0.1:56302', protocol: 'http:' },
+            __APP_CONFIG__: { csrfToken: 't2' },
+            fetch: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, from: '56302' }) }),
+          },
+        });
+        Promise.resolve(vm.runInContext(msg.params.expression, liveCtx)).then((val) => {
+          this._emit('message', { data: JSON.stringify({ id: msg.id, result: { result: { value: val } } }) });
+        });
+      }
+      close() {}
+    }
+
+    const rpcCtrl = createWindowBridgeController({
+      handleApiRequest: async () => ({ status: 200, body: '{}' }),
+      readAssetFn: async () => '',
+      WebSocketImpl: MultiTunnelWs,
+    });
+    const rpcData = await rpcCtrl.invokeRemoteWindowRpc(ep, 'GetUserStatus', {}, 2000);
+    assert.deepEqual(rpcData, { ok: true, from: '56302' }, 'Failover sibling on port 56302 succeeds with its own target origin');
+  }
+
+  // 2. Disable invalidates in-flight sync + stop({ disposeWindows: true }) aborts pending injection WS + rejected unanchored chat does not hijack workbench route
+  const rejectedConvId = '99999999-8888-7777-6666-555555555555';
+  const makeCtx = (href, appConfig, selectors = []) => {
+    const u = new URL(href);
+    const selSet = new Set(selectors);
+    const ctxObj = {
+      location: { origin: u.origin, pathname: u.pathname, search: u.search, href: u.href },
+      innerWidth: 1558,
+      innerHeight: 930,
+      __APP_CONFIG__: appConfig,
+      document: {
+        title: appConfig ? 'Antigravity' : 'Unrelated',
+        hidden: false,
+        querySelector: (sel) => (selSet.has(sel) ? {} : null),
+      },
+    };
+    ctxObj.window = ctxObj;
+    return vm.createContext(ctxObj);
+  };
+
+  const deskCtx = makeCtx(
+    'http://127.0.0.1:56311/',
+    { productName: 'Antigravity', appVersion: '2.40.0', csrfToken: 'csrf-311' },
+    ['[class*="@container/titlebar"]']
+  );
+  const wbCtx = makeCtx('vscode-file://vscode-app/c:/Antigravity%20IDE/workbench.html', null, []);
+  const fakeChatCtx = makeCtx(`http://127.0.0.1:56399/c/${rejectedConvId}?extensionView=true`, null, []);
+
+  let mode = 'disable-race';
+  const cdpSrv = http.createServer((req, res) => {
+    const p = cdpSrv.address().port;
+    const list =
+      mode === 'rejected-route'
+        ? [
+            {
+              id: 'WB-R2',
+              type: 'page',
+              url: 'vscode-file://vscode-app/c:/Antigravity%20IDE/workbench.html',
+              webSocketDebuggerUrl: `ws://127.0.0.1:${p}/devtools/page/WB-R2`,
+            },
+            {
+              id: 'FAKE-CHAT-R2',
+              type: 'page',
+              url: `http://127.0.0.1:56399/c/${rejectedConvId}?extensionView=true`,
+              webSocketDebuggerUrl: `ws://127.0.0.1:${p}/devtools/page/FAKE-CHAT-R2`,
+            },
+          ]
+        : [
+            {
+              id: 'DESK-R2',
+              type: 'page',
+              url: 'http://127.0.0.1:56311/',
+              webSocketDebuggerUrl: `ws://127.0.0.1:${p}/devtools/page/DESK-R2`,
+            },
+          ];
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(list));
+  });
+  await new Promise((r) => cdpSrv.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise((r) => cdpSrv.close(r)));
+
+  const ctxByPage = new Map([
+    ['DESK-R2', deskCtx],
+    ['WB-R2', wbCtx],
+    ['FAKE-CHAT-R2', fakeChatCtx],
+  ]);
+
+  let releasePendingWsOpen = null;
+  let holdNextDeskOpen = false;
+  let deskWsOpenCount = 0;
+
+  class ControllableWs {
+    constructor(url) {
+      this.pageId = String(url).split('/').pop();
+      this.listeners = new Map();
+      this.closed = false;
+      const fireOpen = () => {
+        if (!this.closed) this._emit('open', {});
+      };
+      if (this.pageId === 'DESK-R2' && holdNextDeskOpen) {
+        holdNextDeskOpen = false;
+        releasePendingWsOpen = fireOpen;
+      } else {
+        queueMicrotask(fireOpen);
+      }
+    }
+    addEventListener(evt, fn) {
+      const arr = this.listeners.get(evt) || [];
+      arr.push(fn);
+      this.listeners.set(evt, arr);
+    }
+    _emit(evt, payload) {
+      for (const fn of this.listeners.get(evt) || []) fn(payload);
+    }
+    send(raw) {
+      if (this.closed) return;
+      const msg = JSON.parse(raw);
+      if (this.pageId === 'DESK-R2') deskWsOpenCount += 1;
+      const ctx = ctxByPage.get(this.pageId);
+      const val = ctx ? vm.runInContext(msg.params.expression, ctx) : undefined;
+      queueMicrotask(() => {
+        if (!this.closed) {
+          this._emit('message', { data: JSON.stringify({ id: msg.id, result: { result: { value: val } } }) });
+        }
+      });
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+
+  let enabledFlag = true;
+  const prefetchedConvIds = [];
+  const mockAppJs = `
+    (() => {
+      const br = window.__AGUsageMonitorBridge;
+      window.__AGUsageMonitorOverlay = {
+        bundleVersion: br.bundleVersion,
+        ensureAlive: () => true,
+        getDockKind: () => 'flow',
+        dispose: () => { window.__disposed = true; },
+      };
+    })();
+  `;
+
+  const ctrl = createWindowBridgeController({
+    handleApiRequest: async (pathname, method, data) => {
+      if (pathname === '/api/telemetry') prefetchedConvIds.push(String(data?.conversationId || ''));
+      return { status: 200, contentType: 'application/json', body: '{"ok":true}' };
+    },
+    readAssetFn: async (rel) => (rel === 'styles.css' ? ':host{}' : mockAppJs),
+    getSettingsFn: () => ({ enableWindowOverlay: enabledFlag, windowMountMode: 'dual' }),
+    getBundleVersionFn: () => '1.3.4:20',
+    getLocalHubPortsFn: () => ({
+      allPorts: new Set([56311]),
+      httpPorts: new Set([56311]),
+      httpsPorts: new Set(),
+      csrfTokens: new Set(['csrf-311']),
+    }),
+    env: { ANTIGRAVITY_DEVTOOLS_PORT: String(cdpSrv.address().port) },
+    WebSocketImpl: ControllableWs,
+  });
+  t.after(() => ctrl.stop().catch(() => {}));
+
+  const { port } = await ctrl.ensureBridgeServer();
+
+  // 2a. Disable while an enabled sync is paused in classify -> must NOT authorize origin or inject (Round-2 P1 #1)
+  holdNextDeskOpen = true;
+  const inflightEnabledSync = ctrl.syncAllWindows();
+  await new Promise((r) => setTimeout(r, 15));
+  enabledFlag = false;
+  const disableSync = ctrl.notifySettingChanged(false);
+  releasePendingWsOpen?.();
+  await Promise.all([inflightEnabledSync, disableSync]);
+  const optAfterDisable = await fetch(`http://127.0.0.1:${port}/api/telemetry`, {
+    method: 'OPTIONS',
+    headers: { Origin: 'http://127.0.0.1:56311' },
+  });
+  assert.equal(optAfterDisable.status, 403, 'Aborted in-flight enabled sync never restores HTTP origin after disable');
+  assert.equal(deskCtx.__AGUsageMonitorBridge, undefined, 'Aborted in-flight enabled sync never injects after disable');
+
+  // 2b. stop({ disposeWindows: true }) while injection WS is still opening -> aborts WS, no orphaned overlay (Round-2 P1 #2)
+  delete deskCtx.__AGUsageMonitorOverlay;
+  delete deskCtx.__AGUsageMonitorBridge;
+  let wsCountForStopTest = 0;
+  let release3rd = null;
+  class StopRaceWs {
+    constructor(url) {
+      this.pageId = String(url).split('/').pop();
+      this.listeners = new Map();
+      this.closed = false;
+      wsCountForStopTest += 1;
+      const fireOpen = () => {
+        if (!this.closed) this._emit('open', {});
+      };
+      // 1st WS: classifyExpr, 2nd WS: probeExpr, 3rd WS: injectionScript
+      if (wsCountForStopTest === 3) {
+        release3rd = fireOpen;
+      } else {
+        queueMicrotask(fireOpen);
+      }
+    }
+    addEventListener(evt, fn) {
+      const arr = this.listeners.get(evt) || [];
+      arr.push(fn);
+      this.listeners.set(evt, arr);
+    }
+    _emit(evt, payload) {
+      for (const fn of this.listeners.get(evt) || []) fn(payload);
+    }
+    send(raw) {
+      if (this.closed) return;
+      const msg = JSON.parse(raw);
+      const ctx = ctxByPage.get(this.pageId);
+      const val = ctx ? vm.runInContext(msg.params.expression, ctx) : undefined;
+      queueMicrotask(() => {
+        if (!this.closed) {
+          this._emit('message', { data: JSON.stringify({ id: msg.id, result: { result: { value: val } } }) });
+        }
+      });
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+  const stopCtrl = createWindowBridgeController({
+    handleApiRequest: async () => ({ status: 200, contentType: 'application/json', body: '{"ok":true}' }),
+    readAssetFn: async (rel) => (rel === 'styles.css' ? ':host{}' : mockAppJs),
+    getSettingsFn: () => ({ enableWindowOverlay: true, windowMountMode: 'dual' }),
+    getBundleVersionFn: () => '1.3.4:21',
+    getLocalHubPortsFn: () => ({
+      allPorts: new Set([56311]),
+      httpPorts: new Set([56311]),
+      httpsPorts: new Set(),
+      csrfTokens: new Set(['csrf-311']),
+    }),
+    env: { ANTIGRAVITY_DEVTOOLS_PORT: String(cdpSrv.address().port) },
+    WebSocketImpl: StopRaceWs,
+  });
+  const pendingInjectSync = stopCtrl.syncAllWindows();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.ok(release3rd, 'Injection WebSocket is pending open before stop()');
+  await stopCtrl.stop({ disposeWindows: true });
+  release3rd?.();
+  await pendingInjectSync;
+  assert.equal(deskCtx.__AGUsageMonitorOverlay, undefined, 'stop({ disposeWindows: true }) leaves no orphaned overlay from pending injection WS');
+  assert.equal(stopCtrl.getBridgeInfo().running, false);
+
+  // 2c. Rejected unanchored IDE chat page does NOT hijack workbench route or telemetry prefetch (Round-2 P2 #4)
+  enabledFlag = true;
+  mode = 'rejected-route';
+  prefetchedConvIds.length = 0;
+  await ctrl.syncAllWindows();
+  assert.ok(
+    !prefetchedConvIds.includes(rejectedConvId),
+    'Rejected unanchored IDE chat UUID must not be used for workbench telemetry prefetch'
+  );
+  assert.notEqual(
+    wbCtx.__AGUsageMonitorBridge?.hostRouteCascadeId,
+    rejectedConvId,
+    'Rejected unanchored IDE chat UUID must not become workbench hostRouteCascadeId'
+  );
+
+  // 2d. Enabled-to-enabled mount-mode change via CDP RPC delivers its RPC response cleanly (Round-3 P2)
+  {
+    let curMountMode = 'dual';
+    let deliveredResponses = null;
+    const rpcDeskCtx = makeCtx(
+      'http://127.0.0.1:56322/',
+      { productName: 'Antigravity', appVersion: '2.40.0', csrfToken: 'csrf-322' },
+      ['[class*="@container/titlebar"]']
+    );
+    const rpcCdpSrv = http.createServer((req, res) => {
+      const p = rpcCdpSrv.address().port;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify([
+          {
+            id: 'DESK-RPC',
+            type: 'page',
+            url: 'http://127.0.0.1:56322/',
+            webSocketDebuggerUrl: `ws://127.0.0.1:${p}/devtools/page/DESK-RPC`,
+          },
+        ])
+      );
+    });
+    await new Promise((r) => rpcCdpSrv.listen(0, '127.0.0.1', r));
+    t.after(() => new Promise((r) => rpcCdpSrv.close(r)));
+
+    class RpcModeWs {
+      constructor() {
+        this.listeners = new Map();
+        queueMicrotask(() => this._emit('open', {}));
+      }
+      addEventListener(evt, fn) {
+        const arr = this.listeners.get(evt) || [];
+        arr.push(fn);
+        this.listeners.set(evt, arr);
+      }
+      _emit(evt, payload) {
+        for (const fn of this.listeners.get(evt) || []) fn(payload);
+      }
+      send(raw) {
+        const msg = JSON.parse(raw);
+        const val = vm.runInContext(msg.params.expression, rpcDeskCtx);
+        queueMicrotask(() =>
+          this._emit('message', { data: JSON.stringify({ id: msg.id, result: { result: { value: val } } }) })
+        );
+      }
+      close() {}
+    }
+
+    const rpcAppJs = `
+      (() => {
+        const br = window.__AGUsageMonitorBridge;
+        let curMode = br.mountMode;
+        window.__AGUsageMonitorOverlay = {
+          bundleVersion: br.bundleVersion,
+          ensureAlive: () => true,
+          getDockKind: () => curMode === 'composer' ? 'composer' : 'flow',
+          getMountMode: () => curMode,
+          applyMountMode: (m) => { curMode = m; },
+          updateBridge: (next) => { Object.assign(br, next); },
+          deliverRpc: (res) => { window.__deliveredRpc = res; },
+          dispose: () => { window.__disposed = true; },
+        };
+      })();
+    `;
+
+    let rpcCtrl = null;
+    let releaseBlockedRpc = null;
+    let blockNextTelemetryRpc = false;
+    rpcCtrl = createWindowBridgeController({
+      handleApiRequest: async (pathname, method, data) => {
+        if (pathname === '/api/settings' && method === 'POST') {
+          curMountMode = data.windowMountMode || curMountMode;
+          // Mirrors api-actions.mjs calling notifyWindowOverlaySetting(true) during CDP RPC execution
+          void rpcCtrl.notifySettingChanged(true);
+          return { status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, mode: curMountMode }) };
+        }
+        if (blockNextTelemetryRpc) {
+          await new Promise((resolve) => {
+            releaseBlockedRpc = resolve;
+          });
+        }
+        return { status: 200, contentType: 'application/json', body: '{"ok":true}' };
+      },
+      readAssetFn: async (rel) => (rel === 'styles.css' ? ':host{}' : rpcAppJs),
+      getSettingsFn: () => ({ enableWindowOverlay: true, windowMountMode: curMountMode }),
+      getBundleVersionFn: () => '1.3.4:30',
+      getLocalHubPortsFn: () => ({
+        allPorts: new Set([56322]),
+        httpPorts: new Set([56322]),
+        httpsPorts: new Set(),
+        csrfTokens: new Set(['csrf-322']),
+      }),
+      env: { ANTIGRAVITY_DEVTOOLS_PORT: String(rpcCdpSrv.address().port) },
+      WebSocketImpl: RpcModeWs,
+    });
+    t.after(() => {
+      releaseBlockedRpc?.();
+      return rpcCtrl.stop().catch(() => {});
+    });
+
+    await rpcCtrl.syncAllWindows();
+    rpcDeskCtx.__AGUsageMonitorBridge.rpcQueue = [
+      { id: 'set-mode-1', path: '/api/settings', method: 'POST', body: { windowMountMode: 'composer' } },
+    ];
+    await rpcCtrl.syncAllWindows();
+    deliveredResponses = rpcDeskCtx.__deliveredRpc;
+    assert.ok(Array.isArray(deliveredResponses) && deliveredResponses.length === 1, 'Enabled-to-enabled CDP settings RPC delivers response');
+    assert.equal(deliveredResponses[0].id, 'set-mode-1');
+    assert.equal(deliveredResponses[0].ok, true);
+
+    // 2e. stop({ disposeWindows: true }) does not hang behind a blocked RPC handler and disposes existing overlays promptly (Round-3 P1)
+    blockNextTelemetryRpc = true;
+    rpcDeskCtx.__disposed = false;
+    rpcDeskCtx.__AGUsageMonitorBridge.rpcQueue = [
+      { id: 'slow-rpc-1', path: '/api/telemetry', method: 'GET' },
+    ];
+    const slowSync = rpcCtrl.syncAllWindows();
+    await new Promise((r) => setTimeout(r, 25));
+    const stopStartMs = Date.now();
+    await rpcCtrl.stop({ disposeWindows: true });
+    const stopElapsedMs = Date.now() - stopStartMs;
+    assert.equal(rpcDeskCtx.__disposed, true, 'Existing overlay is disposed promptly even when a non-WS RPC handler is blocked');
+    assert.ok(stopElapsedMs < 1200, `stop({ disposeWindows: true }) finished within daemon budget (${stopElapsedMs}ms)`);
+    releaseBlockedRpc?.();
+    await slowSync;
   }
 });

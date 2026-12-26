@@ -304,3 +304,32 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.settings-mount-diag {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px var(--space-3);
+  margin-top: 2px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-hairline);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+
+.settings-mount-diag.is-warn {
+  border-color: color-mix(in srgb, var(--metric-warn) 38%, var(--border-hairline));
+  background: color-mix(in srgb, var(--surface-panel) 92%, var(--metric-warn) 6%);
+  color: var(--text-primary);
+}
+
+.settings-mount-diag[hidden] {
+  display: none !important;
+}
+
+.settings-mount-diag-text {
+  min-width: 0;
+  word-break: break-word;
+}

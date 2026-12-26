@@ -160,6 +160,7 @@ let lastPrefetchedUsageRevision = 0;
 let consumptionCacheScopeSig = '';
 const MAX_CONSUMPTION_RANGE_CACHE = 24;
 const MAX_CONVERSATION_VIEW_CACHE = 12;
+const MAX_CONVERSATION_VIEW_ROWS = 16_000;
 const CONSUMPTION_PRESET_KEYS = ['today', '24h', '7d', '14d', '30d', 'all'];
 const consumptionRangeCache = new Map();
 const conversationViewCache = new Map();
@@ -167,6 +168,7 @@ let lastReceivedSteps = null;
 let loopActive = false;
 let loopIntervalMs = 2000;
 let loopTickFn = null;
+let capsuleOnly = null;
 let settingsRevision = 0;
 let settingsWriteChain = Promise.resolve();
 const pendingSettingsMutations = new Map();
@@ -247,12 +249,18 @@ function recordConversationViewToCache(payload) {
         : null),
     stepRevision: String(payload.stepRevision || ''),
     cachedAtMs: Date.now(),
+    rowCount: active.recentSteps.length + (active.agents || []).reduce(
+      (n, agent) => n + (agent.isMain ? 0 : agent.recentSteps?.length || 0), 0),
   };
   conversationViewCache.delete(cidLower);
-  conversationViewCache.set(cidLower, entry);
-  while (conversationViewCache.size > MAX_CONVERSATION_VIEW_CACHE) {
-    conversationViewCache.delete(conversationViewCache.keys().next().value);
+  let retained = entry.rowCount;
+  for (const view of conversationViewCache.values()) retained += view.rowCount;
+  for (const [key, view] of conversationViewCache) {
+    if (conversationViewCache.size < MAX_CONVERSATION_VIEW_CACHE && retained <= MAX_CONVERSATION_VIEW_ROWS) break;
+    retained -= view.rowCount;
+    conversationViewCache.delete(key);
   }
+  conversationViewCache.set(cidLower, entry);
 }
 
 function resolveCachedConversationRootId(telemetry, effectiveConvId) {
@@ -504,6 +512,7 @@ function sameFloatingPanelState(a, b) {
 export function isEquivalentTelemetry(prev, next) {
   if (!prev || !next) return false;
   if (prev === next) return true;
+  if (prev.scope !== next.scope || prev.stepRevision !== next.stepRevision) return false;
 
   const sameArr = (a, b) => {
     if (a === b) return true;
@@ -606,7 +615,8 @@ export function isEquivalentTelemetry(prev, next) {
     Boolean(pWb?.argvConfigured) !== Boolean(nWb?.argvConfigured) ||
     Boolean(pWb?.launcherConfigured) !== Boolean(nWb?.launcherConfigured) ||
     Boolean(pWb?.canRelaunch) !== Boolean(nWb?.canRelaunch) ||
-    Number(pWb?.aliveCount || 0) !== Number(nWb?.aliveCount || 0)
+    Number(pWb?.aliveCount || 0) !== Number(nWb?.aliveCount || 0) ||
+    Number(pWb?.targets || 0) !== Number(nWb?.targets || 0)
   ) {
     return false;
   }
@@ -730,6 +740,11 @@ export function isEquivalentTelemetry(prev, next) {
       pa?.agentOrdinal !== na?.agentOrdinal ||
       (pa?.swarmState || '') !== (na?.swarmState || '') ||
       pa?.role !== na?.role ||
+      pa?.inputTokens !== na?.inputTokens ||
+      pa?.cacheReadTokens !== na?.cacheReadTokens ||
+      pa?.outputTokens !== na?.outputTokens ||
+      pa?.totalTokens !== na?.totalTokens ||
+      pa?.latestPromptTokens !== na?.latestPromptTokens ||
       pa?.stepCount !== na?.stepCount ||
       pa?.isRunning !== na?.isRunning ||
       pa?.liveActivity?.signature !== na?.liveActivity?.signature ||
@@ -1109,8 +1124,8 @@ export function resetTelemetryForEndpointSwitch() {
   });
 }
 
-export async function fetchTelemetry({ force = false } = {}) {
-  if (!force && activeForceCount > 0) {
+export async function fetchTelemetry({ force = false, routeChanged = false } = {}) {
+  if (!force && !routeChanged && activeForceCount > 0) {
     return telemetryStore.getState().telemetry;
   }
 
@@ -1136,6 +1151,7 @@ export async function fetchTelemetry({ force = false } = {}) {
     if (current.customEndMs > 0) params.set('endMs', String(current.customEndMs));
   }
   if (force) params.set('force', '1');
+  else if (overlay && capsuleOnly?.()) params.set('scope', 'capsule');
   params.set('stepDetails', 'display');
 
   if (force) {
@@ -1167,11 +1183,42 @@ function readDisplaySteps(payload) {
   if (!payload?.stepRevision || !Array.isArray(active?.recentSteps)) return null;
   return {
     revision: payload.stepRevision,
+    endpointId: payload.endpoint?.id || LOCAL_ENDPOINT_ID,
+    cascadeId: active.cascadeId,
+    agentIds: active.agents.map(agent => agent.agentId),
     recentSteps: active.recentSteps,
     agentSteps: active.agents.map((agent) => agent.recentSteps === active.recentSteps
       ? undefined
       : agent.recentSteps),
   };
+}
+
+function applyDisplayDelta(payload, previous) {
+  const { activeConversation: active, stepDelta: delta } = payload;
+  if (!previous || previous.revision !== delta.base || !payload.stepRevision ||
+      previous.endpointId !== (payload.endpoint?.id || LOCAL_ENDPOINT_ID) ||
+      previous.cascadeId !== active?.cascadeId || !Array.isArray(active?.agents) ||
+      previous.agentIds.length !== active.agents.length ||
+      !active.agents.every((agent, i) => agent.agentId === previous.agentIds[i]) ||
+      !Array.isArray(delta.patches) || delta.patches.length !== active.agents.length + 1) return false;
+
+  const groups = [previous.recentSteps, ...previous.agentSteps];
+  for (const [i, patch] of delta.patches.entries()) {
+    if (patch === null) continue;
+    const rows = groups[i];
+    const { start, remove, insert, before, after } = patch || {};
+    if (!rows || before !== rows.length || !Number.isInteger(start) || start < 0 ||
+        !Number.isInteger(remove) || remove < 0 || start + remove > before ||
+        !Array.isArray(insert) || before - remove + insert.length !== after ||
+        !insert.every(row => row && typeof row === 'object' && !Array.isArray(row))) return false;
+    groups[i] = rows.slice(0, start).concat(insert, rows.slice(start + remove));
+  }
+  active.recentSteps = groups[0];
+  active.agents.forEach((agent, i) => {
+    if (groups[i + 1]) agent.recentSteps = groups[i + 1];
+  });
+  delete payload.stepDelta;
+  return true;
 }
 
 async function requestTelemetry(params, force) {
@@ -1180,7 +1227,6 @@ async function requestTelemetry(params, force) {
   const reqRange = String(params.get('range') || '');
   const reqStartMs = Number(params.get('startMs') || 0);
   const reqEndMs = Number(params.get('endMs') || 0);
-  const startMs = Date.now();
 
   if (force) {
     activeForceCount += 1;
@@ -1192,12 +1238,22 @@ async function requestTelemetry(params, force) {
   }
 
   try {
-    const previousSteps = lastReceivedSteps || readDisplaySteps(telemetryStore.getState().telemetry);
+    const previousSteps = params.get('scope') === 'capsule' ? null :
+      lastReceivedSteps || readDisplaySteps(telemetryStore.getState().telemetry);
     params.set('stepRevision', previousSteps?.revision || '');
-    const payload = await callSidecarApi(`/api/telemetry?${params}`, {
+    if (previousSteps && !force) params.set('stepDelta', '1');
+    const read = () => callSidecarApi(`/api/telemetry?${params}`, {
       method: 'GET',
       abortKey: force ? 'telemetry-force' : 'telemetry-poll',
     });
+    let payload = await read();
+    if (reqSeq !== latestRequestSeq) return payload;
+    if (payload?.stepDelta && !applyDisplayDelta(payload, previousSteps)) {
+      params.delete('stepDelta');
+      params.set('stepRevision', '');
+      payload = await read();
+      if (payload?.stepDelta || payload?.stepsUnchanged) throw new Error('Invalid full step response');
+    }
 
     const active = payload?.activeConversation;
     if (payload?.stepsUnchanged) {
@@ -1213,7 +1269,7 @@ async function requestTelemetry(params, force) {
     if (reqSeq !== latestRequestSeq) {
       return payload;
     }
-    lastReceivedSteps = readDisplaySteps(payload);
+    if (payload.scope !== 'capsule') lastReceivedSteps = readDisplaySteps(payload);
 
     if (payload?.uiBundleVersion) {
       if (activeBundleVersion && activeBundleVersion !== payload.uiBundleVersion) {
@@ -1229,12 +1285,6 @@ async function requestTelemetry(params, force) {
       activeBundleVersion = payload.uiBundleVersion;
     }
     consecutivePollFailures = 0;
-
-    if (force) {
-      const remainingMs = 220 - (Date.now() - startMs);
-      if (remainingMs > 0) await new Promise((r) => setTimeout(r, remainingMs));
-      if (reqSeq !== latestRequestSeq) return payload;
-    }
 
     let resolvedPayload = reconcileIncomingTelemetrySettings(payload, reqSettingsRev);
     syncConsumptionCacheScope(resolvedPayload);
@@ -1429,7 +1479,7 @@ async function fetchConsumptionRangeSlice({
  */
 export async function selectConversation(
   nextConvId,
-  { hostRouteConversationId = undefined } = {}
+  { hostRouteConversationId = undefined, refreshAll = false } = {}
 ) {
   const switchSeq = ++latestConversationSwitchSeq;
   latestRequestSeq += 1;
@@ -1453,12 +1503,18 @@ export async function selectConversation(
   };
 
   const prevTelemetry = prevSt.telemetry;
+  if (capsuleOnly?.() || prevTelemetry?.scope === 'capsule') {
+    telemetryStore.setState(statePatch);
+    // This route has already invalidated the in-flight force response.
+    return fetchTelemetry({ routeChanged: true });
+  }
   const lookupRootId = resolveCachedConversationRootId(prevTelemetry, effectiveConvId);
   const cachedEntry = lookupRootId ? conversationViewCache.get(lookupRootId) : null;
   const cachedSteps =
     cachedEntry && cachedEntry.stepRevision
       ? readDisplaySteps({
           stepRevision: cachedEntry.stepRevision,
+          endpoint: prevTelemetry?.endpoint,
           activeConversation: cachedEntry.activeConversation,
         })
       : null;
@@ -1475,6 +1531,10 @@ export async function selectConversation(
   } else {
     telemetryStore.setState(statePatch);
   }
+
+  // On visibility restoration the account and running list also need a refresh.
+  // Keep the instant cached view, then share one request with the polling loop.
+  if (refreshAll) return fetchTelemetry({ routeChanged: true });
 
   const prevRequestOnlyId = String(prevTelemetry?.requestOnlyConversationId || '').trim().toLowerCase();
   const leavingRequestOnly = Boolean(
@@ -1982,38 +2042,56 @@ export async function triggerPluginUpdate() {
   return res;
 }
 
-export function startAsyncTelemetryLoop(intervalMs = 2000) {
+export function startAsyncTelemetryLoop(intervalMs = 2000, { useCapsule, initialDelay = 0 } = {}) {
   stopAsyncTelemetryLoop();
   loopActive = true;
   loopIntervalMs = intervalMs;
+  capsuleOnly = useCapsule;
 
   const resolveNextDelay = () => {
+    const tel = telemetryStore.getState().telemetry;
+    const running = tel?.runningConversations?.length || tel?.activeConversation?.isRunning ||
+      tel?.activeConversation?.aggregated?.isRunning;
     if (isWindowOverlayMode() && typeof document !== 'undefined' && document.hidden) {
       return Math.max(loopIntervalMs, 8000);
     }
+    // Keep the normal probe cadence while idle: even background agents can
+    // start without a local input event. Only accelerate visible live detail.
+    if (running && !capsuleOnly?.() && !consecutivePollFailures) return Math.min(loopIntervalMs, 1500);
     return loopIntervalMs;
   };
 
+  let tickSequence = 0;
   const tick = async () => {
+    if (!loopActive || loopTickFn !== tick) return;
     pollTimer = null;
-    if (!loopActive) return;
+    const sequence = ++tickSequence;
     await fetchTelemetry({ force: false });
-    if (!loopActive || activeForceCount > 0) return;
+    if (!loopActive || loopTickFn !== tick || sequence !== tickSequence || activeForceCount > 0) return;
     if (!pollTimer) {
       pollTimer = setTimeout(tick, resolveNextDelay());
     }
   };
   loopTickFn = tick;
 
-  tick();
+  if (initialDelay > 0) pollTimer = setTimeout(tick, Math.min(initialDelay, intervalMs));
+  else tick();
   return () => {
-    stopAsyncTelemetryLoop();
+    if (loopTickFn === tick) stopAsyncTelemetryLoop();
   };
+}
+
+export function wakeTelemetryLoop() {
+  if (!loopActive || !loopTickFn || activeForceCount > 0) return;
+  if (pollTimer) clearTimeout(pollTimer);
+  void loopTickFn();
 }
 
 export function stopAsyncTelemetryLoop() {
   loopActive = false;
+  capsuleOnly = null;
   loopTickFn = null;
+  inFlightTelemetryPoll = null;
   latestRequestSeq += 1;
   if (pollTimer) {
     clearTimeout(pollTimer);

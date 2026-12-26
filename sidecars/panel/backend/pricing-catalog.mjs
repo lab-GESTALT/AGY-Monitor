@@ -11,6 +11,12 @@
 
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import {
+  getGeminiElementSiblingCatalogKey,
+  normalizeGeminiElementCatalogModelId,
+  normalizeGeminiElementLabel,
+  normalizeGeminiElementShortName,
+} from '../shared/model-name-normalization.mjs';
 import { parseIsoMs } from '../trajectory-metrics.mjs';
 import {
   DEFAULT_ARCHIVE_FALLBACK_URL,
@@ -262,6 +268,29 @@ function sanitizeOptionalImageOutputRate(val) {
   return typeof val === 'number' && Number.isFinite(val) && val > 0 && val <= 10000 ? val : null;
 }
 
+/**
+ * 校验并归一化长上下文阶梯费率配置（`promptTokens > threshold` 时整步启用该费率）。
+ */
+function sanitizeLongContextRate(rawLc) {
+  if (!isValidPricingRateTriplet(rawLc)) return null;
+  if (
+    typeof rawLc.threshold !== 'number' ||
+    !Number.isFinite(rawLc.threshold) ||
+    rawLc.threshold <= 0 ||
+    rawLc.threshold > 100_000_000
+  ) {
+    return null;
+  }
+  const imageOutput = sanitizeOptionalImageOutputRate(rawLc.imageOutput);
+  return {
+    threshold: Math.floor(rawLc.threshold),
+    input: rawLc.input,
+    cache: rawLc.cache,
+    output: rawLc.output,
+    ...(imageOutput !== null ? { imageOutput } : {}),
+  };
+}
+
 function sanitizePricingPhase(rawPhase) {
   if (!isValidPricingRateTriplet(rawPhase)) return null;
   let from = null;
@@ -285,6 +314,7 @@ function sanitizePricingPhase(rawPhase) {
   if (from === null && until === null) return null;
   if (fromMs >= untilMs) return null;
   const imageOutput = sanitizeOptionalImageOutputRate(rawPhase.imageOutput);
+  const longContext = sanitizeLongContextRate(rawPhase.longContext);
   return {
     ...(from !== null ? { from, fromMs } : {}),
     ...(until !== null ? { until, untilMs } : {}),
@@ -292,6 +322,7 @@ function sanitizePricingPhase(rawPhase) {
     cache: rawPhase.cache,
     output: rawPhase.output,
     ...(imageOutput !== null ? { imageOutput } : {}),
+    ...(longContext !== null ? { longContext } : {}),
   };
 }
 
@@ -341,16 +372,35 @@ export function sanitizeCatalogPayload(raw) {
         }
       }
       const imageOutput = sanitizeOptionalImageOutputRate(v.imageOutput);
+      const longContext = sanitizeLongContextRate(v.longContext);
       pricing[key] = {
         input: v.input,
         cache: v.cache,
         output: v.output,
         ...(imageOutput !== null ? { imageOutput } : {}),
-        short: String(v.short).trim(),
+        ...(longContext !== null ? { longContext } : {}),
+        short: normalizeGeminiElementShortName(String(v.short).trim()),
         family: normalizeModelFamily(v.family),
         ...(phases ? { phases } : {}),
       };
       validPricingCount++;
+    }
+    // 逐层双向补齐六个 Gemini 元素代号的带 4 / 无 4 别名，防止云端只更新其中一侧导致本地另一侧残留旧单价
+    for (const [key, entry] of Object.entries(pricing)) {
+      const siblingKey = getGeminiElementSiblingCatalogKey(key);
+      if (!siblingKey || Object.prototype.hasOwnProperty.call(pricing, siblingKey)) continue;
+      pricing[siblingKey] = {
+        ...entry,
+        ...(entry.longContext ? { longContext: { ...entry.longContext } } : {}),
+        ...(Array.isArray(entry.phases)
+          ? {
+              phases: entry.phases.map((ph) => ({
+                ...ph,
+                ...(ph.longContext ? { longContext: { ...ph.longContext } } : {}),
+              })),
+            }
+          : {}),
+      };
     }
   }
 
@@ -361,8 +411,8 @@ export function sanitizeCatalogPayload(raw) {
       const key = String(k || '').trim();
       if (!key || !isValidPlaceholderEntry(v)) continue;
       placeholders[key] = {
-        modelId: String(v.modelId).trim(),
-        label: String(v.label).trim(),
+        modelId: normalizeGeminiElementCatalogModelId(String(v.modelId).trim()),
+        label: normalizeGeminiElementLabel(String(v.label).trim()),
       };
       validPlaceholderCount++;
     }
@@ -419,9 +469,15 @@ export function rebuildActiveCatalog() {
   const localUpdatedMs = parseIsoMs(localCat?.updatedAt);
   const remoteUpdatedMs = parseIsoMs(remoteCat?.updatedAt);
 
+  const sameCatalogRevision =
+    Boolean(localCat && remoteCat) &&
+    localUpdatedMs === remoteUpdatedMs &&
+    Boolean(localCat.catalogVersion) &&
+    localCat.catalogVersion === remoteCat.catalogVersion;
+
   const layers = [];
   if (localCat && remoteCat) {
-    if (localUpdatedMs > remoteUpdatedMs) {
+    if (localUpdatedMs > remoteUpdatedMs || sameCatalogRevision) {
       layers.push({ kind: 'remote', cat: remoteCat }, { kind: 'local', cat: localCat });
     } else {
       layers.push({ kind: 'local', cat: localCat }, { kind: 'remote', cat: remoteCat });
@@ -451,13 +507,47 @@ export function rebuildActiveCatalog() {
     ? `https://codeload.github.com/${customForkRepo}/zip/refs/heads/main`
     : DEFAULT_ARCHIVE_FALLBACK_URL;
 
+  const mergeEntryWithPrev = (prev, next) => {
+    if (!prev || typeof prev !== 'object') return next;
+    let merged = next;
+    if (prev.imageOutput !== undefined && merged.imageOutput === undefined) {
+      merged = { ...merged, imageOutput: prev.imageOutput };
+    }
+    const sameBaseRates =
+      prev.input === merged.input &&
+      prev.cache === merged.cache &&
+      prev.output === merged.output;
+    if (sameBaseRates && prev.longContext && merged.longContext === undefined) {
+      merged = { ...merged, longContext: prev.longContext };
+    }
+    if (Array.isArray(prev.phases) && Array.isArray(merged.phases)) {
+      let phasesChanged = false;
+      const nextPhases = merged.phases.map((ph) => {
+        if (!ph || ph.longContext !== undefined) return ph;
+        const matchedPrev = prev.phases.find(
+          (p) =>
+            p &&
+            p.longContext &&
+            p.from === ph.from &&
+            p.until === ph.until &&
+            p.input === ph.input &&
+            p.cache === ph.cache &&
+            p.output === ph.output
+        );
+        if (!matchedPrev) return ph;
+        phasesChanged = true;
+        return { ...ph, longContext: matchedPrev.longContext };
+      });
+      if (phasesChanged) {
+        merged = { ...merged, phases: nextPhases };
+      }
+    }
+    return merged;
+  };
+
   for (const { kind, cat } of layers) {
     for (const [pk, pv] of Object.entries(cat.pricing)) {
-      const prevImgOut = nextPricing[pk]?.imageOutput;
-      nextPricing[pk] =
-        prevImgOut !== undefined && pv.imageOutput === undefined
-          ? { ...pv, imageOutput: prevImgOut }
-          : pv;
+      nextPricing[pk] = mergeEntryWithPrev(nextPricing[pk], pv);
     }
     Object.assign(nextPlaceholders, cat.placeholders);
     if (kind === 'remote' || cat.catalogVersion || cat.updatedAt) {
@@ -472,11 +562,15 @@ export function rebuildActiveCatalog() {
     );
     const shouldAcceptCatalogReleaseMeta = !customForkRepo || isFromCustomFork;
     if (shouldAcceptCatalogReleaseMeta && cat.latestPluginVersion) {
-      // 以当前更高优先级层的 latestPluginVersion 为准，但永不低于本地已安装版本；自定义 Fork 忽略上游版本号
-      latestPluginVersion =
-        compareSemver(cat.latestPluginVersion, installedVersion) > 0
-          ? cat.latestPluginVersion
+      // 以当前更高优先级层的 latestPluginVersion 为准，但永不低于已安装版本或前层更高版本；自定义 Fork 忽略上游版本号
+      const floorVersion =
+        sameCatalogRevision && compareSemver(latestPluginVersion, installedVersion) > 0
+          ? latestPluginVersion
           : installedVersion;
+      latestPluginVersion =
+        compareSemver(cat.latestPluginVersion, floorVersion) > 0
+          ? cat.latestPluginVersion
+          : floorVersion;
     }
     if (shouldAcceptCatalogReleaseMeta) {
       if (cat.hasReleaseUrl) releaseUrl = cat.releaseUrl;

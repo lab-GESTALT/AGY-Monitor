@@ -112,6 +112,7 @@ function projectDisplayStep(st) {
 }
 
 const MAX_DISPLAY_STEP_CACHE_ENTRIES = 16;
+const MAX_DISPLAY_CACHE_ROWS = 24_000;
 const displayStepsCache = new Map();
 const displayStepFields = Object.keys(projectDisplayStep({ anomaly: true, anomalySig: '' })).filter(
   (k) => k !== 'anomaly'
@@ -147,26 +148,39 @@ function stripEndpointField(data) {
   return rest;
 }
 
-function haveSameDisplaySteps(previous, current) {
-  if (!previous || !current) return previous === current;
-  if (previous.length !== current.length) return false;
-  for (let i = 0; i < current.length; i++) {
-    const before = previous[i];
-    const after = current[i];
-    for (const key of displayStepFields) {
-      if (before[key] !== after[key]) return false;
-    }
+function sameDisplayRow(a, b) {
+  for (const key of displayStepFields) {
+    if (a[key] !== b[key]) return false;
   }
-  return true;
+  return a.anomaly === b.anomaly || isDeepStrictEqual(a.anomaly, b.anomaly);
 }
 
-function projectDisplayTelemetry(payload, requestedRevision) {
+// One contiguous replacement per agent. Rows are newest-first, so an append
+// normally shares the entire suffix. Never assume timestamps or indices are unique.
+function projectDisplayRows(old, rows) {
+  if (!old || !rows) return { rows: rows?.map(projectDisplayStep), patch: null };
+  const limit = Math.min(old.length, rows.length);
+  let start = 0;
+  while (start < limit && sameDisplayRow(old[start], rows[start])) start++;
+  if (start === old.length && start === rows.length) return { rows: old, patch: null };
+  let tail = 0;
+  while (tail < limit - start &&
+      sameDisplayRow(old[old.length - 1 - tail], rows[rows.length - 1 - tail])) tail++;
+  const insert = rows.slice(start, rows.length - tail).map(projectDisplayStep);
+  return {
+    rows: old.slice(0, start).concat(insert, old.slice(old.length - tail)),
+    patch: { start, remove: old.length - start - tail, insert, before: old.length, after: rows.length },
+  };
+}
+
+function projectDisplayTelemetry(payload, requestedRevision, allowDelta) {
   const active = payload.activeConversation;
   const agents = active.agents;
   const endpointKey = payload.endpoint?.id || LOCAL_ENDPOINT_ID;
   const sourceSteps = [active.recentSteps, ...agents.map((agent) => agent.recentSteps)];
   let projected;
   let revision;
+  let stepDelta;
   if (typeof requestedRevision === 'string') {
     const cacheKey = `${endpointKey}::${active.cascadeId || '__empty__'}`;
     const scope = [
@@ -175,38 +189,54 @@ function projectDisplayTelemetry(payload, requestedRevision) {
       ...agents.map((agent) => agent.agentId),
     ];
     const previous = displayStepsCache.get(cacheKey);
-    if (previous && isDeepStrictEqual(scope, previous.scope) &&
-        sourceSteps.every((steps, index) => (steps && previous.sources[index]?.deref() === steps) ||
-          haveSameDisplaySteps(previous.steps[index], steps))) {
-      ({ revision, steps: projected } = previous);
-      previous.sources = sourceSteps.map((steps) => steps ? new WeakRef(steps) : undefined);
-      displayStepsCache.delete(cacheKey);
-      displayStepsCache.set(cacheKey, previous);
-    } else {
-      revision = randomUUID();
-      projected = sourceSteps.map((steps) => steps?.map(projectDisplayStep));
-      if (!displayStepsCache.has(cacheKey) && displayStepsCache.size >= MAX_DISPLAY_STEP_CACHE_ENTRIES) {
-        displayStepsCache.delete(displayStepsCache.keys().next().value);
+    const base = previous && isDeepStrictEqual(scope, previous.scope) ? previous : null;
+    const slices = sourceSteps.map((rows, i) => {
+      if (base && rows && base.sources[i]?.deref() === rows) {
+        return { rows: base.steps[i], patch: null };
       }
-      displayStepsCache.delete(cacheKey);
-      displayStepsCache.set(cacheKey, {
-        scope,
-        steps: projected,
-        revision,
-        sources: sourceSteps.map((steps) => steps ? new WeakRef(steps) : undefined),
-      });
+      return projectDisplayRows(base?.steps[i], rows);
+    });
+    projected = slices.map(slice => slice.rows);
+    const unchanged = base && projected.every((rows, i) => rows === base.steps[i]);
+    revision = unchanged ? base.revision : randomUUID();
+    if (!unchanged && allowDelta && base && requestedRevision === base.revision &&
+        projected.every((rows, i) => Boolean(rows) === Boolean(base.steps[i]))) {
+      const patches = slices.map(slice => slice.patch);
+      const edits = patches.reduce((n, patch) => n + (patch?.insert.length || 0), 0);
+      const total = projected.reduce((n, rows) => n + (rows?.length || 0), 0);
+      if (edits <= 128 && edits * 2 < total) {
+        stepDelta = { base: base.revision, patches };
+      }
     }
+    displayStepsCache.delete(cacheKey);
+    const rowCount = projected.reduce((n, rows) => n + (rows?.length || 0), 0);
+    let retained = rowCount;
+    for (const entry of displayStepsCache.values()) retained += entry.rowCount;
+    // Always keep the current revision, including one exceptionally long session.
+    for (const [key, entry] of displayStepsCache) {
+      if (displayStepsCache.size < MAX_DISPLAY_STEP_CACHE_ENTRIES && retained <= MAX_DISPLAY_CACHE_ROWS) break;
+      retained -= entry.rowCount;
+      displayStepsCache.delete(key);
+    }
+    displayStepsCache.set(cacheKey, {
+      rowCount,
+      scope,
+      steps: projected,
+      revision,
+      sources: sourceSteps.map((steps) => steps ? new WeakRef(steps) : undefined),
+    });
   }
   projected ||= sourceSteps.map((steps) => steps?.map(projectDisplayStep));
   const stepsUnchanged = revision !== undefined && requestedRevision === revision;
   return {
     ...payload,
     ...(revision ? { stepRevision: revision, stepsUnchanged } : {}),
+    ...(stepDelta ? { stepDelta } : {}),
     activeConversation: {
       ...active,
-      recentSteps: stepsUnchanged ? undefined : projected[0],
+      recentSteps: stepsUnchanged || stepDelta ? undefined : projected[0],
       agents: agents.map((agent, index) => projected[index + 1]
-        ? { ...agent, recentSteps: stepsUnchanged ? undefined : projected[index + 1] }
+        ? { ...agent, recentSteps: stepsUnchanged || stepDelta ? undefined : projected[index + 1] }
         : agent),
     },
   };
@@ -229,18 +259,20 @@ export async function executeTelemetryAction(data, opts = {}) {
       await ensureLsEndpointDiscovered({ force: false });
     }
     if (isRemote || lsRuntimeEndpoint.baseUrl) {
-      if (force && Date.now() - cloudSyncState.lastAttemptMs > 15_000) {
+      const shouldForceCloud = force && Date.now() - cloudSyncState.lastAttemptMs > 15_000;
+      if (!isRemote && shouldForceCloud) {
         await Promise.race([
           syncCloudCatalog({ force: true }).catch(() => {}),
           new Promise((r) => setTimeout(r, 1200)),
         ]);
       } else {
-        syncCloudCatalog({ force: false }).catch(() => {});
+        syncCloudCatalog({ force: shouldForceCloud }).catch(() => {});
       }
     }
   }
   const rawScope = String(data?.scope || '').trim();
   const scope =
+    rawScope === 'capsule' ||
     rawScope === 'consumption' ||
     rawScope === 'consumption-presets' ||
     rawScope === 'conversation'
@@ -289,8 +321,8 @@ export async function executeTelemetryAction(data, opts = {}) {
   const isScopedConsumptionPayload =
     payload?.scope === 'consumption' || payload?.scope === 'consumption-presets';
   const responsePayload =
-    !isScopedConsumptionPayload && data?.stepDetails === 'display'
-      ? projectDisplayTelemetry(payload, data.stepRevision)
+    payload?.scope !== 'capsule' && !isScopedConsumptionPayload && data?.stepDetails === 'display'
+      ? projectDisplayTelemetry(payload, data.stepRevision, data.stepDelta === '1')
       : payload;
   return {
     status: 200,

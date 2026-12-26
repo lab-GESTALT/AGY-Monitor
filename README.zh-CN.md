@@ -23,7 +23,11 @@
 
 <br />
 
-<img src="assets/screenshots/hero-live.png" alt="AGY Monitor 实时监控浮窗" width="100%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hero-live-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/hero-live.png" />
+  <img src="assets/screenshots/hero-live.png" alt="AGY Monitor 实时监控浮窗" width="100%" />
+</picture>
 
 <br />
 
@@ -50,14 +54,22 @@
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="assets/screenshots/capsule-hover.png" alt="输入框胶囊与悬浮速览" width="100%" />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/capsule-hover-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/capsule-hover.png" />
+        <img src="assets/screenshots/capsule-hover.png" alt="输入框胶囊与悬浮速览" width="100%" />
+      </picture>
       <br />
       <b>输入框胶囊与悬浮速览</b>
       <br />
       <sub>默认挂载于输入框工具栏（亦支持切换至顶栏），常显实时速度、首字延迟、缓存命中率与上下文环，悬停即见 4 格速览与 10 通道上下文条</sub>
     </td>
     <td align="center" width="50%">
-      <img src="assets/screenshots/popover-live.png" alt="实时监控浮窗" width="100%" />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/popover-live-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/popover-live.png" />
+        <img src="assets/screenshots/popover-live.png" alt="实时监控浮窗" width="100%" />
+      </picture>
       <br />
       <b>实时监控浮窗</b>
       <br />
@@ -66,18 +78,26 @@
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="assets/screenshots/popover-analytics.png" alt="用量统计面板" width="100%" />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/popover-analytics-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/popover-analytics.png" />
+        <img src="assets/screenshots/popover-analytics.png" alt="用量统计面板" width="100%" />
+      </picture>
       <br />
       <b>用量统计</b>
       <br />
       <sub>支持今天 / 24 小时 / 7 天 / 14 天 / 30 天 / 半年热力图与自定义周期，提供 Token 构成条、平滑趋势曲线与可排序模型用量表</sub>
     </td>
     <td align="center" width="50%">
-      <img src="assets/screenshots/sidebar-live.png" alt="右侧辅助栏完整视图" width="100%" />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/floating-live-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/floating-live.png" />
+        <img src="assets/screenshots/floating-live.png" alt="页内悬浮窗" width="100%" />
+      </picture>
       <br />
-      <b>右侧辅助栏视图</b>
+      <b>页内悬浮窗</b>
       <br />
-      <sub>宽屏辅助栏常驻监控，完整呈现会话总览、上下文分布与居中对齐的调用明细</sub>
+      <sub>紧凑贴紧右下角边界的页内悬浮监控面板，支持拖拽定位、边缘缩放、锁定/还原与收起为迷你浮标</sub>
     </td>
   </tr>
 </table>
@@ -89,13 +109,13 @@
 ### 1. 输入框 / 顶栏状态胶囊、悬浮速览与页内悬浮窗
 - **无侵入轻量挂载**：通过本地 CDP 在内存层渲染，**绝不修改**宿主 `app.asar` 安装包。
 - **输入框优先胶囊与悬浮速览**：默认采用**输入框胶囊**（亦可在偏好设置切换为**顶部栏胶囊**停靠至顶栏），紧凑展示实时吐字速度、首字延迟、缓存命中率与上下文环；鼠标悬停展开 4 格实时速览与 10 通道上下文分布，点击开启完整三栏面板，右键快速刷新。
-- **页内悬浮窗与迷你浮标**：支持将完整三栏面板固定为**页内悬浮窗**，默认以紧凑尺寸贴合右下角并自动跨重启记忆位置、尺寸、锁定与收起状态；支持拖拽移动、边缘缩放、位置尺寸锁定/还原，以及一键收起为可拖拽迷你浮标（持续显示状态、实时速度与上下文占比）。
+- **页内悬浮窗与迷你浮标**：支持将完整三栏面板固定为**页内悬浮窗**，默认以紧凑尺寸贴紧右下角边界并自动跨重启记忆位置、尺寸、锁定与收起状态；支持拖拽移动、边缘缩放、位置尺寸锁定/还原，以及一键收起为可拖拽迷你浮标（持续显示状态、实时速度与上下文占比）。
 
 ### 2. 「实时监控」：纯吐字 TPS + 上下文拆解 + 2×2 四维趋势
 - **纯吐字速度与中位数聚合**：扣除原生首字等待并过滤极短解码、缓冲突发与异常高值，以有效单步速率的**中位数**真实反映纯吐字吞吐，同时汇总首字延迟、缓存命中率与预估费用。
 - **10 类上下文窗口构成**：清晰拆分模型回复、工具结果、用户消息、子代理通知、压缩摘要、系统提示词、系统工具、MCP 工具、Skill 与用户规则，悬停任意分段即时高亮读数，支持主代理与子代理/蜂群切换查看。
 - **单层滚动与调用明细三态切换（列表 / 曲线 / 点阵）**：会话总览与调用明细整合为统一单层滚动；默认展示全列居中、可排序的调用明细表（支持代理范围与模型多选内联筛选及 `.xlsx` / Markdown 导出），并可一键切换至最近 24 步的 2×2 平滑曲线或同步点阵趋势。
-- **保留思考强度的模型名称**：提供**简洁**（如 `4-neon-high`）与**完整**（如 `gemini-4-neon-high`）两档模型名称显示，两种模式下均统一保留思考强度尾标。
+- **保留思考强度的模型名称**：提供**简洁**（如 `neon high`）与**完整**（如 `gemini-neon high`）两档模型名称显示，两种模式下均统一保留思考强度尾标。
 
 ### 3. 「用量统计」：时间趋势 + 半年热力图 + 可排序模型明细表
 - **灵活周期切换**：内置 **今天、24 小时、7 天、14 天、30 天、全部、自定义** 时间窗口。
@@ -113,8 +133,8 @@
 
 | 运行环境 | 状态展示 | 监控面板 | 离线历史读取 | 修改 `app.asar` |
 | :--- | :---: | :---: | :---: | :---: |
-| **Antigravity 2.0 桌面端** | 输入框 / 顶栏胶囊 | 悬浮窗 + 右侧辅助栏 | 支持 | 否 |
-| **Antigravity IDE** | 输入框 / 顶栏胶囊 | 点击胶囊展开 | 支持 | 否 |
+| **Antigravity 2.0 桌面端** | 输入框 / 顶栏胶囊 | 悬浮窗 / 页内悬浮窗 + 右侧辅助栏 | 支持 | 否 |
+| **Antigravity IDE** | 输入框 / 顶栏胶囊 | 胶囊浮窗 / 页内悬浮窗 | 支持 | 否 |
 | **Antigravity CLI (`agy`) / ACP** | 终端 `statusLine` | 独立 Web（`--port`） | 支持 | 否 |
 | **SSH 远程 / 无头服务器** | 按远端窗口独立隔离 | 悬浮窗 / 带鉴权独立 Web | 支持 | 否 |
 

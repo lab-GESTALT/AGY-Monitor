@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 export async function startBridgeDaemon() {
   const [
     { bootBundleVersion, bootWindowBridgeRuntime, setStandalonePortListener },
-    { SETTINGS_FILE, computeRuntimeCodeVersion, loadSettings, normalizeStandalonePort, pluginUpdateState },
+    { SETTINGS_FILE, computeRuntimeCodeVersion, loadSettings, normalizeStandalonePort, pluginUpdateState, watchRuntimeCodeChanges },
     { createStandaloneWebServer, parseStandaloneCliArgs },
   ] = await Promise.all([
     import('./backend/api-actions.mjs'),
@@ -43,6 +43,7 @@ export async function startBridgeDaemon() {
     onRestart: triggerRestart,
   });
 
+  const stopCodeWatch = watchRuntimeCodeChanges();
   const driftWatchTimer = setInterval(() => {
     if (shuttingDown || pluginUpdateState.isUpdating) return;
     try {
@@ -114,6 +115,7 @@ export async function startBridgeDaemon() {
     if (shuttingDown) return;
     shuttingDown = true;
     clearInterval(driftWatchTimer);
+    stopCodeWatch();
     if (envPinnedPort === null) unwatchFile(SETTINGS_FILE, reconcilePersistedPort);
     setStandalonePortListener(null);
     const forceTimer = setTimeout(() => {

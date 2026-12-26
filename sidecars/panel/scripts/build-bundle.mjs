@@ -245,9 +245,10 @@ function recordExportedDeclarationIdent(source, declKeywordIdx, onExport) {
  * @param {string} source
  * @param {(specifier: string, clause: string) => void} [onImport]
  * @param {(name: string, isClauseExport: boolean) => void} [onExport]
+ * @param {boolean} [compact] Drop ordinary comments and indentation when bundling.
  * @returns {string}
  */
-export function stripModuleSyntax(source, onImport, onExport) {
+export function stripModuleSyntax(source, onImport, onExport, compact = false) {
   const len = source.length;
   let out = '';
   let i = 0;
@@ -292,6 +293,15 @@ export function stripModuleSyntax(source, onImport, onExport) {
 
     // Whitespace
     if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+      // Only trim indentation in executable code. Preserve newlines (ASI) and
+      // never touch whitespace inside template, string or regexp literals.
+      if (compact && ch === '\n') {
+        while (source[i + 1] === ' ' || source[i + 1] === '\t') i++;
+        let end = out.length;
+        while (end && (out[end - 1] === ' ' || out[end - 1] === '\t')) end--;
+        if (end !== out.length) out = out.slice(0, end);
+        if (out.endsWith('\n')) { i++; continue; }
+      }
       out += ch;
       i += 1;
       continue;
@@ -301,7 +311,8 @@ export function stripModuleSyntax(source, onImport, onExport) {
     if (ch === '/' && source[i + 1] === '/') {
       let end = i + 2;
       while (end < len && source[end] !== '\n') end += 1;
-      out += source.slice(i, end);
+      const comment = source.slice(i, end);
+      if (!compact || /@license|copyright|@preserve/i.test(comment)) out += comment;
       i = end;
       continue;
     }
@@ -311,7 +322,12 @@ export function stripModuleSyntax(source, onImport, onExport) {
       let end = i + 2;
       while (end < len && !(source[end] === '*' && source[end + 1] === '/')) end += 1;
       end = Math.min(len, end + 2);
-      out += source.slice(i, end);
+      const comment = source.slice(i, end);
+      if (!compact || comment.startsWith('/*!') || /@license|copyright|@preserve/i.test(comment)) {
+        out += comment;
+      } else {
+        out += /[\r\n]/.test(comment) ? '\n' : ' ';
+      }
       i = end;
       continue;
     }
@@ -581,6 +597,7 @@ export function buildBundle(panelDir = PANEL_DIR) {
       .join('\n\n') + '\n';
 
   const jsOrder = [
+    'shared/model-name-normalization.mjs',
     'shared/settings-normalization.mjs',
     'shared/telemetry-display-rules.mjs',
     'shared/window-bridge-protocol.mjs',
@@ -671,7 +688,8 @@ export function buildBundle(panelDir = PANEL_DIR) {
             return;
           }
           moduleLocalExports.set(name, localName);
-        }
+        },
+        true
       );
       exportsByPath.set(path, moduleExportedNames);
       const exportEntries = [...moduleLocalExports.entries()];

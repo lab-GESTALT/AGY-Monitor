@@ -173,17 +173,35 @@ async function postLsRpcOnce(baseUrl, csrfToken, method, body, timeoutMs) {
 
 const REMOTE_TIER2_MIN_REMAINING_MS = 1500;
 
+/**
+ * 判断远端端点当前是否具备尝试 Tier-1（本机回环直连）的条件。
+ * 供 `ls-rpc.mjs` 与 `telemetry-builder.mjs` 共用，确保冷启动熔断判定与实际传输条件完全一致。
+ *
+ * @param {object|null|undefined} endpoint
+ * @returns {boolean}
+ */
+export function canRemoteEndpointTryTier1(endpoint) {
+  if (!endpoint || !endpoint.isRemote) return false;
+  const baseUrl = String(endpoint.baseUrl || endpoint.origin || '').trim().replace(/\/+$/, '');
+  const csrfToken = String(endpoint.csrfToken || '').trim();
+  return Boolean(
+    baseUrl &&
+      isStrictLoopbackUrl(baseUrl) &&
+      csrfToken &&
+      !shouldRemoteEndpointPreferTier2(endpoint)
+  );
+}
+
 async function callRemoteEndpointLsRpc(endpoint, method, body, timeoutMs) {
   const safeTimeoutMs = Math.max(1000, Number(timeoutMs) || 5000);
   const deadlineMs = Date.now() + safeTimeoutMs;
+  const initialConnGen = Number(endpoint.connectionGen || 0);
+  const isSameConnection = () =>
+    initialConnGen <= 0 || Number(endpoint.connectionGen || 0) === initialConnGen;
   const baseUrl = String(endpoint.baseUrl || endpoint.origin || '').trim().replace(/\/+$/, '');
   const csrfToken = String(endpoint.csrfToken || '').trim();
   const windowInvoker = getRemoteWindowRpcInvoker();
-  const canTryTier1 =
-    Boolean(baseUrl) &&
-    isStrictLoopbackUrl(baseUrl) &&
-    Boolean(csrfToken) &&
-    !shouldRemoteEndpointPreferTier2(endpoint);
+  const canTryTier1 = canRemoteEndpointTryTier1(endpoint);
 
   let tier1Err = null;
   if (canTryTier1) {
@@ -205,7 +223,9 @@ async function callRemoteEndpointLsRpc(endpoint, method, body, timeoutMs) {
         status === 403 ||
         (status === 404 && method !== 'GetCascadeTrajectory');
       if (isTransportAuthOrRouteMiss) {
-        markRemoteEndpointPreferTier2(endpoint);
+        if (isSameConnection()) {
+          markRemoteEndpointPreferTier2(endpoint);
+        }
       } else {
         // 业务级 4xx（如单个会话已被删除导致的 GetCascadeTrajectory 404）直接上抛，不误触熔断
         throw tier1Err;
@@ -215,11 +235,16 @@ async function callRemoteEndpointLsRpc(endpoint, method, body, timeoutMs) {
         throw err;
       }
       tier1Err = err;
-      markRemoteEndpointPreferTier2(endpoint);
+      if (isSameConnection()) {
+        markRemoteEndpointPreferTier2(endpoint);
+      }
     }
   }
 
   if (typeof windowInvoker === 'function') {
+    if (canTryTier1 && !isSameConnection()) {
+      throw tier1Err || new Error(`Remote endpoint ${endpoint.id} reconnected during Tier-1 RPC`);
+    }
     const remainingMs = canTryTier1 ? deadlineMs - Date.now() : safeTimeoutMs;
     if (!canTryTier1 || remainingMs >= REMOTE_TIER2_MIN_REMAINING_MS) {
       return windowInvoker(

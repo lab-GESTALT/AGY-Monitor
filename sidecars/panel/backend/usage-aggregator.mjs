@@ -7,6 +7,7 @@
  */
 
 import { isDeepStrictEqual } from 'node:util';
+import { stripShortEffortSuffix } from '../shared/model-name-normalization.mjs';
 import { decodeWorkspaceFileUriToPath } from '../shared/workspace-uri.mjs';
 import {
   MEASUREMENT_VERSION,
@@ -17,7 +18,9 @@ import { roundMetric } from './config.mjs';
 import { getEndpointCacheStore } from './endpoint-registry.mjs';
 import { loadExternalDeepStatsCache } from './local-scanner.mjs';
 import {
+  computeStepCost,
   formatUpstreamModelId,
+  resolveStepPricing,
 } from './model-pricing.mjs';
 
 /** @typedef {ReturnType<import('./model-pricing.mjs').createStepModelResolver>} StepModelResolver */
@@ -482,6 +485,7 @@ function accumulateStepIntoModelMap(
     agg = {
       label: modelGroupKey,
       shortName: mInfo.shortName,
+      shortNameMixed: false,
       fallbackModelId:
         mInfo.modelId && mInfo.modelId !== 'unknown'
           ? uaFormatUpstreamCached(mInfo.modelId, mInfo)
@@ -512,6 +516,10 @@ function accumulateStepIntoModelMap(
       anomalyByKind: {},
     };
     perModelStats.set(modelGroupKey, agg);
+  }
+  if (mInfo.shortName && agg.shortName && mInfo.shortName !== agg.shortName) {
+    agg.shortNameMixed = true;
+    agg.shortName = stripShortEffortSuffix(agg.shortName);
   }
   if (st.responseModel) {
     const formattedResp =
@@ -611,6 +619,7 @@ function finalizeModelBreakdownMap(perModelStats) {
         speedRates,
         upstreamModelCounts,
         fallbackModelId,
+        shortNameMixed: _shortNameMixed,
         ttftSumSec,
         ttftSampleCount,
         anomalySteps,
@@ -1248,6 +1257,7 @@ function buildUsageTrendSeries(
           bModel = {
             label: modelGroupKey,
             shortName: mInfo.shortName,
+            shortNameMixed: false,
             fallbackModelId:
               mInfo.modelId && mInfo.modelId !== 'unknown'
                 ? uaFormatUpstreamCached(mInfo.modelId, mInfo)
@@ -1265,6 +1275,9 @@ function buildUsageTrendSeries(
             unpricedCalls: 0,
           };
           bucket.perModelStats.set(modelGroupKey, bModel);
+        } else if (mInfo.shortName && bModel.shortName && mInfo.shortName !== bModel.shortName) {
+          bModel.shortNameMixed = true;
+          bModel.shortName = stripShortEffortSuffix(bModel.shortName);
         }
         if (formattedResp) {
           bModel.upstreamModelCounts.set(
@@ -1356,7 +1369,7 @@ function buildUsageTrendSeries(
       if (b.perModelStats) {
         b.models = Array.from(b.perModelStats.values())
           .sort((a, c) => c.totalTokens - a.totalTokens || c.calls - a.calls)
-          .map(({ upstreamModelCounts, fallbackModelId, ...m }) => {
+          .map(({ upstreamModelCounts, fallbackModelId, shortNameMixed: _shortNameMixed, ...m }) => {
             const sortedUpstream = Array.from(upstreamModelCounts.entries())
               .sort((a, c) => c[1] - a[1])
               .map(([name]) => name);
@@ -1501,12 +1514,13 @@ function computeFamilySessionBuckets({
           ? safeTok(st.responseTokens)
           : Math.max(0, outTok - thinkTok);
       const stepTotalTokens = inTok + cacheTok + outTok;
-      const stepCost = uaComputeStepCostFast(st, mInfo.pricing, inTok, cacheTok, outTok);
+      const effectivePricing = resolveStepPricing(st, mInfo.pricing);
+      const stepCost = computeStepCost(st, effectivePricing);
       const resolvedCost = Number.isFinite(stepCost) ? stepCost : 0;
       const unpriced = stepCost === null ? 1 : 0;
       const tMs = Number(st.createdAtMs) > 0 ? Number(st.createdAtMs) : 0;
-      const savedCost = mInfo.pricing
-        ? (cacheTok / 1_000_000) * Math.max(0, mInfo.pricing.input - mInfo.pricing.cache)
+      const savedCost = effectivePricing
+        ? (cacheTok / 1_000_000) * Math.max(0, effectivePricing.input - effectivePricing.cache)
         : 0;
       const speedRate = uaSpeedRateForStep(st);
 
@@ -1809,12 +1823,13 @@ export function aggregateMultiWindowUsage({
           ? safeTok(st.responseTokens)
           : Math.max(0, outTok - thinkTok);
       const stepTotalTokens = inTok + cacheTok + outTok;
-      const stepCost = uaComputeStepCostFast(st, mInfo.pricing, inTok, cacheTok, outTok);
+      const effectivePricing = resolveStepPricing(st, mInfo.pricing);
+      const stepCost = computeStepCost(st, effectivePricing);
       const resolvedCost = Number.isFinite(stepCost) ? stepCost : 0;
       const unpriced = stepCost === null ? 1 : 0;
       const tMs = Number(st.createdAtMs) > 0 ? Number(st.createdAtMs) : 0;
-      const savedCost = mInfo.pricing
-        ? (cacheTok / 1_000_000) * Math.max(0, mInfo.pricing.input - mInfo.pricing.cache)
+      const savedCost = effectivePricing
+        ? (cacheTok / 1_000_000) * Math.max(0, effectivePricing.input - effectivePricing.cache)
         : 0;
       const speedTtft = uaComputeStepSpeedAndTtft(st);
       const speedRate = speedTtft.speedRate;
@@ -2255,11 +2270,12 @@ export function aggregateSelectedWindowUsage({
           ? safeTok(st.responseTokens)
           : Math.max(0, outTok - thinkTok);
       const stepTotalTokens = inTok + cacheTok + outTok;
-      const stepCost = uaComputeStepCostFast(st, mInfo.pricing, inTok, cacheTok, outTok);
+      const effectivePricing = resolveStepPricing(st, mInfo.pricing);
+      const stepCost = computeStepCost(st, effectivePricing);
       const resolvedCost = Number.isFinite(stepCost) ? stepCost : 0;
       const unpriced = stepCost === null ? 1 : 0;
-      const savedCost = mInfo.pricing
-        ? (cacheTok / 1_000_000) * Math.max(0, mInfo.pricing.input - mInfo.pricing.cache)
+      const savedCost = effectivePricing
+        ? (cacheTok / 1_000_000) * Math.max(0, effectivePricing.input - effectivePricing.cache)
         : 0;
       const speedRate = uaSpeedRateForStep(st);
 

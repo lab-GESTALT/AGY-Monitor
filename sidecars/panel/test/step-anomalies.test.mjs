@@ -622,7 +622,7 @@ test('StepTableWidget tints entire anomaly rows with zero extra column width and
     assert.equal(tipEl.classList.contains('is-compaction'), true);
     assert.equal(tipEl.classList.contains('is-danger'), false);
     assert.equal(tipEl.querySelector('.step-anomaly-tip-title').textContent, '#4918 · 自动压缩');
-    assert.equal(tipEl.querySelector('.step-anomaly-tip-sub').textContent, '4-neon');
+    assert.equal(tipEl.querySelector('.step-anomaly-tip-sub').textContent, 'neon');
     const tipList = tipEl.querySelector('.step-anomaly-tip-list');
     assert.equal(tipList.hasAttribute('hidden'), false);
     assert.equal(tipList.children.length, 1);
@@ -639,7 +639,7 @@ test('StepTableWidget tints entire anomaly rows with zero extra column width and
     assert.equal(tipEl.querySelector('.step-anomaly-tip-title').textContent, '#4914 · 自动压缩');
     const modelLabel = tipEl.querySelector('.step-anomaly-tip-sub');
     assert.equal(modelLabel.hasAttribute('hidden'), false);
-    assert.equal(modelLabel.textContent, '4-neon');
+    assert.equal(modelLabel.textContent, 'neon');
     assert.equal(tipList.hasAttribute('hidden'), true);
     assert.equal(tipList.children.length, 0);
     assert.equal(tipEl.querySelector('.step-anomaly-tip-hint').hasAttribute('hidden'), true);

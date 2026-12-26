@@ -113,14 +113,15 @@ function findHostTitlebar() {
 const COMPOSER_EXCLUDED_ANCESTOR_SELECTOR =
   '.part.titlebar, .part.statusbar, .quick-input-widget, .suggest-widget, .find-widget, .scm-editor, .search-view, [class*="@container/titlebar"]';
 const COMPOSER_MODEL_LABEL_RE =
-  /\b(?:gemini|claude|gpt|argon|carbon|neon|hydrogen|helix|flash|fable|mythos|sonnet|opus|haiku|orchestrator|llama|deepseek|qwen|mistral|model_placeholder|placeholder_m\d+|o[134](?:-\w+)?)\b/i;
+  /\b(?:gemini|claude|gpt|argon|carbon|neon|hydrogen|helium|helix|flash|fable|mythos|sonnet|opus|haiku|orchestrator|llama|deepseek|qwen|mistral|model_placeholder|placeholder_m\d+|o[134](?:-\w+)?)\b/i;
 const COMPOSER_MODEL_ATTR_RE =
   /\bmodel[-_\s]?(?:select|picker|switch|selector|menu|name)\b|选择模型|切换模型/i;
 const COMPOSER_MODE_EXACT_RE = /^(?:auto|自动)$/i;
 const COMPOSER_MODE_TEXT_RE =
   /^(?:auto|ask|manual|supervised|autonomous|always\s*allow|turbo|safe|yolo|plan|planning|act|review|confirm|normal|fast|自动|询问|始终询问|手动|始终允许|受控|规划|快速)(?:\s*(?:mode|模式))?$/i;
 const COMPOSER_MODE_ATTR_RE =
-  /\b(?:auto(?:nomy|matic)?|execution[-_]?mode|agent[-_]?mode|permission|approval|hitl|policy|mode[-_]?selector|mode[-_]?picker)\b|自动|执行模式|权限模式|审批/i;
+  /\b(?:auto(?:nomy|matic)?|execution[-_]?mode|agent[-_]?mode|permissions?|approval|hitl|policy|mode[-_]?selector|mode[-_]?picker)\b|自动|执行模式|权限模式|审批/i;
+const COMPOSER_PERMISSIONS_TESTID = 'permissions-selector-trigger';
 const COMPOSER_ICON_FONT_CLASS_RE =
   /\b(?:codicon|material-symbols(?:-\w+)?|material-icons(?:-\w+)?|lucide(?:-\w+)?)\b/i;
 
@@ -516,7 +517,12 @@ function pickAutoButtonFromRow(bottomRowBtns, containerRect, options = undefined
     ...bottomRowBtns.filter((b) => b.centerX < rightSplitX),
   ];
 
-  // Tier 1: 精确文本 Auto / 自动 匹配
+  // Tier 1: Antigravity 2.40.0+ 精确权限按钮 testid 或精确文本 Auto / 自动 匹配
+  for (const item of rightFirst) {
+    if (item.btn?.getAttribute?.('data-testid') === COMPOSER_PERMISSIONS_TESTID) {
+      return { btn: item.btn, tier: 1 };
+    }
+  }
   for (const item of rightFirst) {
     if (COMPOSER_MODE_EXACT_RE.test(item.cleanText)) {
       return { btn: item.btn, tier: 1 };
@@ -702,6 +708,7 @@ function findHostComposerAutoTarget(capsuleNode = null, portalNode = null, patch
       const attr = `${btn.getAttribute?.('data-testid') || ''} ${btn.getAttribute?.('aria-label') || ''} ${btn.getAttribute?.('title') || ''}`.trim();
       const itemProbe = { cleanText: clean, attrText: attr };
       const isModeBtn =
+        btn.getAttribute?.('data-testid') === COMPOSER_PERMISSIONS_TESTID ||
         COMPOSER_MODE_EXACT_RE.test(clean) ||
         (!isComposerModelButtonItem(itemProbe) &&
           ((clean && COMPOSER_MODE_TEXT_RE.test(clean)) || (attr && COMPOSER_MODE_ATTR_RE.test(attr))));
@@ -848,6 +855,17 @@ export function resolveActiveDockTarget(options = undefined) {
   };
 }
 
+function isTopRightAnchorContainer(el) {
+  if (!el) return false;
+  if (el.getBoundingClientRect) {
+    const r = el.getBoundingClientRect();
+    if (!(r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < 64 && r.height <= 80)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function findNativeTopRightAnchor() {
   try {
     if (typeof document === 'undefined' || typeof document.querySelector !== 'function') {
@@ -855,7 +873,13 @@ export function findNativeTopRightAnchor() {
     }
     const auxToggle = document.querySelector('[data-testid="toggle-aux-sidebar"]');
     if (auxToggle?.closest) {
-      return auxToggle.closest('div.absolute.right-0.top-0') || auxToggle;
+      const topContainer =
+        auxToggle.closest('div.absolute.right-0.top-0') ||
+        auxToggle.closest('div.absolute.right-0');
+      if (topContainer && isTopRightAnchorContainer(topContainer)) {
+        return topContainer;
+      }
+      return auxToggle;
     }
     const candidates = document.querySelectorAll('button, a, [role="button"]');
     for (const btn of candidates) {
@@ -867,7 +891,8 @@ export function findNativeTopRightAnchor() {
         return btn.closest?.('div.flex.items-center, div.absolute.right-0') || btn;
       }
     }
-    return document.querySelector('div.absolute.right-0.top-0');
+    const fallbackRight = document.querySelector('div.absolute.right-0.top-0');
+    return fallbackRight && isTopRightAnchorContainer(fallbackRight) ? fallbackRight : null;
   } catch {
     return null;
   }

@@ -55,6 +55,7 @@ test('sanitizeCatalogPayload filters malformed/null/zero entries, untrusted URLs
         output: 15.0,
         short: 'ultra-4.5',
         family: 'Gemini',
+        longContext: { threshold: 200000, input: 7.0, cache: 0.7, output: 22.5 },
         phases: [
           { until: '2026-12-01T00:00:00Z', input: 1.75, cache: 0.175, output: 7.5 },
           { from: '2026-12-01T00:00:00Z', input: 3.5, cache: 0.35, output: 15.0 },
@@ -65,6 +66,14 @@ test('sanitizeCatalogPayload filters malformed/null/zero entries, untrusted URLs
           { until: '2026-12-01T00:00:00Z', input: 0, cache: 0, output: 0 },
           { until: '2026-12-01T00:00:00Z', input: '1.0', cache: 0.1, output: 5.0 },
         ],
+      },
+      'gemini-bad-long-ctx': {
+        input: 2.0,
+        cache: 0.2,
+        output: 10.0,
+        short: 'bad-lc',
+        family: 'Gemini',
+        longContext: { threshold: -100, input: 4.0, cache: 0.4, output: 15.0 },
       },
       'broken-negative': { input: -1, cache: 0.1, output: 5, short: 'bad', family: 'Gemini' },
       'broken-nan': { input: 'NaN', cache: 0.1, output: 5, short: 'bad', family: 'Gemini' },
@@ -83,11 +92,65 @@ test('sanitizeCatalogPayload filters malformed/null/zero entries, untrusted URLs
   assert.equal(sanitized.catalogVersion, '2026.11.03.9');
   assert.equal(sanitized.latestPluginVersion, '1.5.0');
   assert.ok(sanitized.downloadUrl.startsWith('https://github.com/infinitex233/AGY-Monitor/'));
-  assert.deepEqual(Object.keys(sanitized.pricing), ['gemini-4.5-ultra']);
+  assert.deepEqual(Object.keys(sanitized.pricing), ['gemini-4.5-ultra', 'gemini-bad-long-ctx']);
+  assert.deepEqual({ ...sanitized.pricing['gemini-4.5-ultra'].longContext }, {
+    threshold: 200000,
+    input: 7.0,
+    cache: 0.7,
+    output: 22.5,
+  });
+  assert.equal(sanitized.pricing['gemini-bad-long-ctx'].longContext, undefined);
   assert.equal(sanitized.pricing['gemini-4.5-ultra'].phases.length, 2);
   assert.equal(sanitized.pricing['gemini-4.5-ultra'].phases[0].input, 1.75);
   assert.equal(sanitized.pricing['gemini-4.5-ultra'].phases[1].input, 3.5);
   assert.deepEqual(Object.keys(sanitized.placeholders), ['MODEL_PLACEHOLDER_M999']);
+
+  // Legacy cloud cache stripped of `longContext` (same version/timestamp or newer) must not erase bundled `longContext` rates
+  const localCatalogRaw = JSON.parse(readFileSync(new URL('../../../pricing-catalog.json', import.meta.url), 'utf8'));
+  const strippedPricing = Object.fromEntries(
+    Object.entries(localCatalogRaw.pricing).map(([k, v]) => {
+      const { longContext: _drop, ...rest } = v;
+      if (Array.isArray(rest.phases)) {
+        rest.phases = rest.phases.map(({ longContext: _pDrop, ...pRest }) => pRest);
+      }
+      return [k, rest];
+    })
+  );
+  const hSameRev = backendHarness({
+    remoteCatalog: { ...localCatalogRaw, pricing: strippedPricing },
+  });
+  assert.ok(
+    Math.abs(
+      hSameRev.computeStepCost(
+        { inputTokens: 300_000, cacheReadTokens: 0, outputTokens: 0 },
+        hSameRev.resolveModelInfo('gpt-6.3-astra').pricing
+      ) - 4.8
+    ) < 1e-9
+  );
+  const hNewerStripped = backendHarness({
+    remoteCatalog: {
+      ...localCatalogRaw,
+      catalogVersion: '2026.12.25.1',
+      updatedAt: '2026-12-25T00:00:00Z',
+      pricing: strippedPricing,
+    },
+  });
+  assert.ok(
+    Math.abs(
+      hNewerStripped.computeStepCost(
+        { inputTokens: 300_000, cacheReadTokens: 0, outputTokens: 0 },
+        hNewerStripped.resolveModelInfo('gpt-6.3-astra').pricing
+      ) - 4.8
+    ) < 1e-9
+  );
+  assert.ok(
+    Math.abs(
+      hNewerStripped.computeStepCost(
+        { createdAtMs: Date.parse('2026-10-15T00:00:00Z'), inputTokens: 300_000, cacheReadTokens: 0, outputTokens: 0 },
+        hNewerStripped.resolveModelInfo('gpt-5.6').pricing
+      ) - 2.4
+    ) < 1e-9
+  );
 });
 
 test('time-phased promotional pricing resolves exact rates across Carbon/Argon (Dec 1) and 3.6-3.8 Flash (Jan 1) boundaries while preserving historical costs and flat models', async () => {
@@ -338,7 +401,7 @@ test('resolveModelInfo falls back to responseModel when placeholder enum is unma
     trajectories: { conv1: { trajectory: { steps: [step] } } },
   });
   const p = await h.buildTelemetryPayloadInternal('conv1');
-  assert.equal(p.activeConversation.activeModelShort, 'argon-4-high');
+  assert.equal(p.activeConversation.activeModelShort, 'argon-high');
   assert.equal(p.consumption.account.unpricedCalls, 0);
   assert.ok(p.activeConversation.latestStepCostUsd > 0);
 });
@@ -753,10 +816,10 @@ test('pluginUpdateMode supports manual (default) and off, normalizes legacy auto
 
 test('argon-b / argon-trial deployment shards resolve phased pricing without wildcarding unknown single-letter suffixes, and custom Git forks suppress upstream update badges', async () => {
   const hPromo = backendHarness({ clock: () => Date.parse('2026-11-20T00:00:00Z') });
-  for (const shardSlug of ['gemini-4-argon-b', 'gemini-4-argon-trial']) {
+  for (const shardSlug of ['gemini-4-argon-b', 'gemini-4-argon-trial', 'gemini-argon-b', 'gemini-argon-trial']) {
     const promoInfo = hPromo.resolveModelInfo(shardSlug);
-    assert.equal(promoInfo.label, 'Gemini 4 Argon');
-    assert.equal(promoInfo.shortName, 'argon-4');
+    assert.equal(promoInfo.label, 'Gemini Argon');
+    assert.equal(promoInfo.shortName, 'argon');
     assert.equal(promoInfo.pricing.input, 2.0);
     assert.equal(promoInfo.pricing.output, 10.0);
 
@@ -768,6 +831,61 @@ test('argon-b / argon-trial deployment shards resolve phased pricing without wil
   // Unverified single-letter shard must NOT recklessly fall back to base model pricing
   const unknownShard = hPromo.resolveModelInfo('gemini-4-argon-z');
   assert.equal(unknownShard.pricing, null);
+  const unknownPlainShard = hPromo.resolveModelInfo('gemini-argon-z');
+  assert.equal(unknownPlainShard.pricing, null);
+
+  // Per-layer bidirectional alias backfill: newer remote cloud catalog updating only gemini-4-carbon-high
+  // must also update gemini-carbon-high (no stale local $4 left behind), and vice versa.
+  const hRemoteLegacyOnly = backendHarness({
+    clock: () => Date.parse('2026-12-26T00:00:00Z'),
+    remoteCatalog: {
+      schemaVersion: 1,
+      catalogVersion: '2026.12.26.1',
+      updatedAt: '2026-12-26T00:00:00Z',
+      pricing: {
+        'gemini-4-carbon-high': {
+          input: 5.0,
+          cache: 0.25,
+          output: 25.0,
+          short: 'carbon-4-high',
+          family: 'Gemini',
+          phases: [
+            { until: '2026-12-01T00:00:00Z', input: 2.0, cache: 0.1, output: 10.0 },
+            { from: '2026-12-01T00:00:00Z', input: 5.0, cache: 0.25, output: 25.0 },
+          ],
+        },
+        'gemini-neon-high': {
+          input: 3.5,
+          cache: 0.175,
+          output: 17.5,
+          short: 'neon-high',
+          family: 'Gemini',
+        },
+      },
+      placeholders: {
+        MODEL_PLACEHOLDER_M429: { modelId: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' },
+      },
+    },
+  });
+  const plainCarbonRemote = hRemoteLegacyOnly.resolveModelInfo('gemini-carbon-high');
+  assert.equal(plainCarbonRemote.pricing?.input, 5.0);
+  assert.equal(plainCarbonRemote.pricing?.output, 25.0);
+  assert.equal(plainCarbonRemote.shortName, 'carbon-high');
+  const plainCarbonPreDec = hRemoteLegacyOnly.resolveModelInfo(
+    'gemini-carbon-high',
+    new Map(),
+    '',
+    '',
+    '',
+    '2026-11-20T00:00:00Z'
+  );
+  assert.equal(plainCarbonPreDec.pricing?.input, 2.0);
+  const legacyNeonRemote = hRemoteLegacyOnly.resolveModelInfo('gemini-4-neon-high');
+  assert.equal(legacyNeonRemote.pricing?.input, 3.5);
+  assert.equal(legacyNeonRemote.shortName, 'neon-high');
+  const phCarbonRemote = hRemoteLegacyOnly.resolveModelInfo('MODEL_PLACEHOLDER_M429');
+  assert.equal(phCarbonRemote.modelId, 'gemini-carbon-high');
+  assert.equal(phCarbonRemote.label, 'Gemini Carbon (High)');
 
   // Custom Git fork: upstream cloud catalog sync updates model pricing, while suppressing upstream version badge
   const forkH = backendHarness({

@@ -23,7 +23,11 @@ Default Liquid Glass & Classic dual themes · Composer / Titlebar capsule & Floa
 
 <br />
 
-<img src="assets/screenshots/hero-live.png" alt="AGY Monitor Live Popover Preview" width="100%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hero-live-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/hero-live.png" />
+  <img src="assets/screenshots/hero-live.png" alt="AGY Monitor Live Popover Preview" width="100%" />
+</picture>
 
 <br />
 
@@ -50,14 +54,22 @@ When working inside Antigravity, two questions matter most: **how fast is the cu
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="assets/screenshots/capsule-hover.png" alt="Composer Capsule and Hover Preview" width="100%" />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/capsule-hover-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/capsule-hover.png" />
+        <img src="assets/screenshots/capsule-hover.png" alt="Composer Capsule and Hover Preview" width="100%" />
+      </picture>
       <br />
       <b>Composer Capsule &amp; Hover Card</b>
       <br />
       <sub>Live speed, TTFT, cache hit, and context ring mounted in the composer toolbar (or titlebar) — hover for 4 KPI cards &amp; 10-channel context bar</sub>
     </td>
     <td align="center" width="50%">
-      <img src="assets/screenshots/popover-live.png" alt="Live Monitor Popover" width="100%" />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/popover-live-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/popover-live.png" />
+        <img src="assets/screenshots/popover-live.png" alt="Live Monitor Popover" width="100%" />
+      </picture>
       <br />
       <b>Live Monitor Popover</b>
       <br />
@@ -66,18 +78,26 @@ When working inside Antigravity, two questions matter most: **how fast is the cu
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="assets/screenshots/popover-analytics.png" alt="Usage Analytics" width="100%" />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/popover-analytics-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/popover-analytics.png" />
+        <img src="assets/screenshots/popover-analytics.png" alt="Usage Analytics" width="100%" />
+      </picture>
       <br />
       <b>Usage Analytics</b>
       <br />
       <sub>Today / 24h / 7d / 14d / 30d / 26-week heatmap / custom windows, token composition bar, smooth trend curve, and sortable model breakdown</sub>
     </td>
     <td align="center" width="50%">
-      <img src="assets/screenshots/sidebar-live.png" alt="Auxiliary Sidebar View" width="100%" />
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/floating-live-dark.png" />
+        <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/floating-live.png" />
+        <img src="assets/screenshots/floating-live.png" alt="In-Page Floating Window" width="100%" />
+      </picture>
       <br />
-      <b>Auxiliary Sidebar View</b>
+      <b>In-Page Floating Window</b>
       <br />
-      <sub>Full-height sidebar layout showing session overview, context breakdown, and centered step details table</sub>
+      <sub>Compact bottom-right floating panel anchored flush to the viewport edge — supports titlebar drag, edge/corner resizing, lock/reset, and collapsible floating pill</sub>
     </td>
   </tr>
 </table>
@@ -89,13 +109,13 @@ When working inside Antigravity, two questions matter most: **how fast is the cu
 ### 1. Composer / Titlebar Capsule, Quick Hover Card & Floating Window
 - **Non-Invasive Mounting**: Injects overlays cleanly in memory over local CDP — **never modifies** the host `app.asar` bundle.
 - **Composer-First Capsule & Hover Preview**: Mounts by default in the Antigravity composer toolbar (**Composer Capsule**) or docks to the titlebar (**Titlebar Capsule**), showing live decode speed, TTFT, cache hit rate, and context ring; hover for a 4-card live snapshot and 10-channel context bar, click to toggle the 3-tab popover, or right-click to refresh.
-- **In-Page Floating Window & Pill Badge**: Pin the full 3-tab panel directly inside the page — defaulting to a compact bottom-right layout that persists position, size, lock, and collapsed state across Antigravity restarts — with titlebar dragging, edge/corner resizing, lock/reset controls, and one-click collapse into a draggable floating pill showing live status, speed, and context usage.
+- **In-Page Floating Window & Pill Badge**: Pin the full 3-tab panel directly inside the page — defaulting to a compact bottom-right layout anchored flush to the viewport drag boundary that persists position, size, lock, and collapsed state across Antigravity restarts — with titlebar dragging, edge/corner resizing, lock/reset controls, and one-click collapse into a draggable floating pill showing live status, speed, and context usage.
 
 ### 2. Live Monitor: Pure Decode TPS, Context Channels & 2×2 Trend Switch
 - **Pure Decode TPS & Median Aggregation**: Excludes native TTFT, ultra-short decodes, buffered bursts, and extreme outliers, aggregating valid steps via **median** alongside TTFT, cache hit rate, and estimated cost.
 - **10-Channel Context Window**: Visualizes how context capacity is divided across model replies, tool outputs, user turns, subagent notices, compaction summaries, system prompts, system tools, MCP tools, skills, and user rules — with interactive hover dimming and inline readout pill.
 - **Unified Scroll & Call Details (`List / Curve / Dots`)**: Merges session overview and embedded call details into a single scroll container; defaults to a centered, sortable step table (with inline agent-scope & model multi-select filters and `.xlsx` / Markdown export) and switches seamlessly to synchronized 2×2 curve or dot-matrix trends for the latest 24 steps.
-- **Effort-Preserving Model Labels**: Switch between **Short** (`4-neon-high`) and **Full** (`gemini-4-neon-high`) model names while consistently preserving thinking-effort tiers across both modes.
+- **Effort-Preserving Model Labels**: Switch between **Short** (`neon high`) and **Full** (`gemini-neon high`) model names while consistently preserving thinking-effort tiers across both modes.
 
 ### 3. Analytics: Trends, Full-Fit 6-Month Heatmap & Sortable Model Table
 - **Preset & Custom Windows**: Inspect **Today**, **24h**, **7d**, **14d**, **30d**, **All**, or custom date spans.
@@ -112,8 +132,8 @@ When working inside Antigravity, two questions matter most: **how fast is the cu
 
 | Client / Environment | Status Bar / Capsule | Monitor Panel | Offline History | Modifies `app.asar` |
 | :--- | :---: | :---: | :---: | :---: |
-| **Antigravity 2.0 Desktop** | Composer / Titlebar | Hover Popover + Auxiliary Pane | Yes | No |
-| **Antigravity IDE** | Composer / Titlebar | Capsule Popover | Yes | No |
+| **Antigravity 2.0 Desktop** | Composer / Titlebar | Hover Popover / Floating Window + Auxiliary Pane | Yes | No |
+| **Antigravity IDE** | Composer / Titlebar | Capsule Popover / Floating Window | Yes | No |
 | **Antigravity CLI (`agy`) / ACP** | Terminal `statusLine` | Standalone Web (`--port`) | Yes | No |
 | **SSH Remote / Headless** | Isolated per endpoint | Popover / `--token` Web UI | Yes | No |
 

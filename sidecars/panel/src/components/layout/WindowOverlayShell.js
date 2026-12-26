@@ -47,7 +47,6 @@ import {
 import { LiveActivityWidget } from '../widgets/LiveActivityWidget.js';
 import { createDynamicWidgetHost } from '../../registries/widgetRegistry.js';
 import {
-  DEFAULT_CLIENT_HOVER_MODULES,
   extractHostRouteCascadeId,
   fetchTelemetry,
   getDefaultCtxInspectorAgentId,
@@ -65,7 +64,7 @@ import {
   saveSettingsPatch,
   selectConversation,
   startAsyncTelemetryLoop,
-  stopAsyncTelemetryLoop,
+  wakeTelemetryLoop,
   telemetryStore,
   triggerPluginUpdate,
 } from '../../store/telemetryStore.js';
@@ -299,15 +298,13 @@ export function mountWindowOverlay() {
   const activeBridgeEndpointId = String(
     bridgeConfig?.[WINDOW_BRIDGE_ENDPOINT_KEY] || LOCAL_ENDPOINT_ID
   );
-  const reusableCarryOver =
-    carryOverTelemetry &&
-    String(carryOverTelemetry?.endpoint?.id || LOCAL_ENDPOINT_ID) === activeBridgeEndpointId
-      ? carryOverTelemetry
-      : null;
-  const seedTelemetry =
-    (bridgeConfig?.initialTelemetry && typeof bridgeConfig.initialTelemetry === 'object'
-      ? bridgeConfig.initialTelemetry
-      : null) || reusableCarryOver;
+  const initialRoute = extractHostRouteCascadeId();
+  const matchesSeed = (payload) => Boolean(payload &&
+    String(payload.endpoint?.id || LOCAL_ENDPOINT_ID) === activeBridgeEndpointId &&
+    (!initialRoute || resolveHostRouteMatch(payload, initialRoute)));
+  const prefetched = bridgeConfig?.initialTelemetry;
+  const seedTelemetry = matchesSeed(prefetched) ? prefetched :
+    matchesSeed(carryOverTelemetry) ? carryOverTelemetry : null;
   if (bridgeConfig?.initialTelemetry) {
     delete bridgeConfig.initialTelemetry;
   }
@@ -339,7 +336,9 @@ export function mountWindowOverlay() {
   let observedTitlebar = null;
   let appliedDockTarget = null;
   let dockRafId = 0;
-  let lastObservedRouteId = extractHostRouteCascadeId();
+  let lastObservedRouteId = initialRoute;
+  let pollingStarted = false;
+  let detailIntentUntil = 0;
 
   function recordPointerCoords(e) {
     if (e && Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
@@ -606,6 +605,7 @@ export function mountWindowOverlay() {
     {
       type: 'button',
       className: 'wm-capsule-btn',
+      onPointerdown: primePanelDetails,
       'aria-label': t('capsule.ariaMonitor'),
       'aria-expanded': 'false',
       onClick: (e) => {
@@ -707,7 +707,6 @@ export function mountWindowOverlay() {
     containerEl: hoverWidgetsContainer,
     mode: 'hover',
     isVisibleFn: () => Boolean(tooltipOpen && !disposed),
-    initialModuleKeys: resolveEffectiveHoverModules(DEFAULT_CLIENT_HOVER_MODULES),
     getCtxAgentId: () =>
       resolveOverlayCtxInspectorAgentId(
         telemetryStore.getState().telemetry,
@@ -801,6 +800,24 @@ export function mountWindowOverlay() {
     },
     []
   );
+
+  // Use the press-to-click interval for I/O. A cancelled press never opens
+  // the panel and falls back to compact polling without another timer.
+  function primePanelDetails(event) {
+    if (!pollingStarted || disposed || popoverOpen || event.button !== 0 ||
+        telemetryStore.getState().telemetry?.scope !== 'capsule') return;
+    detailIntentUntil = Date.now() + 500;
+    wakeTelemetryLoop();
+  }
+
+  function requestPanelDetails() {
+    const primed = Date.now() < detailIntentUntil;
+    detailIntentUntil = 0;
+    const current = telemetryStore.getState().telemetry;
+    if (primed && current && current.scope !== 'capsule') return;
+    // An in-flight detail request is shared. Supersede any compact poll.
+    if (pollingStarted && !disposed) wakeTelemetryLoop();
+  }
 
   function ensureAppMounted() {
     if (!appInstance) {
@@ -1033,7 +1050,9 @@ export function mountWindowOverlay() {
         target.style.width = `${width}px`;
         target.style.height = `${height}px`;
         const restoreFocus = !collapsed && portalShadow.activeElement === pill;
+        const opening = !collapsed && !popoverOpen;
         popoverOpen = !collapsed;
+        if (opening) requestPanelDetails();
         if (popoverOpen) ensureAppMounted();
         patchAttr(popoverEl, 'hidden', collapsed);
         patchAttr(pill, 'hidden', !collapsed);
@@ -1511,18 +1530,32 @@ export function mountWindowOverlay() {
             const auxOpen =
               typeof document.querySelector === 'function' &&
               Boolean(document.querySelector('[data-testid="aux-pane-sash"]'));
-            const root =
-              typeof document.querySelector === 'function'
-                ? document.querySelector('div.h-screen.w-screen')
-                : null;
-            const rightClusterVar =
-              root?.style?.getPropertyValue?.('--right-cluster-width')?.trim() || '';
-            if (auxOpen) {
+            let computedPadRight = 0;
+            let rightClusterVar = '';
+            if (typeof window.getComputedStyle === 'function') {
+              try {
+                const rgStyle = window.getComputedStyle(rightGroup);
+                computedPadRight = parseFloat(rgStyle?.paddingRight) || 0;
+                rightClusterVar = String(
+                  rgStyle?.getPropertyValue?.('--right-cluster-width') || ''
+                ).trim();
+              } catch {
+                computedPadRight = 0;
+              }
+            }
+            if (!rightClusterVar && typeof document.querySelector === 'function') {
+              const root = document.querySelector('div.h-screen.w-screen');
+              rightClusterVar =
+                root?.style?.getPropertyValue?.('--right-cluster-width')?.trim() || '';
+            }
+            if (computedPadRight > 0) {
+              rightPad = computedPadRight;
+            } else if (auxOpen) {
               rightPad = 8;
             } else if (rightClusterVar) {
               rightPad = Math.max(8, (parseFloat(rightClusterVar) || 44) - 4);
-            } else if (typeof window.getComputedStyle === 'function') {
-              rightPad = parseFloat(window.getComputedStyle(rightGroup).paddingRight) || 0;
+            } else {
+              rightPad = 8;
             }
             if (rightGroup.children) {
               let sum = 0;
@@ -2062,6 +2095,7 @@ export function mountWindowOverlay() {
     if (popoverOpen === targetOpen) return;
     popoverOpen = targetOpen;
     if (popoverOpen) {
+      requestPanelDetails();
       ensureAppMounted();
     }
     patchClasses(capsuleBtn, { 'is-open': popoverOpen });
@@ -2083,7 +2117,7 @@ export function mountWindowOverlay() {
   }
 
   function applyCapsuleSlots(slotKeys, slotCtx) {
-    syncCapsuleSlotNodes(capsuleSlots, capsuleSeps, slotKeys, slotCtx);
+    syncCapsuleSlotNodes(capsuleSlots, capsuleSeps, slotKeys, slotCtx, { layoutMode });
   }
 
   function renderMultiRunningPanel(
@@ -2169,7 +2203,11 @@ export function mountWindowOverlay() {
         return;
       }
       patchClasses(multiBtn, { 'is-running': false, 'is-waiting': false });
-      patchCapsuleOdometerText(multiLabel, t('capsule.multiZero'), { resetKey: 'multi' });
+      patchCapsuleOdometerText(multiLabel, t('capsule.multiZero'), {
+        resetKey: 'multi',
+        animate: showMulti && layoutMode !== 'minimal' && layoutMode !== 'ring-only',
+        groupKeys: ['running'],
+      });
       patchText(multiRunningMetaEl, t('multi.loading'));
       multiRunningWidget.refs.update({ items: [] });
 
@@ -2223,7 +2261,15 @@ export function mountWindowOverlay() {
       'is-running': runningCount > 0 && !hasWaiting,
       'is-waiting': runningCount > 0 && hasWaiting,
     });
-    patchCapsuleOdometerText(multiLabel, multiBtnText, { resetKey: 'multi' });
+    const isPureSwarmSubs = runningSubCount > 0 && runningSwarmCount === runningSubCount;
+    patchCapsuleOdometerText(multiLabel, multiBtnText, {
+      resetKey: 'multi',
+      animate: showMulti && layoutMode !== 'minimal' && layoutMode !== 'ring-only',
+      groupKeys:
+        runningSubCount > 0
+          ? ['running', isPureSwarmSubs ? 'swarm' : 'subs']
+          : ['running'],
+    });
 
     renderMultiRunningPanel(
       rawRunningList,
@@ -2363,7 +2409,7 @@ export function mountWindowOverlay() {
   );
 
   // --- 5. 宿主会话路由跟随与全局交互监听 ---
-  function syncHostRouteIfChanged() {
+  function syncHostRouteIfChanged({ resuming = false } = {}) {
     if (disposed) return;
     const currentRouteId = extractHostRouteCascadeId();
     if (currentRouteId === lastObservedRouteId) return;
@@ -2390,7 +2436,10 @@ export function mountWindowOverlay() {
         ctxInspectorAgentId: getDefaultCtxInspectorAgentId(st.telemetry?.settings),
       });
     }
-    void selectConversation(nextSelectedId, { hostRouteConversationId: currentRouteId });
+    void selectConversation(nextSelectedId, {
+      hostRouteConversationId: currentRouteId,
+      refreshAll: resuming,
+    });
   }
 
   const onDocMouseDown = (e) => {
@@ -2445,10 +2494,13 @@ export function mountWindowOverlay() {
       return;
     }
     if (!document.hidden && !disposed) {
+      scheduleHostDomMutationCheck();
       uiStore.setState({ monitorVisible: popoverOpen });
       if (multiOpen) renderCapsuleTelemetry();
-      syncHostRouteIfChanged();
-      void fetchTelemetry({ force: false });
+      // Reuse the route refresh for the first foreground poll and reset the
+      // hidden-window timer even when the route has not changed.
+      syncHostRouteIfChanged({ resuming: true });
+      wakeTelemetryLoop();
     }
   };
 
@@ -2456,7 +2508,7 @@ export function mountWindowOverlay() {
   let hostDomRafId = 0;
   let hostDomMicrotaskPending = false;
   function flushHostDomMutationCheck() {
-    if (disposed) return;
+    if (disposed || document.hidden) return;
     syncHostRouteIfChanged();
     if (!observedWorkbench) {
       ensureWorkbenchThemeObserved();
@@ -2582,9 +2634,16 @@ export function mountWindowOverlay() {
   window.addEventListener?.('popstate', onPopState);
   navigator?.windowControlsOverlay?.addEventListener?.('geometrychange', onWindowResize);
 
+  let stableChecks = 0;
   const watchdogTimer = setInterval(() => {
-    if (disposed) return;
+    if (disposed || document.hidden) return;
     syncHostRouteIfChanged();
+    // The mutation observer handles removals. Check the current parent cheaply
+    // between full scans, but keep probing frequently for a missing composer.
+    if (hostDomObserver && appliedDockTarget && isDockPlacementSynced(appliedDockTarget) &&
+        (lastAppliedMountMode !== 'composer' || appliedDockTarget.kind === 'composer') &&
+        ++stableChecks < 3) return;
+    stableChecks = 0;
     ensureWorkbenchThemeObserved();
     const dock = resolveRuntimeDockTarget();
     if (!isDockPlacementSynced(dock)) {
@@ -2609,7 +2668,14 @@ export function mountWindowOverlay() {
       setTooltipOpen(true, { instant: true });
     }
   }
-  const stopPolling = startAsyncTelemetryLoop(2000);
+  const seedAge = Date.now() - Date.parse(prefetched?.timestamp || '');
+  const freshCapsule = seedTelemetry === prefetched && prefetched?.scope === 'capsule' &&
+    seedAge >= 0 && seedAge < 2000 && !popoverOpen;
+  pollingStarted = true;
+  const stopPolling = startAsyncTelemetryLoop(2000, {
+    useCapsule: () => !popoverOpen && Date.now() >= detailIntentUntil,
+    initialDelay: freshCapsule ? 2000 - seedAge : 0,
+  });
 
   const handle = {
     bundleVersion,
@@ -2759,7 +2825,6 @@ export function mountWindowOverlay() {
         hostDomRafId = 0;
       }
       stopPolling();
-      stopAsyncTelemetryLoop();
       unsubStore();
       unsubPollSuccess();
       unsubUiScope();

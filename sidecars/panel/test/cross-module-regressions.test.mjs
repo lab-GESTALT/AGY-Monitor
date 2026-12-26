@@ -53,8 +53,8 @@ test('BUG-01 & INCON-01: Google-proxied Claude/GPT/o-series never misclassify as
   assert.equal(infoDefaultMap.pricing?.input, 0.3);
 
   const m429 = h.resolveModelInfo('MODEL_PLACEHOLDER_M429', new Map(), 'API_PROVIDER_GOOGLE_GEMINI');
-  assert.equal(m429.modelId, 'gemini-4-carbon-high');
-  assert.equal(m429.shortName, 'carbon-4-high');
+  assert.equal(m429.modelId, 'gemini-carbon-high');
+  assert.equal(m429.shortName, 'carbon-high');
 
   const m322 = h.resolveModelInfo('MODEL_PLACEHOLDER_M322', new Map(), 'API_PROVIDER_GOOGLE_GEMINI');
   assert.equal(m322.modelId, 'gemini-3.8-flash-tiered');
@@ -85,13 +85,13 @@ test('BUG-01 & INCON-01: Google-proxied Claude/GPT/o-series never misclassify as
   ]);
   const hydroHigh = h.resolveModelInfo('MODEL_PLACEHOLDER_M480', dynHydrogenMap);
   assert.equal(hydroHigh.family, 'Gemini');
-  assert.equal(hydroHigh.shortName, 'hydrogen-4-high');
+  assert.equal(hydroHigh.shortName, 'hydrogen-high');
   assert.deepEqual(
     { i: hydroHigh.pricing?.input, c: hydroHigh.pricing?.cache, o: hydroHigh.pricing?.output },
     { i: 1.5, c: 0.075, o: 7.5 }
   );
   const hydroLow = h.resolveModelInfo('MODEL_PLACEHOLDER_M481', dynHydrogenMap);
-  assert.equal(hydroLow.shortName, 'hydrogen-4-low');
+  assert.equal(hydroLow.shortName, 'hydrogen-low');
   assert.deepEqual(
     { i: hydroLow.pricing?.input, c: hydroLow.pricing?.cache, o: hydroLow.pricing?.output },
     { i: 1.5, c: 0.075, o: 7.5 }
@@ -104,7 +104,7 @@ test('BUG-01 & INCON-01: Google-proxied Claude/GPT/o-series never misclassify as
 
   const helixInfo = h.resolveModelInfo('MODEL_PLACEHOLDER_M482', dynHydrogenMap);
   assert.equal(helixInfo.family, 'Gemini');
-  assert.equal(helixInfo.shortName, 'helix-4');
+  assert.equal(helixInfo.shortName, 'helix');
   assert.deepEqual(
     { i: helixInfo.pricing?.input, c: helixInfo.pricing?.cache, o: helixInfo.pricing?.output },
     { i: 0.3, c: 0.015, o: 2.5 }

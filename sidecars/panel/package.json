@@ -1,10 +1,11 @@
 {
   "name": "agy-monitor-panel",
-  "version": "1.3.3",
+  "version": "1.3.10",
   "private": true,
   "type": "module",
   "description": "Sidecar backend and web UI for AGY Monitor.",
   "scripts": {
+    "benchmark": "node scripts/benchmark-panel.mjs",
     "build": "node scripts/build-bundle.mjs",
     "pack:release": "node scripts/pack-release-zip.mjs",
     "standalone": "node standalone.mjs",

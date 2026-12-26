@@ -13,7 +13,7 @@ import {
   bootWindowBridgeRuntime,
   dispatchBridgeApiRequest,
 } from './api-actions.mjs';
-import { computeRuntimeCodeVersion, pluginUpdateState } from './config.mjs';
+import { computeRuntimeCodeVersion, pluginUpdateState, watchRuntimeCodeChanges } from './config.mjs';
 import { flushAllEndpointCachesNow } from './endpoint-registry.mjs';
 
 let shuttingDown = false;
@@ -34,6 +34,7 @@ const bridgeController = bootWindowBridgeRuntime({
   onRestart: requestWorkerReload,
 });
 
+const stopCodeWatch = watchRuntimeCodeChanges();
 const driftWatchTimer = setInterval(() => {
   if (shuttingDown || reloadRequested || pluginUpdateState.isUpdating) return;
   try {
@@ -51,6 +52,7 @@ async function gracefulStop() {
   if (shuttingDown) return;
   shuttingDown = true;
   clearInterval(driftWatchTimer);
+  stopCodeWatch();
   try {
     flushAllEndpointCachesNow();
   } catch {

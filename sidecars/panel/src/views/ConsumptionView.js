@@ -624,8 +624,9 @@ export const ConsumptionView = defineComponent({
     const clearTrendHover = () => trendChart.clearHover?.();
     scrollInner.addEventListener('scroll', clearTrendHover, { passive: true });
 
+    const pendingEl = h('div', { className: 'text-muted', hidden: true });
     const rootEl = h('div', { className: 'cons-view-stage' }, [
-      viewScrollbar.el,
+      pendingEl, viewScrollbar.el,
     ]);
 
     let latestSlice = null;
@@ -647,6 +648,12 @@ export const ConsumptionView = defineComponent({
      */
     function renderConsumptionData(slice) {
       if (!slice) return;
+      patchAttr(pendingEl, 'hidden', !slice.compact);
+      patchAttr(viewScrollbar.el, 'hidden', slice.compact);
+      if (slice.compact) {
+        patchText(pendingEl, t('multi.loading'));
+        return;
+      }
       const cons = slice.consumption || {};
       const rangeInfo = cons.selectedRange || {};
 
@@ -829,6 +836,7 @@ export const ConsumptionView = defineComponent({
 
     const unsub = telemetryStore.subscribe(
       (st) => ({
+        compact: st.telemetry?.scope === 'capsule',
         range: st.selectedTimeRange,
         customStartMs: st.customStartMs,
         customEndMs: st.customEndMs,

@@ -22,6 +22,12 @@ jobs:
         run: |
           node - <<'EOF'
           import { readFileSync, writeFileSync } from 'node:fs';
+          import {
+            getGeminiElementSiblingCatalogKey,
+            normalizeGeminiElementCatalogModelId,
+            normalizeGeminiElementLabel,
+            normalizeGeminiElementShortName,
+          } from './sidecars/panel/shared/model-name-normalization.mjs';
 
           const UPSTREAM_URL = 'https://raw.githubusercontent.com/yuhuan-dev/antigravity-usage-monitor/main/pricing-catalog.json';
           const TARGET_PATH = 'pricing-catalog.json';
@@ -37,14 +43,54 @@ jobs:
             throw new Error('Upstream pricing-catalog.json is missing valid pricing object');
           }
 
+          const normalizedPricing = {};
+          for (const [k, v] of Object.entries(upstream.pricing)) {
+            if (!v || typeof v !== 'object') continue;
+            normalizedPricing[k] = {
+              ...v,
+              ...(typeof v.short === 'string'
+                ? { short: normalizeGeminiElementShortName(v.short) }
+                : {}),
+            };
+          }
+          for (const [k, v] of Object.entries(normalizedPricing)) {
+            const sibling = getGeminiElementSiblingCatalogKey(k);
+            if (!sibling || Object.prototype.hasOwnProperty.call(normalizedPricing, sibling)) continue;
+            normalizedPricing[sibling] = structuredClone(v);
+          }
+
+          const rawPlaceholders =
+            upstream.placeholders && typeof upstream.placeholders === 'object'
+              ? upstream.placeholders
+              : local.placeholders;
+          const normalizedPlaceholders =
+            rawPlaceholders && typeof rawPlaceholders === 'object'
+              ? Object.fromEntries(
+                  Object.entries(rawPlaceholders).map(([k, v]) => [
+                    k,
+                    v && typeof v === 'object'
+                      ? {
+                          ...v,
+                          ...(typeof v.modelId === 'string'
+                            ? { modelId: normalizeGeminiElementCatalogModelId(v.modelId) }
+                            : {}),
+                          ...(typeof v.label === 'string'
+                            ? { label: normalizeGeminiElementLabel(v.label) }
+                            : {}),
+                        }
+                      : v,
+                  ])
+                )
+              : undefined;
+
           // Preserve local release identity and update URLs while pulling only pricing metadata
           const merged = {
             ...local,
             ...(typeof upstream.schemaVersion === 'number' ? { schemaVersion: upstream.schemaVersion } : {}),
             ...(typeof upstream.catalogVersion === 'string' ? { catalogVersion: upstream.catalogVersion } : {}),
             ...(typeof upstream.updatedAt === 'string' ? { updatedAt: upstream.updatedAt } : {}),
-            ...(upstream.placeholders && typeof upstream.placeholders === 'object' ? { placeholders: upstream.placeholders } : {}),
-            pricing: upstream.pricing,
+            ...(normalizedPlaceholders ? { placeholders: normalizedPlaceholders } : {}),
+            pricing: normalizedPricing,
           };
 
           const nextText = `${JSON.stringify(merged, null, 2)}\n`;
@@ -59,7 +105,7 @@ jobs:
 
       - name: Verify pricing catalog and update tests
         working-directory: sidecars/panel
-        run: node --test test/cloud-sync-and-update.test.mjs
+        run: node --test test/cloud-sync-and-update.test.mjs test/model-identity.test.mjs
 
       - name: Commit and push if pricing changed
         run: |

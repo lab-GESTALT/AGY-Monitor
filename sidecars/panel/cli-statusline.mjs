@@ -210,9 +210,22 @@ function readCliTranscript(cliRoot, cid) {
   return path ? buildTranscriptFallbackTrajectory(path, cid) : null;
 }
 
-function getCliSummaryRootId(cid, summary) {
-  const rootCid = summary?.rootConversationId;
-  return (rootCid && rootCid !== cid ? rootCid : summary?.parentConversationId) || cid;
+function getCliSummaryRootId(cid, summary, summariesMap = null) {
+  const normCid = String(cid || '').trim().toLowerCase();
+  if (!normCid) return '';
+  let current = normCid;
+  let currentSummary = summary || summariesMap?.get(current) || null;
+  const visited = new Set([current]);
+  while (currentSummary) {
+    const rawRoot = String(currentSummary.rootConversationId || '').trim().toLowerCase();
+    const rawParent = String(currentSummary.parentConversationId || '').trim().toLowerCase();
+    const next = (rawRoot && rawRoot !== current ? rawRoot : rawParent) || '';
+    if (!next || next === current || visited.has(next)) break;
+    visited.add(next);
+    current = next;
+    currentSummary = summariesMap?.get(current) || null;
+  }
+  return current;
 }
 
 function listCliConversationCandidates(convDir, summariesMap) {
@@ -231,7 +244,7 @@ function listCliConversationCandidates(convDir, summariesMap) {
     const entry = byCid.get(cid) || {
       cid,
       mtimeMs: 0,
-      isSubagent: getCliSummaryRootId(cid, summariesMap.get(cid)) !== cid,
+      isSubagent: getCliSummaryRootId(cid, summariesMap.get(cid), summariesMap) !== cid,
     };
     if (isDb) entry.dbPath = full;
     else entry.pbPath = full;
@@ -299,18 +312,18 @@ export function resolveCliLocalSessionMetrics({
   const convDir = join(cliRoot, 'conversations');
   const summariesMap = existsSync(cliRoot) ? readLocalSummaryIndex([cliRoot]) : new Map();
 
-  let runningRootCount = 0;
   let runningSubCount = 0;
   const freshRunningRootIds = [];
   const runningFamilyIds = new Set();
   const subagentsByRoot = new Map();
   for (const [cid, summary] of summariesMap.entries()) {
-    const rootId = getCliSummaryRootId(cid, summary);
+    const rootId = getCliSummaryRootId(cid, summary, summariesMap);
     if (rootId !== cid) {
       if (!subagentsByRoot.has(rootId)) subagentsByRoot.set(rootId, []);
       subagentsByRoot.get(rootId).push(cid);
     }
     const isFreshRunning =
+      !summary.killed &&
       summary.status === 'CASCADE_RUN_STATUS_RUNNING' &&
       summary.lastModifiedMs > 0 &&
       nowMs - summary.lastModifiedMs <= CLI_RUNNING_STALE_MS;
@@ -318,15 +331,15 @@ export function resolveCliLocalSessionMetrics({
     runningFamilyIds.add(rootId);
     if (rootId !== cid) runningSubCount += 1;
     else {
-      runningRootCount += 1;
       freshRunningRootIds.push(cid);
     }
   }
+  const runningRootCount = runningFamilyIds.size;
 
   const { cid: requestedCid, explicit: explicitRequestedCid } =
     extractConversationIdSourceFromStdin(stdinData);
   const requestedRootId = requestedCid
-    ? getCliSummaryRootId(requestedCid, summariesMap.get(requestedCid))
+    ? getCliSummaryRootId(requestedCid, summariesMap.get(requestedCid), summariesMap)
     : '';
   const emptyMetrics = {
     found: false,
@@ -430,7 +443,7 @@ function readCliTargetMetrics({
 
   const origCid = targetCid;
   const initialFileSig = computeCliTargetFileSig(cliRoot, origCid, dbPath, pbPath);
-  const summaryRootId = getCliSummaryRootId(origCid, summariesMap.get(origCid));
+  const summaryRootId = getCliSummaryRootId(origCid, summariesMap.get(origCid), summariesMap);
   if (
     automatic &&
     summaryRootId === origCid &&
@@ -443,8 +456,9 @@ function readCliTargetMetrics({
   }
 
   const parentLink = hasDbFile ? readLocalSqliteParentLink(dbPath) : null;
-  const linkedRootId = getCliSummaryRootId(targetCid, parentLink);
+  const linkedRootId = getCliSummaryRootId(targetCid, parentLink, summariesMap);
   const rootId = linkedRootId !== targetCid ? linkedRootId : summaryRootId;
+  let resolvedFamilyRootId = rootId || targetCid;
   let fileSig = initialFileSig;
   if (rootId !== targetCid) {
     const rootDb = join(convDir, `${rootId}.db`);
@@ -468,15 +482,17 @@ function readCliTargetMetrics({
     traj = walInfo.exists
       ? readLocalSqliteTrajectory(dbPath, {
           cascadeId: targetCid,
-          isRunning: runningFamilyIds.has(targetCid),
+          isRunning: runningFamilyIds.has(resolvedFamilyRootId) || runningFamilyIds.has(targetCid),
           statusOut: sqliteReadStatus,
         })
       : null;
     if (walInfo.exists) {
       sqliteConfirmedEmptyOrReadable = Boolean(traj || sqliteReadStatus.confirmedEmpty);
     }
-    const rootCid = traj?.parentConversationId && (traj.rootConversationId || traj.parentConversationId);
+    const rootCid =
+      traj?.parentConversationId && getCliSummaryRootId(targetCid, traj, summariesMap);
     if (rootCid && rootCid !== targetCid) {
+      resolvedFamilyRootId = rootCid;
       const rootDb = join(convDir, `${rootCid}.db`);
       const rootPb = join(convDir, `${rootCid}.pb`);
       const rootReadStatus = {};
@@ -506,9 +522,11 @@ function readCliTargetMetrics({
     }
   }
 
-  const targetIsRunning = runningFamilyIds.has(targetCid);
+  const targetIsRunning =
+    runningFamilyIds.has(resolvedFamilyRootId) || runningFamilyIds.has(targetCid);
   if (automatic && !targetIsRunning && !memoMetrics?.found && steps.length === 0) {
-    const childHasSteps = subagentsByRoot.get(targetCid)?.some((cid) => {
+    const familySubIds = subagentsByRoot.get(resolvedFamilyRootId) || subagentsByRoot.get(targetCid);
+    const childHasSteps = familySubIds?.some((cid) => {
       const sqliteTraj = readLocalSqliteTrajectory(join(convDir, `${cid}.db`), { cascadeId: cid });
       const childTraj = sqliteTraj?.steps?.length ? sqliteTraj : readCliTranscript(cliRoot, cid);
       return childTraj && extractModelSteps(childTraj.steps, childTraj.generatorMetadata || []).length > 0;
@@ -900,6 +918,52 @@ function formatCliStatusLineHelp() {
   ].join('\n');
 }
 
+const ACTIVE_STDIN_SUBAGENT_STATUSES = new Set([
+  'running',
+  'waiting',
+  'working',
+  'streaming',
+  'executing',
+  'thinking',
+  'generating',
+  'tool_use',
+  'tool_executing',
+  'cascade_run_status_running',
+]);
+
+function isActiveStdinSubagent(sub) {
+  if (!sub || typeof sub !== 'object' || Array.isArray(sub)) return false;
+  if (
+    Object.prototype.hasOwnProperty.call(sub, 'status') &&
+    sub.status !== undefined &&
+    sub.status !== null
+  ) {
+    if (typeof sub.status !== 'string') return false;
+    const rawStatus = sub.status.trim().toLowerCase();
+    return rawStatus ? ACTIVE_STDIN_SUBAGENT_STATUSES.has(rawStatus) : false;
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(sub, 'state') &&
+    sub.state !== undefined &&
+    sub.state !== null
+  ) {
+    if (typeof sub.state !== 'string') return false;
+    const rawState = sub.state.trim().toUpperCase();
+    if (!rawState) return false;
+    return (
+      !rawState.includes('KILLED') &&
+      !rawState.includes('DONE') &&
+      !rawState.includes('COMPLETED') &&
+      !rawState.includes('CANCEL') &&
+      !rawState.includes('IDLE') &&
+      !rawState.includes('FAILED') &&
+      !rawState.includes('ERROR') &&
+      !rawState.includes('STOPPED')
+    );
+  }
+  return false;
+}
+
 /**
  * 融合 `stdin` (`StatusLineData`)、本地 CLI SQLite 步骤指标及后台守护快照，生成胶囊上下文。
  */
@@ -920,7 +984,8 @@ export function buildMergedCliCapsuleContext({
     agentState === 'ask' ||
     agentState === 'pending_user' ||
     Boolean(
-      stdinData?.waiting_for_approval ||
+      stdinData?.tool_confirmation_pending ||
+        stdinData?.waiting_for_approval ||
         stdinData?.awaiting_approval ||
         stdinData?.has_pending_approval
     );
@@ -936,10 +1001,7 @@ export function buildMergedCliCapsuleContext({
       agentState === 'generating');
 
   const stdinSubagents = Array.isArray(stdinData?.subagents)
-    ? stdinData.subagents.filter((s) => {
-        const st = String(s?.state || s?.status || '').toUpperCase();
-        return !st.includes('KILLED') && !st.includes('DONE') && !st.includes('COMPLETED');
-      }).length
+    ? stdinData.subagents.filter(isActiveStdinSubagent).length
     : 0;
 
   const snapAgeMs =
@@ -954,6 +1016,7 @@ export function buildMergedCliCapsuleContext({
   const localActiveRunning =
     stdinIsRunning ||
     stdinIsWaiting ||
+    stdinSubagents > 0 ||
     Boolean(localMetrics?.targetIsRunning) ||
     Boolean(localMetrics?.targetWaitingApprovalFresh);
   const runningCount = localActiveRunning ? Math.max(1, baseRunning) : baseRunning;
