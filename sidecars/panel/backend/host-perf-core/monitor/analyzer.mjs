@@ -5,6 +5,7 @@ import {
   round1,
   classifyAntigravityRoleLower,
   isLanguageServerName,
+  isHeadlessBrowserProcess,
   summarizeAntigravityRender,
 } from './schema.mjs';
 
@@ -170,8 +171,31 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
   let topExtWatched = null;
   let topExtTopRam = null;
   const headlessBrowserPids = [];
+  const headlessSeenPids = new Set();
+  let headlessChromeCount = 0;
+  let headlessShellCount = 0;
+  let headlessTotalRamRaw = 0;
   const magpiePool = new Map();
   const bgCpuMap = new Map();
+
+  const considerHeadlessBrowser = (p, pname) => {
+    if (!p || typeof p.pid !== 'number' || headlessSeenPids.has(p.pid)) return;
+    const baseName = pname.replace(/\.exe$/, '');
+    if (baseName === 'chrome-headless-shell') {
+      headlessSeenPids.add(p.pid);
+      headlessBrowserPids.push(p.pid);
+      headlessShellCount += 1;
+      headlessTotalRamRaw += Number(p.ramMb) || 0;
+    } else if (
+      (baseName === 'chrome' || baseName === 'msedge' || baseName === 'chromium') &&
+      isHeadlessBrowserProcess(baseName, p.cmd)
+    ) {
+      headlessSeenPids.add(p.pid);
+      headlessBrowserPids.push(p.pid);
+      headlessChromeCount += 1;
+      headlessTotalRamRaw += Number(p.ramMb) || 0;
+    }
+  };
 
   for (let i = 0; i < watched.length; i += 1) {
     const p = watched[i];
@@ -222,8 +246,17 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
       if (!dwm) dwm = p;
     } else if (pname === 'gwctlsrv') {
       if (!gw) gw = p;
-    } else if (pname === 'chrome-headless-shell') {
-      headlessBrowserPids.push(p.pid);
+    } else if (
+      pname === 'chrome-headless-shell' ||
+      pname === 'chrome-headless-shell.exe' ||
+      pname === 'chrome' ||
+      pname === 'chrome.exe' ||
+      pname === 'msedge' ||
+      pname === 'msedge.exe' ||
+      pname === 'chromium' ||
+      pname === 'chromium.exe'
+    ) {
+      considerHeadlessBrowser(p, pname);
     } else if (pname === 'memory compression') {
       const rMb = Number(p.ramMb) || 0;
       if (rMb > compressionRamMb) compressionRamMb = rMb;
@@ -267,6 +300,7 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
 
     const pname = lower(p.name);
     if (!pname || typeof p.pid !== 'number') continue;
+    considerHeadlessBrowser(p, pname);
 
     if (pname === 'magpie') {
       const prev = magpiePool.get(p.pid);
@@ -295,6 +329,7 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
 
     const pname = lower(p.name);
     if (!pname) continue;
+    considerHeadlessBrowser(p, pname);
 
     if (pname === 'memory compression') {
       const rMb = Number(p.ramMb) || 0;
@@ -782,14 +817,24 @@ export function analyzeSnapshot(snapshot, customThresholds = {}) {
   }
 
   if (headlessBrowserPids.length > thresholds.maxHeadlessChromium) {
+    const totalRamMb = round1(headlessTotalRamRaw);
+    const breakdownParts = [];
+    if (headlessChromeCount > 0) breakdownParts.push(`无头浏览器 ${headlessChromeCount} 个`);
+    if (headlessShellCount > 0) breakdownParts.push(`chrome-headless-shell ${headlessShellCount} 个`);
+    const breakdownText =
+      breakdownParts.length > 0 ? `（${breakdownParts.join('，')}，合计 RAM ${totalRamMb} MB）` : '';
     findings.push({
       id: 'headless-chromium-leak',
       severity: 'critical',
       category: 'browser',
-      summary: `检测到 ${headlessBrowserPids.length} 个残留 chrome-headless-shell 进程（阈值 <= ${thresholds.maxHeadlessChromium}）`,
-      action: '核查并终止无主 chrome-headless-shell 进程，防止内存耗尽与渲染崩溃。',
+      summary: `检测到 ${headlessBrowserPids.length} 个无头浏览器进程${breakdownText}（阈值 <= ${thresholds.maxHeadlessChromium}）`,
+      action:
+        '运行 agy-perf lifecycle --dry-run 核查活跃归属与无主孤儿树，确认后执行 agy-perf lifecycle --apply 回收孤儿无头浏览器与临时 scratch 目录（绝不误杀交互式浏览器）。',
       evidence: {
         count: headlessBrowserPids.length,
+        headlessChromeCount,
+        headlessShellCount,
+        totalRamMb,
         pids: headlessBrowserPids,
       },
     });

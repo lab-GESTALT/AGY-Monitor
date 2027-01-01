@@ -59,7 +59,7 @@ export function collectGpuTelemetry({ execFileSync = nodeExecFileSync } = {}) {
 }
 
 function sanitizeProcessRow(row, homeDir) {
-  return {
+  const out = {
     pid: Number(row?.pid) || 0,
     name: String(row?.name || ''),
     oneCorePct: round1(Number(row?.oneCorePct) || 0),
@@ -93,6 +93,21 @@ function sanitizeProcessRow(row, homeDir) {
     pageFaults: Number(row?.pageFaults) || 0,
     cmd: sanitizeCommandLine(String(row?.cmd || ''), homeDir),
   };
+  if (
+    row?.parentPid !== null &&
+    row?.parentPid !== undefined &&
+    Number.isFinite(Number(row.parentPid))
+  ) {
+    out.parentPid = Number(row.parentPid);
+  }
+  if (
+    row?.creationDateMs !== null &&
+    row?.creationDateMs !== undefined &&
+    Number.isFinite(Number(row.creationDateMs))
+  ) {
+    out.creationDateMs = Number(row.creationDateMs);
+  }
+  return out;
 }
 
 function insertTop12(list, item, scoreKey) {
@@ -170,9 +185,10 @@ function buildColdPsScript(safeSample, includeDisplays) {
     `    }`,
     `  } catch {}`,
     `}`,
-    `$cim = @(Get-CimInstance Win32_Process -Property ProcessId,ReadTransferCount,WriteTransferCount,WriteOperationCount,PageFaults,CommandLine -ErrorAction SilentlyContinue)`,
+    `$cim = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate,ReadTransferCount,WriteTransferCount,WriteOperationCount,PageFaults,CommandLine -ErrorAction SilentlyContinue)`,
     `$cm = @{}; foreach ($c in $cim) { $cm[[int]$c.ProcessId] = $c }`,
     `$pd2 = Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter 'Name=''_Total''' -Property DiskWriteBytesPersec,DiskWritesPersec,DiskReadBytesPersec,DiskReadsPersec -ErrorAction SilentlyContinue | Select-Object -First 1`,
+    `$browserRe = '^(chrome|msedge|chromium|chrome-headless-shell)$'`,
     `$raw = [System.Collections.Generic.List[object]]::new($p2.Count)`,
     `$rows = @(foreach ($y in $p2) {`,
     `  $pidInt = [int]$y.Id`,
@@ -183,6 +199,9 @@ function buildColdPsScript(safeSample, includeDisplays) {
     `  $ci = $cm[$pidInt]`,
     `  $ci1 = $cm1[$pidInt]`,
     `  $gmem = $gpuPidMap[$pidInt]`,
+    `  $isBrowser = $y.Name -imatch $browserRe`,
+    `  $ciPpid = if ($isBrowser -and $null -ne $ci -and $null -ne $ci.ParentProcessId) { [int]$ci.ParentProcessId } else { $null }`,
+    `  $ciCts = if ($isBrowser -and $null -ne $ci -and $null -ne $ci.CreationDate) { try { ([DateTimeOffset]$ci.CreationDate).ToUnixTimeMilliseconds() } catch { $null } } else { $null }`,
     `  $ciRead = if ($null -ne $ci -and $null -ne $ci.ReadTransferCount) { [double]$ci.ReadTransferCount } else { 0.0 }`,
     `  $ciWrite = if ($null -ne $ci -and $null -ne $ci.WriteTransferCount) { [double]$ci.WriteTransferCount } else { 0.0 }`,
     `  $ciWriteOps = if ($null -ne $ci -and $null -ne $ci.WriteOperationCount) { [double]$ci.WriteOperationCount } else { 0.0 }`,
@@ -192,6 +211,8 @@ function buildColdPsScript(safeSample, includeDisplays) {
     `  $null = $raw.Add(@($pidInt, $yCpu, $ciRead, $ciWrite, $ciWriteOps))`,
     `  [PSCustomObject]@{`,
     `    pid = $pidInt`,
+    `    parentPid = $ciPpid`,
+    `    creationDateMs = $ciCts`,
     `    name = [string]$y.Name`,
     `    oneCorePct = [math]::Round(($d / ${safeSample}.0) * 100, 1)`,
     `    allCoresPct = [math]::Round(($d / ${safeSample}.0 / [math]::Max(1, $cores)) * 100, 1)`,
@@ -278,16 +299,20 @@ function buildIncrementalPsScript(includeDisplays) {
     `    }`,
     `  } catch {}`,
     `}`,
-    `$cim = @(Get-CimInstance Win32_Process -Property ProcessId,ReadTransferCount,WriteTransferCount,WriteOperationCount,PageFaults,CommandLine -ErrorAction SilentlyContinue)`,
+    `$cim = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate,ReadTransferCount,WriteTransferCount,WriteOperationCount,PageFaults,CommandLine -ErrorAction SilentlyContinue)`,
     `$cm = @{}; foreach ($c in $cim) { $cm[[int]$c.ProcessId] = $c }`,
     `$pd = Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Filter 'Name=''_Total''' -Property DiskWriteBytesPersec,DiskWritesPersec,DiskReadBytesPersec,DiskReadsPersec -ErrorAction SilentlyContinue | Select-Object -First 1`,
     `$pdRaw = if ($null -ne $pd) { @([double]$pd.DiskWriteBytesPersec, [double]$pd.DiskWritesPersec, [double]$pd.DiskReadBytesPersec, [double]$pd.DiskReadsPersec) } else { $null }`,
+    `$browserRe = '^(chrome|msedge|chromium|chrome-headless-shell)$'`,
     `$rawRows = [System.Collections.Generic.List[object]]::new($p2.Count)`,
     `foreach ($y in $p2) {`,
     `  $pidInt = [int]$y.Id`,
     `  $ci = $cm[$pidInt]`,
     `  $gmem = $gpuPidMap[$pidInt]`,
     `  $yName = [string]$y.Name`,
+    `  $isBrowser = $yName -imatch $browserRe`,
+    `  $cPpid = if ($isBrowser -and $null -ne $ci -and $null -ne $ci.ParentProcessId) { [int]$ci.ParentProcessId } else { $null }`,
+    `  $cCts = if ($isBrowser -and $null -ne $ci -and $null -ne $ci.CreationDate) { try { ([DateTimeOffset]$ci.CreationDate).ToUnixTimeMilliseconds() } catch { $null } } else { $null }`,
     `  $yCpu = if ($null -ne $y.CPU) { [double]$y.CPU } else { 0.0 }`,
     `  $yWs = if ($null -ne $y.WorkingSet64) { [double]$y.WorkingSet64 } else { 0.0 }`,
     `  $yPm = if ($null -ne $y.PrivateMemorySize64) { [double]$y.PrivateMemorySize64 } else { 0.0 }`,
@@ -298,8 +323,8 @@ function buildIncrementalPsScript(includeDisplays) {
     `  $cWrite = if ($null -ne $ci -and $null -ne $ci.WriteTransferCount) { [double]$ci.WriteTransferCount } else { 0.0 }`,
     `  $cWriteOps = if ($null -ne $ci -and $null -ne $ci.WriteOperationCount) { [double]$ci.WriteOperationCount } else { 0.0 }`,
     `  $cPf = if ($null -ne $ci -and $null -ne $ci.PageFaults) { [int64]$ci.PageFaults } else { 0 }`,
-    `  $cCmd = if ($null -ne $ci -and $ci.CommandLine -and ($yWs -ge 67108864 -or $yCpu -ge 2.0 -or $cWrite -ge 10485760 -or $yName -imatch '${WATCHED_PROCESS_REGEX_PS}')) { $ci.CommandLine.Substring(0, [Math]::Min(320, $ci.CommandLine.Length)) } else { '' }`,
-    `  $null = $rawRows.Add(@($pidInt, $yName, $yCpu, $yWs, $yPm, $gDed, $gShr, $yH, $cRead, $cWrite, $cPf, $cCmd, $cWriteOps))`,
+    `  $cCmd = if ($null -ne $ci -and $ci.CommandLine -and ($yWs -ge 67108864 -or $yCpu -ge 2.0 -or $cWrite -ge 10485760 -or $isBrowser -or $yName -imatch '${WATCHED_PROCESS_REGEX_PS}')) { $ci.CommandLine.Substring(0, [Math]::Min(320, $ci.CommandLine.Length)) } else { '' }`,
+    `  $null = $rawRows.Add(@($pidInt, $yName, $yCpu, $yWs, $yPm, $gDed, $gShr, $yH, $cRead, $cWrite, $cPf, $cCmd, $cWriteOps, $cPpid, $cCts))`,
     `}`,
     `$pf = @(Get-CimInstance Win32_PageFileUsage -Property Name,AllocatedBaseSize,CurrentUsage,PeakUsage -ErrorAction SilentlyContinue | Select-Object Name,AllocatedBaseSize,CurrentUsage,PeakUsage)`,
     ...displayLines,
@@ -416,6 +441,20 @@ export function collectWindowsProcessTelemetry(
       const pf = Number(isTuple ? r[10] : r.pf) || 0;
       const cmd = String((isTuple ? r[11] : r.cmd) || '');
       const writeOps = Number(isTuple ? r[12] : r.writeOps) || 0;
+      const parentPid = isTuple
+        ? r.length >= 14 && r[13] !== null && r[13] !== undefined
+          ? Number(r[13])
+          : null
+        : r.parentPid !== null && r.parentPid !== undefined
+          ? Number(r.parentPid)
+          : null;
+      const creationDateMs = isTuple
+        ? r.length >= 15 && r[14] !== null && r[14] !== undefined
+          ? Number(r[14])
+          : null
+        : r.creationDateMs !== null && r.creationDateMs !== undefined
+          ? Number(r.creationDateMs)
+          : null;
       nextProcs.set(pid, { cpu, read, write, writeOps });
 
       const prev = prevProcs.get(pid);
@@ -427,6 +466,8 @@ export function collectWindowsProcessTelemetry(
 
       const row = {
         pid,
+        parentPid,
+        creationDateMs,
         name,
         oneCorePct: round1((dCpu / dtSec) * 100),
         allCoresPct: round1((dCpu / dtSec / Math.max(1, logicalCores)) * 100),

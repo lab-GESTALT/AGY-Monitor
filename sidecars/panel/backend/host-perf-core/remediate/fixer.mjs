@@ -3,9 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { round1, toArray, sanitizePath, sanitizeCommandLine } from '../monitor/schema.mjs';
+import { round1, toArray, sanitizePath } from '../monitor/schema.mjs';
 import { ANTIGRAVITY_PRODUCT_DIRS, parseJsoncObject } from '../monitor/fs-collector.mjs';
 import { resolveLockDir, purgeStaleLocks } from '../lock/resource-lock.mjs';
+import { reapHeadlessBrowserTrees } from './lifecycle.mjs';
 
 const MIB = 1024 * 1024;
 const SAFE_TASK_CONV_ID_RE = /^[a-zA-Z0-9_-]{8,80}$/;
@@ -167,106 +168,24 @@ export function rotateMagpieUsageJsonl(
 export function reapOrphanHeadlessBrowsers({
   dryRun = false,
   confirmKill = false,
+  minAgeMinutes = 0,
   platform = process.platform,
   homeDir = os.homedir(),
+  nowMs = Date.now(),
   execFileSync = nodeExecFileSync,
 } = {}) {
-  if (platform !== 'win32') {
-    return {
-      step: 'reap-headless-chromium',
-      status: 'unsupported-platform',
-      found: [],
-      terminated: [],
-      dryRun,
-    };
-  }
-
-  let found = [];
-  try {
-    const ps = [
-      `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)`,
-      `$procs = @(Get-CimInstance Win32_Process -Filter 'Name=''chrome-headless-shell.exe''' -Property ProcessId,WorkingSetSize,CommandLine -ErrorAction SilentlyContinue | ForEach-Object {`,
-      `  [PSCustomObject]@{ pid = [int]$_.ProcessId; ramMb = [math]::Round(([double]$_.WorkingSetSize) / 1MB, 1); cmd = if ($_.CommandLine) { $_.CommandLine.Substring(0, [Math]::Min(180, $_.CommandLine.Length)) } else { '' } }`,
-      `})`,
-      `$procs | ConvertTo-Json -Depth 3 -Compress`,
-    ].join('\n');
-
-    const raw = String(
-      execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], {
-        encoding: 'utf8',
-        timeout: 10_000,
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      })
-    )
-      .replace(/^\uFEFF/, '')
-      .trim();
-
-    if (raw) {
-      found = toArray(JSON.parse(raw)).map((item) => ({
-        pid: Number(item?.pid) || 0,
-        ramMb: round1(Number(item?.ramMb) || 0),
-        cmd: sanitizeCommandLine(String(item?.cmd || ''), homeDir, 180),
-      }));
-    }
-  } catch {
-    found = [];
-  }
-
-  if (found.length === 0) {
-    return {
-      step: 'reap-headless-chromium',
-      status: 'none-found',
-      found: [],
-      terminated: [],
-      dryRun,
-    };
-  }
-
-  if (dryRun) {
-    return {
-      step: 'reap-headless-chromium',
-      status: 'dry-run',
-      found,
-      terminated: [],
-      dryRun: true,
-    };
-  }
-
-  if (!confirmKill) {
-    return {
-      step: 'reap-headless-chromium',
-      status: 'confirmation-required',
-      found,
-      terminated: [],
-      dryRun: false,
-      hint: 'Pass --confirm-kill-browsers after inspecting discovered PIDs to terminate orphan chrome-headless-shell processes.',
-    };
-  }
-
-  const terminated = [];
-  const failed = [];
-  for (const proc of found) {
-    if (!proc.pid) continue;
-    try {
-      execFileSync('taskkill', ['/F', '/T', '/PID', String(proc.pid)], {
-        stdio: 'ignore',
-        timeout: 8000,
-        windowsHide: true,
-      });
-      terminated.push(proc.pid);
-    } catch {
-      failed.push(proc.pid);
-    }
-  }
-
+  const res = reapHeadlessBrowserTrees({
+    dryRun,
+    confirmKill,
+    minAgeMinutes,
+    platform,
+    homeDir,
+    nowMs,
+    execFileSync,
+  });
   return {
-    step: 'reap-headless-chromium',
-    status: 'terminated',
-    found,
-    terminated,
-    failed,
-    dryRun: false,
+    ...res,
+    reapedUserDataDirs: (res.reapedUserDataDirs || []).map((dir) => sanitizePath(dir, homeDir)),
   };
 }
 
@@ -614,8 +533,13 @@ export function formatRemediationReport(result) {
         `  - [resource-locks] ${action.lockDir}: 清理过期锁 ${action.removed.length} 项，保留活跃锁 ${action.activeCount} 项`
       );
     } else if (action.step === 'reap-headless-chromium') {
+      const protectedCount = Array.isArray(action.protected) ? action.protected.length : 0;
+      const treeNote =
+        action.reclaimableTreeProcesses > 0
+          ? ` (进程树 ${action.reclaimableTreeProcesses} 个, ${action.reclaimableRamMb} MB)`
+          : '';
       lines.push(
-        `  - [headless-chromium] 状态=${action.status} | 发现=${action.found.length} | 已终止=${action.terminated.length}`
+        `  - [headless-chromium] 状态=${action.status} | 发现=${action.found.length}${treeNote} | 已终止=${action.terminated.length} | 受保护=${protectedCount}`
       );
       if (action.hint) {
         lines.push(`    提示: ${action.hint}`);

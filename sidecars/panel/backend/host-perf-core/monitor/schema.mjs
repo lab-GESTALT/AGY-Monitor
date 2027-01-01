@@ -69,11 +69,22 @@ export const DEFAULT_THRESHOLDS = Object.freeze({
 });
 
 export const WATCHED_PROCESS_REGEX_PS =
-  '^(Antigravity(?:[-_][a-z0-9_]+)?|language_server(?:_[a-z0-9_]+)?|dwm|magpie|chrome|chrome-headless-shell|node|msedgewebview2|GWCtlSrv|everything|GameViewer|codex|ChatGPT|Memory Compression|Orca|ffmpeg|python|alma-server|Alma|ollama|vmmem|vmmemWSL)$';
+  '^(Antigravity(?:[-_][a-z0-9_]+)?|language_server(?:_[a-z0-9_]+)?|dwm|magpie|chrome|msedge|chromium|chrome-headless-shell|node|msedgewebview2|GWCtlSrv|everything|GameViewer|codex|ChatGPT|Memory Compression|Orca|ffmpeg|python|alma-server|Alma|ollama|vmmem|vmmemWSL)$';
 
 export function isLanguageServerName(name) {
   const lowerName = String(name || '').toLowerCase();
   return lowerName === 'language_server' || lowerName.startsWith('language_server_');
+}
+
+const HEADLESS_BROWSER_FLAG_RE = /(?:^|\s)--headless(?:=(?:new|old|\S+))?(?=\s|$)/i;
+
+export function isHeadlessBrowserProcess(name, cmd = '') {
+  const lowerName = String(name || '').toLowerCase().replace(/\.exe$/, '');
+  if (lowerName === 'chrome-headless-shell') return true;
+  if (lowerName === 'chrome' || lowerName === 'msedge' || lowerName === 'chromium') {
+    return HEADLESS_BROWSER_FLAG_RE.test(String(cmd || ''));
+  }
+  return false;
 }
 
 const SECRET_ASSIGN_RE =

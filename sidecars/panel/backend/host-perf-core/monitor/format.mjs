@@ -1,3 +1,5 @@
+import { isHeadlessBrowserProcess, round1 } from './schema.mjs';
+
 export function formatSnapshotReport(snapshot, analysis) {
   const lines = [
     `=== Antigravity 跨宿主性能快照报告 (${snapshot.capturedAt}) ===`,
@@ -23,6 +25,21 @@ export function formatSnapshotReport(snapshot, analysis) {
         `GPU 进程专用 VRAM ${agyRender.gpuProcessDedicatedVramMb} MB (总计 ${agyRender.totalDedicatedVramMb} MB, 共享 ${agyRender.totalSharedGpuMb} MB) | ` +
         `磁盘缓存 ${agyRender.diskCacheMb} MB`
     );
+  }
+
+  if (Array.isArray(snapshot.watched) && snapshot.watched.length > 0) {
+    let headlessCount = 0;
+    let headlessRamRaw = 0;
+    for (let i = 0; i < snapshot.watched.length; i += 1) {
+      const p = snapshot.watched[i];
+      if (p && isHeadlessBrowserProcess(p.name, p.cmd)) {
+        headlessCount += 1;
+        headlessRamRaw += Number(p.ramMb) || 0;
+      }
+    }
+    if (headlessCount > 0) {
+      lines.push(`无头浏览器进程: ${headlessCount} 个 (合计 RAM ${round1(headlessRamRaw)} MB)`);
+    }
   }
 
   if (Array.isArray(snapshot.displays) && snapshot.displays.length > 0) {

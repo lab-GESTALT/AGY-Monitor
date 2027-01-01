@@ -32,6 +32,10 @@ export const DEFAULT_GUARD_CONFIG = Object.freeze({
   taskLogActiveWindowSec: 300,
   allowCommands: Object.freeze([]),
   disableSelfMetrics: false,
+  autoLifecycleSweep: true,
+  lifecycleCooldownMin: 60,
+  headlessOrphanMinAgeMin: 15,
+  scratchMinAgeHours: 6,
 });
 
 function positiveFinite(value, fallback, max = Number.MAX_SAFE_INTEGER) {
@@ -155,6 +159,28 @@ export function normalizeGuardConfig(parsed) {
       typeof parsed.disableSelfMetrics === 'boolean'
         ? parsed.disableSelfMetrics
         : DEFAULT_GUARD_CONFIG.disableSelfMetrics,
+    autoLifecycleSweep:
+      typeof parsed.autoLifecycleSweep === 'boolean'
+        ? parsed.autoLifecycleSweep
+        : DEFAULT_GUARD_CONFIG.autoLifecycleSweep,
+    lifecycleCooldownMin: boundedInt(
+      parsed.lifecycleCooldownMin,
+      DEFAULT_GUARD_CONFIG.lifecycleCooldownMin,
+      5,
+      1440
+    ),
+    headlessOrphanMinAgeMin: boundedInt(
+      parsed.headlessOrphanMinAgeMin,
+      DEFAULT_GUARD_CONFIG.headlessOrphanMinAgeMin,
+      1,
+      1440
+    ),
+    scratchMinAgeHours: boundedInt(
+      parsed.scratchMinAgeHours,
+      DEFAULT_GUARD_CONFIG.scratchMinAgeHours,
+      1,
+      720
+    ),
   });
 }
 
